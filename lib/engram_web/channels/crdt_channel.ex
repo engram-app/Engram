@@ -1075,8 +1075,12 @@ defmodule EngramWeb.CrdtChannel do
             {:error, :bad_base} ->
               {:error, %{reason: "bad_base"}}
 
-            _ ->
+            result when result in [:ok, {:error, :not_found}] ->
               {:ok, %{doc_id: note_id}}
+
+            # The key could not be loaded: the note is still live (#3459).
+            {:error, reason} ->
+              delete_failed(reason)
           end
         rescue
           # A shed wait is load, not a fault: a retryable reason, which both
@@ -1087,16 +1091,17 @@ defmodule EngramWeb.CrdtChannel do
           # Anything else still answers (also retryable), rather than leaving
           # the client to its 10s push timeout. The reason is never echoed.
           e ->
-            Logger.error(
-              "crdt_delete failed: #{Engram.Telemetry.error_kind(e)}",
-              category: :sync
-            )
-
-            {:error, %{reason: "delete_failed"}}
+            delete_failed(e)
         end
       end)
 
     task.ref
+  end
+
+  # Retryable for both clients' op queues.
+  defp delete_failed(cause) do
+    Logger.error("crdt_delete failed: #{Engram.Telemetry.error_kind(cause)}", category: :sync)
+    {:error, %{reason: "delete_failed"}}
   end
 
   # `state_vector` and `unsaved_edits` (`CrdtTransport.delete_retry_base/3`),

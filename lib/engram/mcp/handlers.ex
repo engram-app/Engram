@@ -53,6 +53,10 @@ defmodule Engram.MCP.Handlers do
                        "What was not restored is still in trash. Try again in a minute with " <>
                        "the same op_id."
 
+  # A folder is deleted in steps, so the key can also fail partway.
+  @delete_folder_key_retry @key_retry <>
+                             "What was not deleted is still there. Try again in a minute."
+
   @doc """
   What a tool call says when the user's DEK could not be loaded or created, so
   the tool never ran. Only a transient failure is worth a retry.
@@ -713,13 +717,19 @@ defmodule Engram.MCP.Handlers do
 
     # The payload says whether anything was there; the call still succeeds on
     # a no-op, since an idempotent delete of an absent note is not a failure.
-    # `delete_note_reporting/3` never decrypts, so a damaged note stays
+    # `delete_note_reporting/4` never decrypts, so a damaged note stays
     # deletable (the one case where you most want the delete to work).
     op = args[:op_id] || Ecto.UUID.generate()
-    existed? = Notes.delete_note_reporting(user, vault, path, op_id: op) == :deleted
 
-    text = if existed?, do: "Note deleted: #{path}", else: "No note at: #{path}"
-    deleted_result(user, text, %{"path" => path, "deleted" => existed?}, existed?, op)
+    case Notes.delete_note_reporting(user, vault, path, op_id: op) do
+      {:error, reason} ->
+        log_and_error("delete_note", reason, key_unavailable(reason))
+
+      found ->
+        existed? = found == :deleted
+        text = if existed?, do: "Note deleted: #{path}", else: "No note at: #{path}"
+        deleted_result(user, text, %{"path" => path, "deleted" => existed?}, existed?, op)
+    end
   end
 
   def handle("delete_folder", user, vault, args) do
@@ -759,7 +769,12 @@ defmodule Engram.MCP.Handlers do
              "Pass recursive: true to delete them."}
 
         {:error, reason} ->
-          log_and_error("delete_folder", reason, "Could not delete folder: #{folder}")
+          message =
+            if Crypto.transient_dek_error?(reason),
+              do: @delete_folder_key_retry,
+              else: "Could not delete folder: #{folder}"
+
+          log_and_error("delete_folder", reason, message)
       end
     end
   end
@@ -849,7 +864,12 @@ defmodule Engram.MCP.Handlers do
             )
 
           {:error, reason} ->
-            log_and_error("delete_attachment", reason, "Could not delete attachment: #{path}")
+            message =
+              if Crypto.transient_dek_error?(reason),
+                do: key_unavailable(reason),
+                else: "Could not delete attachment: #{path}"
+
+            log_and_error("delete_attachment", reason, message)
         end
     end
   end

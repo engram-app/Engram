@@ -488,7 +488,10 @@ defmodule EngramWeb.NotesController do
         "returns `deleted: true`.",
     tags: ["Notes"],
     parameters: [path: [in: :path, type: :string, required: true, description: "Note path"]],
-    responses: [ok: {"Deleted", "application/json", Schemas.DeletedFlag}]
+    responses: [
+      ok: {"Deleted", "application/json", Schemas.DeletedFlag},
+      service_unavailable: Schemas.MessageError.key_unavailable()
+    ]
   )
 
   def delete(conn, %{"path" => path_parts}) do
@@ -496,9 +499,13 @@ defmodule EngramWeb.NotesController do
     vault = conn.assigns.current_vault
     path = Enum.join(List.wrap(path_parts), "/")
 
-    Notes.delete_note(user, vault, path, origin_device_id: EngramWeb.OriginDevice.from_conn(conn))
+    device = EngramWeb.OriginDevice.from_conn(conn)
 
-    json(conn, %{deleted: true})
+    # An error is a key that would not load: the fallback's 503, never
+    # "deleted" for a note that is still live (#3459).
+    with :ok <- Notes.delete_note(user, vault, path, origin_device_id: device) do
+      json(conn, %{deleted: true})
+    end
   end
 
   operation(:show_by_id,
@@ -570,7 +577,8 @@ defmodule EngramWeb.NotesController do
     responses: [
       ok: {"Deleted", "application/json", Schemas.DeletedFlag},
       bad_request: {"Invalid UUID", "application/json", Schemas.Error},
-      not_found: {"No such note", "application/json", Schemas.Error}
+      not_found: {"No such note", "application/json", Schemas.Error},
+      service_unavailable: Schemas.MessageError.key_unavailable()
     ]
   )
 
@@ -587,6 +595,7 @@ defmodule EngramWeb.NotesController do
     else
       :error -> conn |> put_status(400) |> json(%{error: "invalid id"})
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
+      {:error, _reason} = err -> err
     end
   end
 
@@ -697,6 +706,7 @@ defmodule EngramWeb.NotesController do
     request_body: {"Note ids", "application/json", Schemas.BatchIdsRequest, required: true},
     responses: [
       ok: {"Deleted count", "application/json", Schemas.DeletedCount},
+      service_unavailable: Schemas.MessageError.key_unavailable(),
       bad_request: {"Invalid ids", "application/json", Schemas.Error},
       not_found: {"Some ids not found", "application/json", Schemas.Error},
       conflict: {"Conflict", "application/json", Schemas.Error},

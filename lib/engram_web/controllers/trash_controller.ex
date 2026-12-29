@@ -12,10 +12,6 @@ defmodule EngramWeb.TrashController do
   # Why a restore is refused while the item stays in the trash.
   @conflicts [:path_taken, :note_path, :conflict, :changed]
 
-  # A stalled key load (`EngramWeb.FallbackController`).
-  @key_unavailable {"`dek_unavailable`: try again shortly", "application/json",
-                    Schemas.MessageError}
-
   operation(:index,
     operation_id: "trash",
     summary: "List deleted notes and attachments",
@@ -27,7 +23,7 @@ defmodule EngramWeb.TrashController do
     responses: [
       ok: {"Trash", "application/json", Schemas.TrashResponse},
       bad_request: {"Invalid cursor", "application/json", Schemas.MessageError},
-      service_unavailable: @key_unavailable
+      service_unavailable: Schemas.MessageError.key_unavailable()
     ]
   )
 
@@ -69,7 +65,7 @@ defmodule EngramWeb.TrashController do
          Schemas.MessageError},
       unprocessable_entity:
         {"`unreadable`: the item is damaged", "application/json", Schemas.MessageError},
-      service_unavailable: @key_unavailable
+      service_unavailable: Schemas.MessageError.key_unavailable()
     ]
   )
 

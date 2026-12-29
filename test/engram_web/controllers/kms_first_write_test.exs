@@ -20,6 +20,8 @@ defmodule EngramWeb.KmsFirstWriteTest do
   alias Engram.Attachments.Attachment
   alias Engram.Auth.DeviceFlow
   alias Engram.Crypto.DekCache
+  alias Engram.MCP.Handlers
+  alias Engram.Notes
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.Vaults.Vault
@@ -307,6 +309,151 @@ defmodule EngramWeb.KmsFirstWriteTest do
     end
   end
 
+  # #3459: a delete that could not even look for the item answered "deleted".
+  describe "a delete while the key cannot be loaded" do
+    setup %{conn: conn, user: user} do
+      kms_works()
+      note = %{path: "A/a.md", content: "hello", mtime: 1_709_234_567.0}
+      file = %{path: "A/a.png", content_base64: Base.encode64("png"), mtime: 1_709_234_567.0}
+      assert %{"note" => %{"id" => id}} = json_response(post(conn, "/api/notes", note), 200)
+      assert json_response(post(conn, "/api/attachments", file), 200)
+      # As a request or a socket opened after the key was made holds it.
+      %{id: id, user: Repo.get!(User, user.id, skip_tenant_check: true)}
+    end
+
+    for {name, method, path} <- [
+          {"DELETE /notes/*path", :delete, "/api/notes/A/a.md"},
+          {"DELETE /notes/by-id/:id", :delete, "/api/notes/by-id/:id"},
+          {"POST /notes/batch-delete", :post, "/api/notes/batch-delete"},
+          {"DELETE /folders/*path", :delete, "/api/folders/A?recursive=true"},
+          {"DELETE /attachments/*path", :delete, "/api/attachments/A/a.png"}
+        ] do
+      test name, %{conn: conn, user: user, id: id} do
+        path = String.replace(unquote(path), ":id", id)
+
+        request = fn ->
+          case unquote(method) do
+            :delete ->
+              delete(conn, path)
+
+            :post ->
+              conn
+              |> put_req_header("x-idempotency-key", Ecto.UUID.generate())
+              |> post(path, %{ids: [id]})
+          end
+        end
+
+        for error <- @temporary do
+          key_will_not_load(user, error)
+          reply = request.()
+          assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+          assert get_resp_header(reply, "retry-after") == ["30"]
+          assert live(user) == [note: 1, file: 1]
+        end
+
+        for error <- @permanent do
+          key_will_not_load(user, error)
+          {reply, log} = with_log(request)
+          assert %{"error" => _} = json_response(reply, 500)
+          refute reply.resp_body <> log =~ @secret
+          assert live(user) == [note: 1, file: 1]
+        end
+
+        DekCache.invalidate(user.id)
+        kms_works()
+        assert request.().status in [200, 204]
+        assert live(user) != [note: 1, file: 1]
+      end
+    end
+
+    # The controller loads the key first (`McpController.call_handler/4`); this
+    # is the handler that finds it gone after that.
+    for {tool, args} <- [
+          {"delete_note", %{"path" => "A/a.md"}},
+          {"delete_attachment", %{"path" => "A/a.png"}},
+          {"delete_folder", %{"folder" => "A", "recursive" => true}}
+        ] do
+      test "MCP #{tool}", %{user: user, vault: vault} do
+        call = fn -> Handlers.handle(unquote(tool), user, vault, unquote(Macro.escape(args))) end
+
+        for error <- @temporary do
+          key_will_not_load(user, error)
+          assert {{:error, text}, _log} = with_log(call)
+          assert text =~ "This is temporary."
+          assert text =~ "Try again in a minute."
+          assert live(user) == [note: 1, file: 1]
+        end
+
+        for error <- @permanent do
+          key_will_not_load(user, error)
+          assert {{:error, text}, log} = with_log(call)
+          refute text =~ "temporary"
+          refute text <> log =~ @secret
+          assert live(user) == [note: 1, file: 1]
+        end
+
+        DekCache.invalidate(user.id)
+        kms_works()
+        assert {:ok, _text, _payload} = call.()
+        assert live(user) != [note: 1, file: 1]
+      end
+    end
+
+    test "crdt_delete stays retryable", %{user: user, vault: vault, id: id} do
+      socket = join_crdt(user, vault)
+
+      for error <- @temporary ++ @permanent do
+        key_will_not_load(user, error)
+
+        {_, log} =
+          with_log(fn ->
+            ref = push(socket, "crdt_delete", %{"doc_id" => id})
+            assert_reply ref, :error, %{reason: "delete_failed"}, 2_000
+          end)
+
+        refute log =~ @secret
+        assert live(user) == [note: 1, file: 1]
+      end
+
+      DekCache.invalidate(user.id)
+      kms_works()
+      assert_reply push(socket, "crdt_delete", %{"doc_id" => id}), :ok, %{doc_id: ^id}, 2_000
+      assert live(user) == [note: 0, file: 1]
+    end
+
+    # A socket opened before the first write holds a user with no key.
+    test "a user loaded before their key was made", %{user: user, vault: vault, id: id} do
+      stale = %{user | encrypted_dek: nil}
+      assert :deleted = Notes.delete_note_reporting(stale, vault, "A/a.md")
+
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => "b.md", "content" => "x"}, actor: "api")
+
+      assert note.id != id
+      assert :ok = Notes.delete_note_by_id(stale, vault, note.id)
+      assert live(user) == [note: 0, file: 1]
+    end
+  end
+
+  test "a delete by a user with no key finds nothing", %{conn: conn, user: user, vault: vault} do
+    kms_fails(:network_error)
+
+    assert json_response(delete(conn, "/api/notes/a.md"), 200) == %{"deleted" => true}
+    assert json_response(delete(conn, "/api/notes/by-id/#{Ecto.UUID.generate()}"), 404)
+    assert :absent = Notes.delete_note_reporting(user, vault, "a.md")
+    assert_nothing_written(user)
+  end
+
+  defp live(user) do
+    for {name, query} <- [
+          note: from(n in Note, where: n.kind == "note"),
+          file: Attachment
+        ] do
+      live = from(r in query, where: r.user_id == ^user.id and is_nil(r.deleted_at))
+      {name, Repo.aggregate(live, :count, skip_tenant_check: true)}
+    end
+  end
+
   test "a key that will not load is never asked for inside a transaction", ctx do
     %{conn: conn, user: user} = ctx
     kms_works()
@@ -320,6 +467,10 @@ defmodule EngramWeb.KmsFirstWriteTest do
       upsert: fn -> post(conn, "/api/notes", %{note | content: "new"}) end,
       rename: fn -> post(conn, "/api/notes/rename", %{old_path: "A/a.md", new_path: "A/a.md"}) end,
       move: fn -> post(idem.(), "/api/notes/batch-move", %{ids: [id], target_folder: "A"}) end,
+      note_delete: fn -> delete(conn, "/api/notes/A/a.md") end,
+      note_delete_by_id: fn -> delete(conn, "/api/notes/by-id/#{id}") end,
+      note_batch_delete: fn -> post(idem.(), "/api/notes/batch-delete", %{ids: [id]}) end,
+      folder_delete: fn -> delete(conn, "/api/folders/A?recursive=true") end,
       file_delete: fn -> delete(conn, "/api/attachments/a.png") end,
       file_batch_delete: fn ->
         post(idem.(), "/api/attachments/batch-delete", %{paths: ["a.png"]})
@@ -369,10 +520,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
     Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context -> {:error, error} end)
   end
 
-  # The socket's own retryable answers, which released clients already retry.
-  test "crdt_create and folder_op stay retryable", %{user: user, vault: vault} do
-    kms_fails(:network_error)
-
+  defp join_crdt(user, vault) do
     {:ok, _, socket} =
       EngramWeb.UserSocket
       |> socket("user_#{user.id}", %{current_user: user, current_api_key: nil})
@@ -381,6 +529,14 @@ defmodule EngramWeb.KmsFirstWriteTest do
       })
 
     Mox.allow(Engram.AwsKmsMock, self(), socket.channel_pid)
+    socket
+  end
+
+  # The socket's own retryable answers, which released clients already retry.
+  test "crdt_create and folder_op stay retryable", %{user: user, vault: vault} do
+    kms_fails(:network_error)
+
+    socket = join_crdt(user, vault)
     create = %{"doc_id" => Ecto.UUID.generate(), "path" => "a.md"}
 
     assert_reply push(socket, "crdt_create", create), :error, %{reason: "create_failed"}, 2_000

@@ -6027,6 +6027,16 @@
               }
             },
             "description": "Deleted"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
           }
         },
         "summary": "Delete a note by path",
@@ -8268,6 +8278,16 @@
               }
             },
             "description": "Sync budget spent"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
           }
         },
         "summary": "Delete notes by id (idempotent)",
@@ -8599,6 +8619,16 @@
               }
             },
             "description": "No such note"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
           }
         },
         "summary": "Delete a note by id",
