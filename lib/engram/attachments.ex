@@ -1693,7 +1693,8 @@ defmodule Engram.Attachments do
 
     # The row shown at `path` first gets its stored path there (`settle/3`),
     # so its tombstone names the path clients hold.
-    settled(user, vault, [path], fn -> delete_settled(user, vault, path, opts) end)
+    with :ok <- Crypto.key_ready(user),
+         do: settled(user, vault, [path], fn -> delete_settled(user, vault, path, opts) end)
   end
 
   defp settle_unchanged(user, vault, path) do
@@ -2615,6 +2616,9 @@ defmodule Engram.Attachments do
       {:error, :no_dek} ->
         # No DEK = no attachments to delete; mirror do_delete_attachment.
         {:ok, %{deleted: 0}}
+
+      {:error, _} = err ->
+        err
     end
   end
 

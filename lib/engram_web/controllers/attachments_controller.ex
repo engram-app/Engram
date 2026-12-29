@@ -1020,11 +1020,18 @@ defmodule EngramWeb.AttachmentsController do
     case Attachments.delete_attachment(user, vault, path,
            origin_device_id: EngramWeb.OriginDevice.from_conn(conn)
          ) do
-      :ok -> json(conn, %{deleted: true, path: path})
+      :ok ->
+        json(conn, %{deleted: true, path: path})
+
       # An attachment heal conflict (`Engram.Attachments.settle/3`): the
       # retryable 409 via the fallback, not a 500.
-      {:error, :conflict} = err -> err
-      {:error, _} -> conn |> put_status(500) |> json(%{error: "failed to delete attachment"})
+      {:error, :conflict} = err ->
+        err
+
+      {:error, reason} = err ->
+        if Crypto.transient_dek_error?(reason),
+          do: err,
+          else: conn |> put_status(500) |> json(%{error: "failed to delete attachment"})
     end
   end
 

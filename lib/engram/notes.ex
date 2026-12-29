@@ -6197,7 +6197,7 @@ defmodule Engram.Notes do
     now = DateTime.utc_now()
 
     with :ok <- PathSanitizer.check(new_path),
-         {:ok, user} <- Crypto.ensure_user_dek(user),
+         {:ok, user} <- Crypto.ensure_dek_loaded(user),
          {:ok, claimed, named?} <- claim_rename(user, vault, old_path, new_path, opts) do
       # Settled onto the committed row after the transaction, success, failure
       # or a SeqGate shed alike (`with_settle/4`).
@@ -7118,7 +7118,7 @@ defmodule Engram.Notes do
   def batch_move_notes(user, vault, ids, {:path, folder})
       when is_list(ids) and is_binary(folder) do
     with {:ok, folder} <- PathSanitizer.sanitize_target(folder),
-         {:ok, user} <- Crypto.ensure_user_dek(user) do
+         {:ok, user} <- Crypto.ensure_dek_loaded(user) do
       move_notes_claimed(user, vault, ids, folder)
     end
   end

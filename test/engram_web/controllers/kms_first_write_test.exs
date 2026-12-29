@@ -307,6 +307,63 @@ defmodule EngramWeb.KmsFirstWriteTest do
     end
   end
 
+  test "a key that will not load is never asked for inside a transaction", ctx do
+    %{conn: conn, user: user} = ctx
+    kms_works()
+    note = %{path: "A/a.md", content: "hello", mtime: 1_709_234_567.0}
+    assert %{"note" => %{"id" => id}} = json_response(post(conn, "/api/notes", note), 200)
+    idem = fn -> put_req_header(conn, "x-idempotency-key", Ecto.UUID.generate()) end
+
+    calls = [
+      read: fn -> get(conn, "/api/notes/A/a.md") end,
+      append: fn -> post(conn, "/api/notes/append", %{path: "A/a.md", text: "x"}) end,
+      upsert: fn -> post(conn, "/api/notes", %{note | content: "new"}) end,
+      rename: fn -> post(conn, "/api/notes/rename", %{old_path: "A/a.md", new_path: "A/a.md"}) end,
+      move: fn -> post(idem.(), "/api/notes/batch-move", %{ids: [id], target_folder: "A"}) end,
+      file_delete: fn -> delete(conn, "/api/attachments/a.png") end,
+      file_batch_delete: fn ->
+        post(idem.(), "/api/attachments/batch-delete", %{paths: ["a.png"]})
+      end,
+      mcp: fn -> call_tool(conn, "write_note", %{"path" => "b.md", "content" => "x"}) end
+    ]
+
+    test_pid = self()
+
+    bad =
+      for {name, call} <- calls, reduce: [] do
+        bad ->
+          DekCache.invalidate(user.id)
+
+          Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context ->
+            if Repo.in_transaction?(), do: send(test_pid, {:in_txn, name})
+            {:error, :network_error}
+          end)
+
+          {status, _log} =
+            with_log(fn ->
+              try do
+                call.().status
+              rescue
+                e -> e.__struct__
+              end
+            end)
+
+          held = flush(name)
+          want = if name == :mcp, do: 200, else: 503
+          if held > 0 or status != want, do: [{name, held, status} | bad], else: bad
+      end
+
+    assert bad == []
+  end
+
+  defp flush(name, n \\ 0) do
+    receive do
+      {:in_txn, ^name} -> flush(name, n + 1)
+    after
+      0 -> n
+    end
+  end
+
   defp key_will_not_load(user, error) do
     DekCache.invalidate(user.id)
     Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context -> {:error, error} end)
