@@ -10,7 +10,6 @@ defmodule Engram.Notes do
   alias Engram.Backfill.IdWindows
   alias Engram.Batch
   alias Engram.Billing
-  alias Engram.Casefold
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.NameKeys
@@ -23,6 +22,7 @@ defmodule Engram.Notes do
   alias Engram.Links
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
+  alias Engram.MoveClash
   alias Engram.Notes.IndexState
 
   alias Engram.Notes.{
@@ -7387,7 +7387,7 @@ defmodule Engram.Notes do
   # tombstone last deletes the live note's file; the link rewrite would take a
   # link to the second note for one to the first.
   defp claim_cascade(user, vault, claims, moves) do
-    with false <- lands_on_left_path?(claims, moves),
+    with nil <- MoveClash.find(claims, moves),
          held when is_map(held) <-
            note_ids_at(user, vault, Enum.map(claims, fn {path, _id} -> path end)),
          true <- Enum.all?(claims, fn {path, id} -> Map.get(held, path, id) == id end) do
@@ -7396,28 +7396,6 @@ defmodule Engram.Notes do
       {:error, _} = err -> err
       _collision -> {:error, :conflict}
     end
-  end
-
-  # Does a note end on a path another note of the same op leaves? In memory,
-  # because a batch's later step can leave a path no row holds yet. Names that
-  # differ only by case are one file on macOS and Windows, so there the
-  # tombstone deletes the live note's file too. A step that changes only the
-  # case of a path (`Foo` to `foo`) leaves its exact path but not that file.
-  defp lands_on_left_path?(claims, moves) do
-    left =
-      for {from, to, id} <- moves,
-          from != to,
-          file = Casefold.downcase(from),
-          key <- if(file == Casefold.downcase(to), do: [from], else: [from, {:file, file}]),
-          do: {key, id}
-
-    left = Enum.group_by(left, &elem(&1, 0), &elem(&1, 1))
-
-    Enum.any?(claims, fn {path, id} ->
-      [path, {:file, Casefold.downcase(path)}]
-      |> Enum.flat_map(&Map.get(left, &1, []))
-      |> Enum.any?(&(&1 != id))
-    end)
   end
 
   defp claim_moves(user, vault, moves) do
@@ -11809,7 +11787,7 @@ defmodule Engram.Notes do
   # the held paths: one stale index entry must not fail the whole undo. Returns
   # `{:ok, claimed, taken}`.
   defp claim_restore_paths(user, vault, notes) do
-    case claim_cascade(user, vault, Enum.map(notes, &{&1.path, &1.id}), MapSet.new()) do
+    case claim_cascade(user, vault, Enum.map(notes, &{&1.path, &1.id}), []) do
       :ok ->
         {:ok, notes, []}
 
@@ -11828,7 +11806,7 @@ defmodule Engram.Notes do
   end
 
   defp claim_restore_path(user, vault, note) do
-    case claim_cascade(user, vault, [{note.path, note.id}], MapSet.new()) do
+    case claim_cascade(user, vault, [{note.path, note.id}], []) do
       {:error, :conflict} -> :taken
       other -> other
     end

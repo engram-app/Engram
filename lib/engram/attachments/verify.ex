@@ -22,6 +22,10 @@ defmodule Engram.Attachments.Verify do
   (`content_hash_key_version`): a row whose version is not the user's
   current one is never marked verified. It ends `false` with
   `needs_reupload` and no S3 read (the stale-key rule).
+
+  A recheck (`queue_recheck/2`, #3453) reads another version of a decided
+  row's object back, the one a restore copied, and pins the row to it only
+  when the bytes are the row's own.
   """
 
   import Ecto.Query
@@ -81,6 +85,40 @@ defmodule Engram.Attachments.Verify do
   """
   @spec job(Attachment.t() | map(), keyword()) :: Oban.Job.changeset()
   def job(row, opts \\ []) do
+    row
+    |> job_args()
+    |> then(fn args -> if opts[:give_up], do: Map.put(args, "give_up", true), else: args end)
+    |> VerifyAttachment.new(queue: queue_for(row))
+  end
+
+  @doc """
+  Queues a recheck of `row` against `version` of its object: when those bytes
+  are the row's own, it is pinned to them, marked verified and announced with
+  a fresh seq. Until then it stays as it is, so a file that is served stays
+  served. The last priority: a file waiting for its first verdict goes first.
+  A release without rechecks finds no pending row for the job and drops it;
+  the next daily `ReconcileAttachmentBlobs` queues it again.
+  """
+  @spec queue_recheck(
+          %{
+            required(:encryption_version) => Format.version(),
+            required(:storage_version_id) => String.t() | nil,
+            optional(atom()) => term()
+          },
+          String.t()
+        ) :: :ok
+  def queue_recheck(row, version) when is_binary(version) do
+    {:ok, _job} =
+      %{row | storage_version_id: version}
+      |> job_args()
+      |> Map.put("pinned_version_id", row.storage_version_id)
+      |> VerifyAttachment.new(queue: queue_for(row), priority: 9)
+      |> Oban.insert()
+
+    :ok
+  end
+
+  defp job_args(row) do
     %{
       "user_id" => row.user_id,
       "attachment_id" => row.id,
@@ -89,8 +127,6 @@ defmodule Engram.Attachments.Verify do
       "content_hash" => row.content_hash,
       "size_bytes" => row.size_bytes
     }
-    |> then(fn args -> if opts[:give_up], do: Map.put(args, "give_up", true), else: args end)
-    |> VerifyAttachment.new(queue: queue_for(row))
   end
 
   @doc """
@@ -103,6 +139,19 @@ defmodule Engram.Attachments.Verify do
           :ok
           | {:snooze, :rotation_in_progress | :unwrap_failed}
           | {:error, {:storage, String.t()}}
+  def run(%{"pinned_version_id" => pinned, "user_id" => user_id} = args) do
+    row = row_version_query(user_id, %{args | "storage_version_id" => pinned})
+    live = where(row, [a], is_nil(a.deleted_at))
+
+    with %Attachment{} = att <- Repo.with_tenant!(user_id, fn -> Repo.one(live) end),
+         %{} = user <- Accounts.get_user(user_id) do
+      recheck(user, att, args["storage_version_id"], RotationGate.dek_version(user_id))
+    else
+      # The row left that key or that pin, or was deleted.
+      _ -> :ok
+    end
+  end
+
   def run(%{"user_id" => user_id, "attachment_id" => _} = args) do
     with %Attachment{} = att <- pending_row(user_id, args),
          %{} = user <- Accounts.get_user(user_id) do
@@ -142,28 +191,91 @@ defmodule Engram.Attachments.Verify do
   end
 
   defp check(user, att, dek_version) do
+    case read_back(user, att) do
+      {:ok, hash} when hash == att.content_hash ->
+        verdict(user, att, dek_version, true, nil)
+
+      {:ok, _other} ->
+        verdict(user, att, dek_version, false, :hash_mismatch)
+
+      # A segment, a v3 index or a v3 decode (a bomb, a shifted index)
+      # that does not open: a real verdict.
+      {:error, :segment_corrupt} ->
+        verdict(user, att, dek_version, false, :open_failed)
+
+      undecided ->
+        undecided(undecided)
+    end
+  end
+
+  # Are `version`'s bytes the ones sealed for `att`? Every segment opening
+  # under the row's file key says so: the key is made for one write, and each
+  # segment is bound to that write and its place in it. The hash is compared
+  # too when it can be recomputed; when it cannot (a rotation since, or a v1
+  # hash), only a row that was verified before passes without it.
+  defp recheck(user, att, version, dek_version) do
+    hashable? = att.content_hash_version == 2 and att.content_hash_key_version == dek_version
+
+    if hashable? or Attachments.servable(att) == :ok do
+      case read_back(user, %{att | storage_version_id: version}) do
+        {:ok, hash} when not hashable? or hash == att.content_hash ->
+          verdict(user, att, dek_version, true, nil, recheck: version)
+
+        {:ok, _other} ->
+          not_its_bytes(user, att, dek_version, :hash_mismatch)
+
+        {:error, :segment_corrupt} ->
+          not_its_bytes(user, att, dek_version, :open_failed)
+
+        # That version is gone; the next daily run looks again.
+        {:error, {:storage, :not_found}} ->
+          :ok
+
+        undecided ->
+          undecided(undecided)
+      end
+    else
+      not_its_bytes(user, att, dek_version, :needs_reupload)
+    end
+  end
+
+  # A row given up as `s3_missing` takes the real reason, which also ends its
+  # daily recheck. Any other row keeps its state: its pinned version may still
+  # hold the right bytes.
+  defp not_its_bytes(user, %{verified: false, verify_failure: :s3_missing} = att, dek, reason),
+    do: verdict(user, att, dek, false, reason, recheck: nil)
+
+  defp not_its_bytes(user, att, _dek_version, reason) do
+    Logger.error(
+      "current attachment version does not hold its row's bytes",
+      Metadata.with_category(:error, :sync,
+        user_id: user.id,
+        attachment_id: att.id,
+        reason: reason
+      )
+    )
+
+    :ok
+  end
+
+  defp undecided({:error, {:storage, reason}}),
+    do: {:error, {:storage, Metadata.safe_reason(reason)}}
+
+  defp undecided({:snooze, _} = snooze), do: snooze
+
+  # The content hash of the version `att` names, every segment opened.
+  defp read_back(user, att) do
     user = Crypto.fresh_user(user)
 
     with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, file_key} <- unwrap(att, dek),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
-      case Attachments.read_back_digest(Attachments.stored_object(att), file_key,
-             concurrency: @read_concurrency,
-             exact: true
-           ) do
-        {:ok, digest} ->
-          if Attachments.content_hash(content_key, digest) == att.content_hash,
-            do: verdict(user, att, dek_version, true, nil),
-            else: verdict(user, att, dek_version, false, :hash_mismatch)
-
-        # A segment, a v3 index or a v3 decode (a bomb, a shifted index)
-        # that does not open: a real verdict.
-        {:error, :segment_corrupt} ->
-          verdict(user, att, dek_version, false, :open_failed)
-
-        {:error, {:storage, reason}} ->
-          {:error, {:storage, Metadata.safe_reason(reason)}}
-      end
+      with {:ok, digest} <-
+             Attachments.read_back_digest(Attachments.stored_object(att), file_key,
+               concurrency: @read_concurrency,
+               exact: true
+             ),
+           do: {:ok, Attachments.content_hash(content_key, digest)}
     else
       # Never a verdict: a key that does not unwrap is a key problem (a
       # rotation mid-flight, a provider outage), not a sealing fault.
@@ -208,14 +320,31 @@ defmodule Engram.Attachments.Verify do
     end)
   end
 
-  defp version_query(user_id, args) do
+  defp version_query(user_id, args),
+    do: where(row_version_query(user_id, args), [a], is_nil(a.verified))
+
+  # The live row version `att` in the state it was read in: a recheck decides
+  # nothing for a row that was decided, or went pending, meanwhile.
+  defp recheck_query(user_id, args, att) do
+    from(a in row_version_query(user_id, args),
+      where: is_nil(a.deleted_at),
+      where: fragment("? IS NOT DISTINCT FROM ?", a.verified, type(^att.verified, a.verified)),
+      where:
+        fragment(
+          "? IS NOT DISTINCT FROM ?",
+          a.verify_failure,
+          type(^att.verify_failure, a.verify_failure)
+        )
+    )
+  end
+
+  defp row_version_query(user_id, args) do
     version = args["storage_version_id"]
 
     from(a in Attachment,
       where:
         a.user_id == ^user_id and a.id == ^args["attachment_id"] and
-          a.storage_key == ^args["storage_key"] and a.content_hash == ^args["content_hash"] and
-          is_nil(a.verified)
+          a.storage_key == ^args["storage_key"] and a.content_hash == ^args["content_hash"]
     )
     |> then(fn q ->
       if is_nil(version),
@@ -234,10 +363,13 @@ defmodule Engram.Attachments.Verify do
   new seq and, after commit, one upsert (`blob_missing: true` on `false`);
   a tombstone takes the verdict with no seq and no event. A row no longer
   pending ends the job with no write.
+
+  `recheck: version` decides a live row still in the state `att` was read in
+  instead, and pins it to `version` (nil: leaves its pin).
   """
-  @spec verdict(map(), Attachment.t(), integer(), boolean(), atom() | nil) ::
+  @spec verdict(map(), Attachment.t(), integer(), boolean(), atom() | nil, keyword()) ::
           :ok | {:snooze, :rotation_in_progress}
-  def verdict(user, %Attachment{} = att, dek_version, verified, reason) do
+  def verdict(user, %Attachment{} = att, dek_version, verified, reason, opts \\ []) do
     args = %{
       "attachment_id" => att.id,
       "storage_key" => att.storage_key,
@@ -245,13 +377,25 @@ defmodule Engram.Attachments.Verify do
       "content_hash" => att.content_hash
     }
 
+    set = verdict_set(verified, reason)
+
+    {query, set} =
+      case Keyword.fetch(opts, :recheck) do
+        {:ok, version} ->
+          pin = if version, do: Attachments.pin_columns(att.storage_key, version), else: []
+          {recheck_query(user.id, args, att), set ++ pin}
+
+        :error ->
+          {version_query(user.id, args), set}
+      end
+
     SeqGate.with_vault(att.vault_id, fn ->
       Repo.shed_on_bound(fn ->
         Repo.transaction(fn ->
           :ok = Repo.with_tenant!(user.id, fn -> Engram.Vaults.lock_seq!(att.vault_id) end)
 
           case Attachments.rotation_gate(user, dek_version) do
-            :ok -> decide(user, args, verified, reason)
+            :ok -> decide(user, query, set)
             {:error, reason} -> Repo.rollback(reason)
           end
         end)
@@ -270,16 +414,16 @@ defmodule Engram.Attachments.Verify do
     end
   end
 
-  defp decide(user, args, verified, reason) do
+  defp decide(user, query, set) do
     Repo.with_tenant!(user.id, fn ->
-      case Repo.one(version_query(user.id, args) |> lock("FOR UPDATE")) do
+      case Repo.one(lock(query, "FOR UPDATE")) do
         nil ->
           :gone
 
         %Attachment{deleted_at: nil} = row ->
           now = DateTime.utc_now(:second)
           seq = Engram.Vaults.next_seq!(row.vault_id)
-          set = verdict_set(verified, reason) ++ [seq: seq, updated_at: now]
+          set = set ++ [seq: seq, updated_at: now]
           {1, _} = Repo.update_all(from(a in Attachment, where: a.id == ^row.id), set: set)
           {:live, struct(row, set)}
 
@@ -287,11 +431,7 @@ defmodule Engram.Attachments.Verify do
         # a deleted path would make every device fail to apply it, and a
         # `blob_missing` could make the uploader heal the file back.
         %Attachment{} = row ->
-          {1, _} =
-            Repo.update_all(from(a in Attachment, where: a.id == ^row.id),
-              set: verdict_set(verified, reason)
-            )
-
+          {1, _} = Repo.update_all(from(a in Attachment, where: a.id == ^row.id), set: set)
           :tombstone
       end
     end)

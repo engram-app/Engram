@@ -157,6 +157,313 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     assert reload(att).verified == true
   end
 
+  # A restore copies, then pins (#3453). `att` as it is left when the node
+  # stops in between, or by a release from before the pin (#3450).
+  defp unpinned_copy!(att) do
+    :ok = Storage.adapter().delete(att.storage_key)
+    {:ok, copy} = Storage.adapter().restore_version(att.storage_key, att.storage_version_id)
+    copy
+  end
+
+  defp reconcile!(user, vault),
+    do: assert(:ok = perform_job(ReconcileAttachmentBlobs, args(user, vault)))
+
+  defp page_size!(entries) do
+    prev = Application.get_env(:engram, :reconcile_versions_page)
+    Application.put_env(:engram, :reconcile_versions_page, entries)
+
+    on_exit(fn ->
+      if prev,
+        do: Application.put_env(:engram, :reconcile_versions_page, prev),
+        else: Application.delete_env(:engram, :reconcile_versions_page)
+    end)
+  end
+
+  # Runs the queued checks, as Oban would, and returns how many there were.
+  defp run_checks! do
+    jobs = all_enqueued(worker: VerifyAttachment)
+    for job <- jobs, do: assert(:ok = perform_job(VerifyAttachment, job.args))
+    Repo.delete_all(from(j in Oban.Job, where: j.id in ^Enum.map(jobs, & &1.id)))
+    length(jobs)
+  end
+
+  describe "a row pinned to a version that is not the current one" do
+    test "is pinned to the current one once its bytes are read back", ctx do
+      att = put_att(ctx.user, ctx.vault, "a.png", "original bytes")
+      copy = unpinned_copy!(att)
+
+      reconcile!(ctx.user, ctx.vault)
+      reconcile!(ctx.user, ctx.vault)
+
+      # Served all along, and not pinned before the bytes are checked.
+      assert Attachments.servable(reload(att)) == :ok
+      assert Attachments.pinned_version(reload(att)) == att.storage_version_id
+
+      assert run_checks!() == 1
+      row = reload(att)
+      assert Attachments.pinned_version(row) == copy
+      assert row.verified == true
+      # The run that copied it may have died before the seq too.
+      assert row.seq > att.seq
+
+      reconcile!(ctx.user, ctx.vault)
+      assert run_checks!() == 0
+    end
+
+    test "is left alone, and reported, when the current bytes are not its own", ctx do
+      att = put_att(ctx.user, ctx.vault, "a.png", "original bytes")
+      other = put_att(ctx.user, ctx.vault, "b.png", "other bytes")
+      {:ok, foreign} = Storage.adapter().get(other.storage_key)
+      {:ok, _} = Storage.adapter().put(att.storage_key, foreign, [])
+
+      reconcile!(ctx.user, ctx.vault)
+      log = capture_log(fn -> assert run_checks!() == 1 end)
+
+      assert log =~ "current attachment version does not hold its row's bytes"
+      assert reload(att) == att
+    end
+
+    # Neither hash can be recomputed: the key it was made under is gone, or it
+    # is over the plain bytes. The segments still open under the row's own key.
+    for {name, set} <- [
+          {"an older key version", [content_hash_key_version: 0]},
+          {"the v1 hash", [content_hash_version: 1]}
+        ] do
+      test "is pinned when its hash is of #{name}", ctx do
+        att =
+          ctx.user
+          |> put_att(ctx.vault, "a.png", "original bytes")
+          |> set!([content_hash: "not comparable"] ++ unquote(set))
+
+        copy = unpinned_copy!(att)
+        reconcile!(ctx.user, ctx.vault)
+        assert run_checks!() == 1
+        assert Attachments.pinned_version(reload(att)) == copy
+        assert reload(att).content_hash == "not comparable"
+      end
+    end
+
+    test "is found when its versions are split across two pages", ctx do
+      # Three entries each, so the second file's go on on the second page.
+      page_size!(4)
+
+      for p <- ["a.png", "b.png"],
+          do: ctx.user |> put_att(ctx.vault, p, "bytes of " <> p) |> unpinned_copy!()
+
+      reconcile!(ctx.user, ctx.vault)
+      assert run_checks!() == 2
+    end
+
+    test "is left alone when its bytes open but do not match its hash", ctx do
+      att =
+        ctx.user
+        |> put_att(ctx.vault, "a.png", "original bytes")
+        |> set!(content_hash: "another hash")
+
+      unpinned_copy!(att)
+      reconcile!(ctx.user, ctx.vault)
+      log = capture_log(fn -> assert run_checks!() == 1 end)
+
+      assert log =~ "current attachment version does not hold its row's bytes"
+      assert reload(att) == att
+    end
+
+    for {name, set} <- [
+          {"went pending", [verified: nil]},
+          {"was refused", [verified: false, verify_failure: :hash_mismatch]},
+          {"was deleted", [deleted_at: ~U[2026-12-01 00:00:00.000000Z]]}
+        ] do
+      test "is not decided when it #{name} while its bytes were read", ctx do
+        att = put_att(ctx.user, ctx.vault, "a.png", "original bytes")
+        unpinned_copy!(att)
+        reconcile!(ctx.user, ctx.vault)
+        use_mock_storage()
+        test_pid = self()
+
+        Mox.stub(Engram.MockStorage, :get_range_version, fn key, version, first, last ->
+          send(test_pid, {:meanwhile, set!(att, unquote(Macro.escape(set)))})
+          InMemory.get_range_version(key, version, first, last)
+        end)
+
+        capture_log(fn -> assert run_checks!() == 1 end)
+        assert_received {:meanwhile, changed}
+        assert reload(att) == changed
+      end
+    end
+
+    test "is not touched by a check queued for a key it has left", ctx do
+      att = put_att(ctx.user, ctx.vault, "a.png", "original bytes")
+      unpinned_copy!(att)
+      reconcile!(ctx.user, ctx.vault)
+
+      moved =
+        set!(att,
+          storage_key: Storage.object_key(ctx.user.id, ctx.vault.id, Ecto.UUID.generate())
+        )
+
+      assert run_checks!() == 1
+      assert reload(att) == moved
+    end
+
+    test "a run queues at most its limit, the next run the rest", ctx do
+      Application.put_env(:engram, :reconcile_checks_per_run, 2)
+      on_exit(fn -> Application.delete_env(:engram, :reconcile_checks_per_run) end)
+
+      for i <- 1..3, do: ctx.user |> put_att(ctx.vault, "#{i}.png", "b#{i}") |> unpinned_copy!()
+
+      for expected <- [2, 1, 0] do
+        reconcile!(ctx.user, ctx.vault)
+        assert run_checks!() == expected
+      end
+    end
+  end
+
+  test "healthy rows cost the listing request and nothing else", %{user: user, vault: vault} do
+    for i <- 1..3, do: put_att(user, vault, "#{i}.png", "bytes #{i}")
+    use_mock_storage()
+    test_pid = self()
+
+    Mox.stub(Engram.MockStorage, :list_versions, fn prefix, opts ->
+      send(test_pid, :listed)
+      InMemory.list_versions(prefix, opts)
+    end)
+
+    for {fun, arity} <- [get: 1, get_range: 3, get_range: 4, head: 1] do
+      Mox.stub(
+        Engram.MockStorage,
+        fun,
+        case arity do
+          1 -> fn _ -> flunk("#{fun} on a healthy row") end
+          3 -> fn _, _, _ -> flunk("#{fun} on a healthy row") end
+          4 -> fn _, _, _, _ -> flunk("#{fun} on a healthy row") end
+        end
+      )
+    end
+
+    reconcile!(user, vault)
+    assert_received :listed
+    refute_received :listed
+    assert all_enqueued(worker: VerifyAttachment) == []
+  end
+
+  describe "a restored version that is a guess (the pinned one is not listed)" do
+    test "is pinned only after its bytes are read back", %{user: user, vault: vault} do
+      att = user |> put_att(vault, "a.png", "good bytes") |> set!(storage_version_id: "1")
+      :ok = Storage.adapter().delete(att.storage_key)
+
+      reconcile!(user, vault)
+      assert Attachments.pinned_version(reload(att)) == "1"
+      assert reload(att).seq > att.seq
+
+      assert run_checks!() == 1
+      {:ok, %{version_id: current}} = Storage.adapter().head(att.storage_key)
+      assert Attachments.pinned_version(reload(att)) == current
+    end
+
+    test "is never pinned when it is something else", %{user: user, vault: vault} do
+      att = user |> put_att(vault, "a.png", "good bytes") |> set!(storage_version_id: "1")
+      {:ok, _} = Storage.adapter().put(att.storage_key, "something else", [])
+      :ok = Storage.adapter().delete(att.storage_key)
+
+      reconcile!(user, vault)
+      capture_log(fn -> assert run_checks!() == 1 end)
+      assert Attachments.pinned_version(reload(att)) == "1"
+    end
+  end
+
+  describe "a row whose check gave up because its object was missing" do
+    setup %{user: user, vault: vault} do
+      att =
+        user
+        |> put_att(vault, "a.png", "original bytes")
+        |> set!(verified: false, verify_failure: :s3_missing)
+
+      assert Attachments.servable(att) == {:error, :unverified}
+      %{att: att}
+    end
+
+    test "is checked again in the run that restores the object", %{att: att} = ctx do
+      :ok = Storage.adapter().delete(att.storage_key)
+      reconcile!(ctx.user, ctx.vault)
+      assert Attachments.servable(reload(att)) == {:error, :unverified}
+
+      EngramWeb.Endpoint.subscribe("sync:#{ctx.user.id}:#{ctx.vault.id}")
+      assert run_checks!() == 1
+
+      row = reload(att)
+      assert Attachments.servable(row) == :ok
+      assert row.verify_failure == nil
+      {:ok, %{version_id: current}} = Storage.adapter().head(att.storage_key)
+      assert Attachments.pinned_version(row) == current
+
+      seq = row.seq
+
+      assert_receive %Phoenix.Socket.Broadcast{
+        payload: %{"event_type" => "upsert", "path" => "a.png", "seq" => ^seq}
+      }
+    end
+
+    test "is checked again when an earlier run restored the object", %{att: att} = ctx do
+      copy = unpinned_copy!(att)
+      reconcile!(ctx.user, ctx.vault)
+      assert run_checks!() == 1
+      assert Attachments.servable(reload(att)) == :ok
+      assert Attachments.pinned_version(reload(att)) == copy
+    end
+
+    test "takes the real reason when the bytes are wrong, and is not read again", ctx do
+      {:ok, _} = Storage.adapter().put(ctx.att.storage_key, "something else, long enough", [])
+      reconcile!(ctx.user, ctx.vault)
+      capture_log(fn -> assert run_checks!() == 1 end)
+
+      row = reload(ctx.att)
+      assert {row.verified, row.verify_failure} == {false, :open_failed}
+      assert row.storage_version_id == ctx.att.storage_version_id
+
+      reconcile!(ctx.user, ctx.vault)
+      assert run_checks!() == 0
+    end
+
+    test "asks for a new upload when its hash is of an older key version", %{att: att} = ctx do
+      set!(att, content_hash_key_version: 0)
+      reconcile!(ctx.user, ctx.vault)
+      capture_log(fn -> assert run_checks!() == 1 end)
+      assert reload(att).verify_failure == :needs_reupload
+    end
+
+    test "waits while its object is still missing", %{att: att} = ctx do
+      set!(att, storage_key: Storage.object_key(ctx.user.id, ctx.vault.id, Ecto.UUID.generate()))
+      capture_log(fn -> reconcile!(ctx.user, ctx.vault) end)
+      assert run_checks!() == 0
+    end
+  end
+
+  test "a run that dies mid-page keeps the pin and seq of the files it restored", %{
+    user: user,
+    vault: vault
+  } do
+    atts = for p <- ["a.png", "b.png"], do: put_att(user, vault, p, "bytes of " <> p)
+    for att <- atts, do: :ok = Storage.adapter().delete(att.storage_key)
+    use_mock_storage()
+    test_pid = self()
+
+    Mox.stub(Engram.MockStorage, :restore_version, fn key, version ->
+      if Process.put(:restored_one, key), do: raise("the node stops here")
+      send(test_pid, {:restored, key})
+      InMemory.restore_version(key, version)
+    end)
+
+    assert_raise RuntimeError, fn ->
+      perform_job(ReconcileAttachmentBlobs, args(user, vault))
+    end
+
+    assert_received {:restored, key}
+    att = Enum.find(atts, &(&1.storage_key == key))
+    assert reload(att).seq > att.seq
+    {:ok, %{version_id: current}} = InMemory.head(key)
+    assert Attachments.pinned_version(reload(att)) == current
+  end
+
   test "restores the newest DATA version from under two stacked markers", %{
     user: user,
     vault: vault
@@ -224,14 +531,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     user: user,
     vault: vault
   } do
-    prev = Application.get_env(:engram, :reconcile_versions_page)
-    Application.put_env(:engram, :reconcile_versions_page, 1)
-
-    on_exit(fn ->
-      if prev,
-        do: Application.put_env(:engram, :reconcile_versions_page, prev),
-        else: Application.delete_env(:engram, :reconcile_versions_page)
-    end)
+    page_size!(1)
 
     atts = for p <- ["a.png", "b.png"], do: put_att(user, vault, p, "bytes of " <> p)
     # Each key: data version + two markers, so every key spans three pages.

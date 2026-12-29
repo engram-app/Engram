@@ -29,6 +29,7 @@ defmodule Engram.Attachments do
   alias Engram.Folders.Rows
   alias Engram.Links
   alias Engram.Logger.Metadata
+  alias Engram.MoveClash
   alias Engram.Notes
   alias Engram.Notes.Enqueue
   alias Engram.Notes.Helpers
@@ -1142,8 +1143,11 @@ defmodule Engram.Attachments do
   or `{:error, :unverified}` once it failed. Every read route asks this
   before any header or byte goes out.
   """
-  @spec servable(Attachment.t()) :: :ok | {:error, :verify_pending | :unverified}
-  def servable(%Attachment{} = att) do
+  @spec servable(
+          Attachment.t()
+          | %{required(:verified) => boolean() | nil, optional(atom()) => term()}
+        ) :: :ok | {:error, :verify_pending | :unverified}
+  def servable(%{} = att) do
     case verified_state(att) do
       true -> :ok
       nil -> {:error, :verify_pending}
@@ -1158,10 +1162,10 @@ defmodule Engram.Attachments do
   server and knows nothing of the verify columns, so the verdict it left
   belongs to the bytes it replaced (#2902 review, rollback carry-in (b)).
   """
-  @spec verified_state(Attachment.t()) :: boolean() | nil
-  def verified_state(%Attachment{verified: true}), do: true
+  @spec verified_state(Attachment.t() | map()) :: boolean() | nil
+  def verified_state(%{verified: true}), do: true
 
-  def verified_state(%Attachment{verified: verified} = att),
+  def verified_state(%{verified: verified} = att),
     do: if(rewritten_by_older_release?(att), do: true, else: verified)
 
   @doc """
@@ -1181,12 +1185,12 @@ defmodule Engram.Attachments do
   (rollback carry-ins (a) and (b) of #2896). Rows written before the column
   (fingerprint nil) are not: nothing says they changed.
   """
-  @spec rewritten_by_older_release?(Attachment.t()) :: boolean()
-  def rewritten_by_older_release?(%Attachment{storage_key_fp: fp, storage_key: key})
+  @spec rewritten_by_older_release?(Attachment.t() | map()) :: boolean()
+  def rewritten_by_older_release?(%{storage_key_fp: fp, storage_key: key})
       when is_integer(fp) and is_binary(key),
       do: fp != key_fp(key)
 
-  def rewritten_by_older_release?(%Attachment{}), do: false
+  def rewritten_by_older_release?(%{}), do: false
 
   @doc """
   `att.storage_version_id` when it is known to name a version of the row's
@@ -1194,17 +1198,25 @@ defmodule Engram.Attachments do
   carry-in (a)). Else nil, and a caller that needs one looks it up once
   (`Engram.Attachments.Direct`).
   """
-  @spec pinned_version(Attachment.t()) :: String.t() | nil
-  def pinned_version(%Attachment{storage_version_id: v, storage_key_fp: fp, storage_key: key})
+  @spec pinned_version(Attachment.t() | map()) :: String.t() | nil
+  def pinned_version(%{storage_version_id: v, storage_key_fp: fp, storage_key: key})
       when is_binary(v) and is_integer(fp) and is_binary(key),
       do: if(fp == key_fp(key), do: v)
 
-  def pinned_version(%Attachment{}), do: nil
+  def pinned_version(%{}), do: nil
+
+  @doc false
+  # The columns that pin a row to `version` of `key`.
+  def pin_columns(key, version), do: [storage_version_id: version, storage_key_fp: key_fp(key)]
 
   @doc """
   Pins row `id` to `version` of `key`, unless the row has moved to another
   key since. No seq: nothing a client compares changed. nil (a store without
   versions) unpins it.
+
+  `restored: true` (the object was missing until now) also gives a live row a
+  fresh seq in the same transaction, so clients pull it again: a restore cut
+  short never leaves one without the other.
 
   The new fingerprint makes the row's verify columns count again, so in the
   same transaction:
@@ -1214,21 +1226,31 @@ defmodule Engram.Attachments do
     * a row still pending gets a read-back of `version`. Its queued one
       matches on the version it was enqueued for, and finds no row.
   """
-  @spec pin_version(map(), String.t(), String.t(), String.t(), String.t() | nil) :: :ok
-  def pin_version(user, vault_id, id, key, version) do
+  @spec pin_version(map(), String.t(), String.t(), String.t(), String.t() | nil, keyword()) ::
+          :ok
+  def pin_version(user, vault_id, id, key, version, opts \\ []) do
     row = from(a in scoped(user, vault_id), where: a.id == ^id and a.storage_key == ^key)
 
     Repo.with_tenant!(user.id, fn ->
+      # Vault first, then the row (LOCK ORDER, `Engram.Vaults`).
+      if opts[:restored], do: :ok = Engram.Vaults.lock_seq!(vault_id)
+
       case Repo.one(lock(row, "FOR UPDATE")) do
         nil -> :ok
-        att -> pin_locked(att, row, version)
+        att -> pin_locked(att, row, version, opts)
       end
     end)
   end
 
-  defp pin_locked(att, row, version) do
+  defp pin_locked(att, row, version, opts) do
     settled = if rewritten_by_older_release?(att), do: Verify.verdict_set(true, nil), else: []
-    set = [storage_version_id: version, storage_key_fp: key_fp(att.storage_key)] ++ settled
+
+    bumped =
+      if opts[:restored] && is_nil(att.deleted_at),
+        do: [seq: Engram.Vaults.next_seq!(att.vault_id), updated_at: DateTime.utc_now(:second)],
+        else: []
+
+    set = pin_columns(att.storage_key, version) ++ settled ++ bumped
     {1, _} = Repo.update_all(row, set: set)
 
     case struct(att, set) do
@@ -2106,7 +2128,9 @@ defmodule Engram.Attachments do
   # that each repoint and its old-path tombstone share ONE seq (distinct
   # items get distinct seqs). A target held by ANY live row is a conflict,
   # including a row that is itself moving in this batch: one UPDATE cannot
-  # order a chain of moves past the live-path unique index. `on_error.(reason,
+  # order a chain of moves past the live-path unique index. So is a path that
+  # differs only by case from one the batch leaves (`Engram.MoveClash`).
+  # `on_error.(reason,
   # old_path)` shapes the error so each surface keeps its own contract (bare
   # `:conflict` for folder rename, `{:conflict, path}` for `batch_move`).
   # Returns `{:ok, count}` | `{:error, _}`.
@@ -2255,9 +2279,16 @@ defmodule Engram.Attachments do
         if MapSet.member?(seen, h), do: {MapSet.put(d, h), seen}, else: {d, MapSet.put(seen, h)}
       end)
 
+    clash =
+      MoveClash.find(
+        Enum.map(moving, &{&1.new_path, &1.old_path}),
+        Enum.map(moving, &{&1.old_path, &1.new_path, &1.old_path})
+      )
+
     case Enum.find(
            moving,
-           &(MapSet.member?(held, &1.new_hmac) or MapSet.member?(dupes, &1.new_hmac))
+           &(MapSet.member?(held, &1.new_hmac) or MapSet.member?(dupes, &1.new_hmac) or
+               &1.old_path == clash)
          ) do
       nil -> :ok
       item -> {:error, on_error.(:conflict, item.old_path)}
@@ -2796,7 +2827,7 @@ defmodule Engram.Attachments do
 
   @doc """
   Gives each live row in `ids` a fresh seq (one contiguous block), so sync
-  clients pull it again. Used after its blob is restored
+  clients pull it again. Used after its blob is restored but not yet pinned
   (`Engram.Workers.ReconcileAttachmentBlobs`). Returns how many rows moved.
   """
   @spec bump_seqs(String.t(), String.t(), [String.t()]) :: non_neg_integer()

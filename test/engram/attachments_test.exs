@@ -1767,6 +1767,34 @@ defmodule Engram.AttachmentsTest do
       # rolled back — source untouched
       assert "Docs/a.png" in live_paths(user, vault)
     end
+
+    # One file on macOS and Windows: a device that applies the delete of
+    # a/b/Pic.png last would remove the file that just landed there.
+    test "a file landing on a case variant of a path the move leaves is a conflict", %{
+      user: user,
+      vault: vault
+    } do
+      put_attachment(user, vault, "a/b/Pic.png")
+      put_attachment(user, vault, "a/b/b/pic.png")
+
+      assert {:error, :conflict} = Attachments.rename_folder(user, vault, "a/b", "a")
+      assert live_paths(user, vault) == ["a/b/Pic.png", "a/b/b/pic.png"]
+
+      assert {:error, :conflict} =
+               Attachments.check_move_targets(user, vault, [
+                 {"a/b/Pic.png", "a/Pic.png"},
+                 {"a/b/b/pic.png", "a/b/pic.png"}
+               ])
+    end
+
+    test "renaming only the letter case of a folder moves its files", %{user: user, vault: vault} do
+      put_attachment(user, vault, "Foo/Pic.png")
+      put_attachment(user, vault, "Foo/pic.png")
+      put_attachment(user, vault, "Foo/foo/a.png")
+
+      assert {:ok, 3} = Attachments.rename_folder(user, vault, "Foo", "foo")
+      assert live_paths(user, vault) == ["foo/Pic.png", "foo/foo/a.png", "foo/pic.png"]
+    end
   end
 
   describe "delete_folder/3 (attachment cascade)" do

@@ -5,6 +5,9 @@ defmodule Engram.Workers.VerifyAttachment do
   queue"). Inserted in the direct complete's own transaction, so a pending
   row always has a job.
 
+  Also runs the recheck of a row whose object a restore replaced
+  (`Engram.Attachments.Verify.queue_recheck/2`), under the same bounds.
+
   Bounded on purpose, so a persistent failure reaches the sweep's give-up
   instead of answering 503 for days (Oban's defaults would keep it
   `retryable` for about 12 days):

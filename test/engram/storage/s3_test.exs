@@ -387,6 +387,25 @@ defmodule Engram.Storage.S3Test do
   end
 
   describe "list_versions/2" do
+    test "a page is in key order, delete markers included", %{bypass: bypass} do
+      Bypass.expect(bypass, "GET", "/#{@bucket}/", fn conn ->
+        Plug.Conn.resp(conn, 200, """
+        <ListVersionsResult><IsTruncated>true</IsTruncated>
+          <NextKeyMarker>u/v/objects/b</NextKeyMarker><NextVersionIdMarker>b3</NextVersionIdMarker>
+          <DeleteMarker><Key>u/v/objects/a</Key><VersionId>m1</VersionId><IsLatest>true</IsLatest>
+            <LastModified>2026-10-24T00:38:00.000Z</LastModified></DeleteMarker>
+          <Version><Key>u/v/objects/a</Key><VersionId>a1</VersionId><IsLatest>false</IsLatest>
+            <LastModified>2026-10-23T18:00:00.000Z</LastModified></Version>
+          <Version><Key>u/v/objects/b</Key><VersionId>b3</VersionId><IsLatest>true</IsLatest>
+            <LastModified>2026-10-24T01:00:00.000Z</LastModified></Version>
+        </ListVersionsResult>
+        """)
+      end)
+
+      assert {:ok, entries, _next} = S3.list_versions("u/v/objects/", [])
+      assert List.last(entries).key == "u/v/objects/b"
+    end
+
     test "keeps versions and delete markers apart, across pages", %{bypass: bypass} do
       page = fn conn, body -> Plug.Conn.resp(conn, 200, body) end
 
