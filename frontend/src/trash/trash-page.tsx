@@ -2,6 +2,7 @@ import { FileText, Paperclip, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useActiveVaultId } from "@/api/active-vault";
 import { LimitExceededError } from "@/api/client";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { useStableT, useT } from "@/i18n/locale-provider";
 import { msg } from "@/i18n/msg";
@@ -13,7 +14,6 @@ import { notify } from "@/lib/notify";
 import { heading } from "@/lib/ui-classes";
 import { DocumentSurface } from "@/viewer/document-surface";
 import LoadingPane from "@/viewer/loading-pane";
-import { EraseConfirm } from "./erase-confirm";
 import {
 	type TrashItem,
 	useEmptyTrash,
@@ -141,20 +141,21 @@ function TrashRow({
 					</Button>
 				</li>
 			</menu>
-			<EraseConfirm
+			<ConfirmDialog
 				open={asking}
-				onOpenChange={setAsking}
+				onCancel={() => setAsking(false)}
 				title={t("Delete {name} forever?", { name })}
 				description={t(
 					"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.",
 				)}
 				action={t("Delete forever")}
-				onConfirm={() =>
+				onConfirm={() => {
+					setAsking(false);
 					erase.mutate(item, {
 						onSuccess: onSuccess(msg("Deleted {name} forever")),
 						onError: onError(msg("Couldn't delete {name}")),
-					})
-				}
+					});
+				}}
 			/>
 		</li>
 	);
@@ -212,15 +213,18 @@ function EmptyTrash({ busy, onConfirm }: { busy: boolean; onConfirm: () => void 
 				<Trash2 aria-hidden />
 				{t("Empty trash")}
 			</Button>
-			<EraseConfirm
+			<ConfirmDialog
 				open={asking}
-				onOpenChange={setAsking}
+				onCancel={() => setAsking(false)}
 				title={t("Empty the trash?")}
 				description={t(
 					"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.",
 				)}
 				action={t("Empty trash")}
-				onConfirm={onConfirm}
+				onConfirm={() => {
+					setAsking(false);
+					onConfirm();
+				}}
 			/>
 		</>
 	);
