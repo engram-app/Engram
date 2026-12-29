@@ -179,7 +179,7 @@ defmodule EngramWeb.VaultTreeController do
   end
 
   defp render_tree(conn, raw, dek, user) do
-    moved = Location.listing_paths(user, raw.moves)
+    moved = Location.listing_paths(dek, raw.moves)
 
     notes =
       Notes.decrypt_tree_note_rows(raw.note_rows, dek, moved)

@@ -968,9 +968,15 @@ defmodule Engram.Notes.Location do
   `%{id => path}` for the notes of `listing_moves/3`'s answer that `shown/3`
   derives: a listing serves those at that path and every other note at its
   stored path. One name decrypt and one HMAC per derivable note.
+
+  A listing passes the DEK it holds. Given the user, a key that does not load
+  derives nothing: for a path that is only a hint.
   """
-  @spec listing_paths(map(), {[map()], [map()]} | nil) :: %{Ecto.UUID.t() => String.t()}
-  def listing_paths(_user, nil), do: %{}
+  @spec listing_paths(map() | <<_::256>>, {[map()], [map()]} | nil) ::
+          %{Ecto.UUID.t() => String.t()}
+  def listing_paths(_user_or_dek, nil), do: %{}
+
+  def listing_paths(dek, {rows, chains}) when is_binary(dek), do: shown(dek, rows, chains)
 
   def listing_paths(user, {rows, chains}) do
     case Crypto.get_dek(user) do

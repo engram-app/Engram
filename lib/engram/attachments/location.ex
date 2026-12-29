@@ -328,7 +328,7 @@ defmodule Engram.Attachments.Location do
       if moved? == :probe, do: named?(user.id, vault_id), else: moved? and NoteLocation.on?()
 
     with true <- moved?,
-         {:ok, dek} <- Crypto.get_dek(user) do
+         dek when is_binary(dek) <- Crypto.dek_or_nil!(user) do
       {rows, chains} =
         Engram.Repo.with_tenant!(user.id, fn ->
           rows =

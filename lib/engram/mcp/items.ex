@@ -10,7 +10,7 @@ defmodule Engram.MCP.Items do
   succeed is a success whose payload names the failures.
   """
 
-  alias Engram.{Attachments, Notes, Repo}
+  alias Engram.{Attachments, Crypto, Notes, Repo}
   alias Engram.Crypto.DekUnavailableError
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
@@ -296,10 +296,8 @@ defmodule Engram.MCP.Items do
   # "no such file" would send the call on to delete or move something else.
   defp attachment?(user, vault, path) do
     case Attachments.get_attachment_meta(user, vault, path) do
-      {:ok, %{}} -> true
-      {:ok, nil} -> false
       {:error, :decrypt_failed} -> false
-      {:error, reason} -> raise DekUnavailableError, reason
+      found -> Crypto.unwrap_key!(found) != nil
     end
   end
 

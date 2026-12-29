@@ -11,7 +11,8 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
   import ExUnit.CaptureLog
 
   alias Engram.Crypto
-  alias Engram.Crypto.DekCache
+  alias Engram.Crypto.DekUnavailableError
+  alias Engram.LostKey
   alias Engram.MCP.Handlers
   alias Engram.Notes
   alias Engram.Notes.CrdtBridge
@@ -25,38 +26,12 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
   @body Enum.join(@lines, "\n") <> "\n"
 
   setup do
-    for {key, value} <- [
-          key_provider: Engram.Crypto.KeyProvider.AwsKms,
-          # Every use of the key loads it, so each one can be made to fail.
-          dek_cache_ttl_ms: 0
-        ] do
-      before = Application.fetch_env(:engram, key)
-      Application.put_env(:engram, key, value)
-
-      on_exit(fn ->
-        case before do
-          {:ok, old} -> Application.put_env(:engram, key, old)
-          :error -> Application.delete_env(:engram, key)
-        end
-      end)
-    end
-
+    LostKey.use_kms()
+    # Every use of the key loads it, so each one can be made to fail.
+    LostKey.no_key_cache()
     Mox.set_mox_global()
-    Mox.stub(Engram.AwsKmsMock, :encrypt, fn dek, _context -> {:ok, "wrapped" <> dek} end)
-    loads(nil)
+    LostKey.kms_works()
     :ok
-  end
-
-  # The key loads, except the `n`th time from now. Returns the counter.
-  defp loads(n) do
-    count = :counters.new(1, [])
-
-    Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context ->
-      :counters.add(count, 1, 1)
-      if :counters.get(count, 1) == n, do: {:error, :network_error}, else: {:ok, dek}
-    end)
-
-    count
   end
 
   defp raw(user, id), do: Repo.with_tenant!(user.id, fn -> Engram.Fixtures.raw_note!(id) end)
@@ -131,7 +106,9 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
     })
   end
 
-  defp tries(run) do
+  defp tries(user, n, run) do
+    LostKey.lose_key_load(user, :once, n)
+
     with_log(fn ->
       try do
         run.()
@@ -147,31 +124,20 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
       # Without a read's hash the server cannot tell which text the writer saw.
       {shape, op} != {:text, :whole} do
     test "#{op} on a note with #{shape} snapshot" do
-      {user, vault, _id} = note!(unquote(shape))
-      DekCache.invalidate(user.id)
-      count = loads(nil)
-      write(unquote(op), user, vault)
-      needed = :counters.get(count, 1)
-      assert needed > 1
-
-      bad =
-        for n <- 1..needed, reduce: [] do
-          bad ->
-            loads(nil)
-            {user, vault, id} = note!(unquote(shape))
-            DekCache.invalidate(user.id)
-            loads(n)
-            reply = tries(fn -> write(unquote(op), user, vault) end)
-            loads(nil)
+      replies =
+        LostKey.each_lost_key_load(
+          &elem(&1, 0),
+          :once,
+          fn _n -> note!(unquote(shape)) end,
+          fn {user, vault, _id} -> write(unquote(op), user, vault) end,
+          fn n, {user, vault, id}, reply ->
             now = text(user, vault, id)
             twice = for l <- @lines, length(String.split(now, l)) != 2, do: l
+            assert {n, twice, reply, now} == {n, [], reply, now}
+          end
+        )
 
-            if twice == [],
-              do: bad,
-              else: [{n, twice, reply |> inspect() |> String.slice(0, 120), now} | bad]
-        end
-
-      assert Enum.reverse(bad) == []
+      assert length(replies) > 2
     end
   end
 
@@ -180,15 +146,13 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
       {user, vault, id} = note!(unquote(shape))
       ids = %{user_id: user.id, vault_id: vault.id, note_id: id}
 
-      for n <- 1..3 do
-        DekCache.invalidate(user.id)
-        loads(n)
+      for n <- 0..2 do
         doc = Yex.Doc.new()
-        result = tries(fn -> CrdtPersistence.bind(ids, id, doc) end)
+        result = tries(user, n, fn -> CrdtPersistence.bind(ids, id, doc) end)
 
         # A later load may fail too, once the doc holds every edit.
         assert match?({:raised, _}, result) or CrdtBridge.project(doc, @path) == @body
-        if n == 1, do: assert({:raised, _} = result)
+        if n == 0, do: assert(result == {:raised, DekUnavailableError})
       end
     end
   end
@@ -197,19 +161,14 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
     test "a checkpoint and a state read never see a log without its edits, #{shape} snapshot" do
       {user, vault, id} = note!(unquote(shape))
 
-      for n <- 1..4 do
-        DekCache.invalidate(user.id)
-        loads(n)
-
-        case tries(fn -> CheckpointNote.rebuild_detached(user.id, vault.id, id) end) do
+      for n <- 0..3 do
+        case tries(user, n, fn -> CheckpointNote.rebuild_detached(user.id, vault.id, id) end) do
           {:ok, token} -> assert CrdtBridge.project(token.doc, @path) == @body
-          other -> assert other in [:skip, {:raised, Engram.Crypto.DekUnavailableError}]
+          # Never `:skip`: the job would end with the edits still waiting.
+          other -> assert other == {:raised, DekUnavailableError}
         end
 
-        DekCache.invalidate(user.id)
-        loads(n)
-
-        case tries(fn -> CrdtTransport.read_delta(user, vault, id, nil) end) do
+        case tries(user, n, fn -> CrdtTransport.read_delta(user, vault, id, nil) end) do
           {:ok, %{update: update}} ->
             {:ok, doc} = CrdtBridge.doc_from_state(update)
             assert CrdtBridge.project(doc, @path) == @body
@@ -217,7 +176,7 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
           other ->
             # Never `:unreadable`: a delete goes ahead on a damaged note.
             assert other in [
-                     {:raised, Engram.Crypto.DekUnavailableError},
+                     {:raised, DekUnavailableError},
                      {:error, {:kms_decrypt_failed, :network_error}}
                    ]
         end

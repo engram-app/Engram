@@ -1867,6 +1867,13 @@ defmodule EngramWeb.McpController do
     end
   end
 
+  # A vault named by its name or slug is found with the user's key.
+  defp vault_by_ref(user, ref) do
+    Engram.Vaults.get_vault_by_ref(user, ref)
+  rescue
+    e in Engram.Crypto.DekUnavailableError -> {:error, Handlers.key_unavailable(e.reason)}
+  end
+
   # Picks the vault context for a bare (no vault_id) search. A credential that
   # reaches exactly one vault searches it directly; anything wider goes through
   # one Qdrant query carrying an any-match filter over the accessible set, so
@@ -1983,7 +1990,7 @@ defmodule EngramWeb.McpController do
     # should not have to spend a list_vaults call first just to learn the UUID.
     # The scope check below is unchanged and still runs on the resolved vault,
     # so a name cannot reach anything a UUID could not.
-    with {:ok, vault} <- Engram.Vaults.get_vault_by_ref(user, requested),
+    with {:ok, vault} <- vault_by_ref(user, requested),
          :ok <- Engram.Permissions.decide(Engram.Permissions.vault_scope(conn), vault, :read) do
       {:ok, vault}
     else
@@ -2001,6 +2008,9 @@ defmodule EngramWeb.McpController do
         else
           {:error, {:vault_not_found, vault_denied_message(requested, conn)}}
         end
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
 
       _ ->
         {:error, {:vault_not_found, vault_denied_message(requested, conn)}}

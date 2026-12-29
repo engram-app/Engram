@@ -372,20 +372,22 @@ defmodule Engram.Crypto do
   @spec dek_or_nil!(User.t()) :: <<_::256>> | nil
   def dek_or_nil!(user) do
     case get_dek(user) do
-      {:ok, dek} -> dek
       {:error, :no_dek} -> nil
-      {:error, reason} -> raise DekUnavailableError, reason
+      result -> unwrap_key!(result)
     end
   end
 
   @doc "`dek_or_nil!/1` for a read that already found encrypted rows: no key raises too."
   @spec dek!(User.t()) :: <<_::256>>
-  def dek!(user) do
-    case get_dek(user) do
-      {:ok, dek} -> dek
-      {:error, reason} -> raise DekUnavailableError, reason
-    end
-  end
+  def dek!(user), do: user |> get_dek() |> unwrap_key!()
+
+  @doc """
+  The value of a call that can only fail on the user's key: its error is
+  raised as `DekUnavailableError`, so no caller can read it as "nothing".
+  """
+  @spec unwrap_key!({:ok, value} | {:error, term()}) :: value when value: term()
+  def unwrap_key!({:ok, value}), do: value
+  def unwrap_key!({:error, reason}), do: raise(DekUnavailableError, reason)
 
   @doc "`dek_filter_key/1` under the rule of `dek_or_nil!/1`."
   @spec filter_key_or_nil!(User.t()) :: binary() | nil
@@ -648,6 +650,16 @@ defmodule Engram.Crypto do
   def decrypt_crdt_state(%Engram.Notes.Note{} = note, %User{} = user) do
     with {:ok, dek} <- get_dek(user), do: decrypt_crdt_state_under(note, dek)
   end
+
+  @doc """
+  `decrypt_crdt_state/2` for a caller that goes on without the state when it
+  is damaged: `{:error, :decrypt_failed}` means that and nothing else. A key
+  that does not load raises (`dek!/1`).
+  """
+  @spec open_crdt_state!(Engram.Notes.Note.t(), User.t()) ::
+          {:ok, binary() | nil} | {:error, :decrypt_failed}
+  def open_crdt_state!(%Engram.Notes.Note{crdt_state_ciphertext: nil}, _user), do: {:ok, nil}
+  def open_crdt_state!(note, user), do: decrypt_crdt_state_under(note, dek!(user))
 
   @doc "`decrypt_crdt_state/2` under a DEK the caller already holds."
   @spec decrypt_crdt_state_under(Engram.Notes.Note.t(), <<_::256>>) ::

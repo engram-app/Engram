@@ -1400,7 +1400,7 @@ defmodule Engram.Attachments do
   """
   @spec segment_stream(map(), Attachment.t(), non_neg_integer(), non_neg_integer()) ::
           {:ok, Enumerable.t()}
-          | {:error, :decrypt_failed | :read_busy | {:storage, term()}}
+          | {:error, :decrypt_failed | :read_busy | {:storage, term()} | term()}
   def segment_stream(user, %Attachment{size_bytes: size} = att, first, last)
       when is_integer(first) and is_integer(last) and 0 <= first and first <= last and
              last < size do
@@ -1413,11 +1413,9 @@ defmodule Engram.Attachments do
 
   defp unwrap_file_key(user, att) do
     with {:ok, dek} <- Crypto.get_dek(fresh_user(user)),
-         {:ok, key} <-
+         :error <-
            SegmentedCipher.unwrap_key(att.wrapped_file_key, att.file_key_nonce, dek, att.id) do
-      {:ok, key}
-    else
-      _ -> {:error, :decrypt_failed}
+      {:error, :decrypt_failed}
     end
   end
 
@@ -4241,7 +4239,7 @@ defmodule Engram.Attachments do
   # A format 1 object opened whole: `att` with its plaintext in `content`.
   # Shared by the read path and the re-seal (`Engram.Attachments.Reseal`).
   @spec open_whole(Attachment.t(), binary(), map()) ::
-          {:ok, Attachment.t()} | {:error, :decrypt_failed}
+          {:ok, Attachment.t()} | {:error, :decrypt_failed | term()}
   def open_whole(%Attachment{content_nonce: nonce} = att, ciphertext, user) do
     aad =
       if is_integer(att.dek_version) and att.dek_version >= 2,
@@ -4253,7 +4251,8 @@ defmodule Engram.Attachments do
       {:ok, %{att | content: plaintext}}
     else
       :error -> {:error, :decrypt_failed}
-      {:error, _} -> {:error, :decrypt_failed}
+      # The key did not load: the file itself may be fine.
+      {:error, _reason} = err -> err
     end
   end
 

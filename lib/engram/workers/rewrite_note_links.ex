@@ -798,7 +798,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
   defp old_folder(user, %{"folder_id" => fid, "ciphertext" => ct_b64, "nonce" => nonce_b64}) do
     with {:ok, ct} <- decode_b64(ct_b64),
          {:ok, nonce} <- decode_b64(nonce_b64),
-         {:ok, dek} <- Crypto.get_dek(user),
+         # Not `:error`: the page's links would never be rewritten.
+         dek = Crypto.dek!(user),
          aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_folder", fid),
          {:ok, path} <- Envelope.decrypt(ct, nonce, dek, aad) do
       {:ok, path}

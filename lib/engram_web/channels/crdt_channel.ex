@@ -18,7 +18,7 @@ defmodule EngramWeb.CrdtChannel do
 
   use Phoenix.Channel
 
-  alias Engram.Crypto.{HMAC, RotationGate}
+  alias Engram.Crypto.{DekUnavailableError, HMAC, RotationGate}
   alias Engram.FileTime
   alias Engram.Folders.Wire
   alias Engram.Logger.Metadata
@@ -913,6 +913,9 @@ defmodule EngramWeb.CrdtChannel do
       {:error, :rate_limited} -> {:reply, {:error, %{reason: "rate_limited"}}, socket}
       {:error, :bad_cursor} -> {:reply, {:error, %{reason: "bad_cursor"}}, socket}
     end
+  rescue
+    # The client keeps its cursor on any refusal, and asks again.
+    e in DekUnavailableError -> key_lost(socket, "catchup_failed", e)
   end
 
   # Channel-wide fallback (MUST stay last — Elixir matches handle_in top-down).
@@ -1045,16 +1048,19 @@ defmodule EngramWeb.CrdtChannel do
         result
     end
   rescue
-    e in Engram.Crypto.DekUnavailableError ->
-      Logger.warning(
-        "crdt channel: #{failed_reason}, key unavailable",
-        Metadata.with_category(:warning, :websocket,
-          vault_id: socket.assigns.vault.id,
-          reason: Engram.Crypto.format_dek_error(e.reason)
-        )
-      )
+    e in DekUnavailableError -> key_lost(socket, failed_reason, e)
+  end
 
-      {:reply, {:error, %{reason: failed_reason}}, socket}
+  defp key_lost(socket, failed_reason, %DekUnavailableError{reason: reason}) do
+    Logger.warning(
+      "crdt channel: #{failed_reason}, key unavailable",
+      Metadata.with_category(:warning, :websocket,
+        vault_id: socket.assigns.vault.id,
+        reason: Engram.Crypto.format_dek_error(reason)
+      )
+    )
+
+    {:reply, {:error, %{reason: failed_reason}}, socket}
   end
 
   defp delete_off_channel(socket, note_id, base_sv) do
@@ -1966,7 +1972,7 @@ defmodule EngramWeb.CrdtChannel do
 
     result
   rescue
-    Engram.Crypto.DekUnavailableError -> :error
+    DekUnavailableError -> :error
   end
 
   # Post-commit cleanup of the create-race (#1409). The early `lookup` in

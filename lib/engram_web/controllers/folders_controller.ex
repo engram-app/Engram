@@ -105,7 +105,8 @@ defmodule EngramWeb.FoldersController do
     responses: [
       ok: {"Folder notes", "application/json", Schemas.FolderNotesResponse},
       bad_request: {"Invalid UUID", "application/json", Schemas.Error},
-      not_found: {"No such folder", "application/json", Schemas.Error}
+      not_found: {"No such folder", "application/json", Schemas.Error},
+      service_unavailable: Schemas.MessageError.key_unavailable()
     ]
   )
 
@@ -125,7 +126,9 @@ defmodule EngramWeb.FoldersController do
     else
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not_found"})
       {:error, :invalid_cursor} -> conn |> put_status(400) |> json(%{error: "invalid_cursor"})
-      _ -> conn |> put_status(400) |> json(%{error: "bad_id"})
+      :error -> conn |> put_status(400) |> json(%{error: "bad_id"})
+      # The key: 503 from the fallback while it may still load.
+      {:error, _reason} = err -> err
     end
   end
 

@@ -574,7 +574,7 @@ defmodule Engram.Links.Rewriter do
            Repo.with_tenant!(user.id, fn ->
              Engram.Folders.Rows.path_by_id(user, vault.id, folder_id)
            end),
-         {:ok, fk} <- Crypto.dek_filter_key(user),
+         fk = Crypto.filter_key!(user),
          {:ok, by_id} <- shown_by_id(user, vault, kind, Enum.map(entries, & &1.id)) do
       prefix = now <> "/"
 

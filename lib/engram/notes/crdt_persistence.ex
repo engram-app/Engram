@@ -105,7 +105,7 @@ defmodule Engram.Notes.CrdtPersistence do
             # empty: nothing here re-seeds it from `notes.content` (see the
             # NOTE below). CrdtCheckpoint guards against that empty doc being
             # materialized back over the body.
-            case Crypto.decrypt_crdt_state(note, user) do
+            case Crypto.open_crdt_state!(note, user) do
               {:ok, snapshot} when is_binary(snapshot) ->
                 case apply_loaded(doc, snapshot) do
                   :ok ->
@@ -143,9 +143,11 @@ defmodule Engram.Notes.CrdtPersistence do
               # over the real content. A *transient* decrypt failure (DEK cache
               # miss, a read mid-DEK-rotation) would become permanent data loss.
               #
-              # Raising fails the room start instead, so the client's join errors
-              # and retries. A genuinely corrupt snapshot then surfaces as a loud,
-              # repeated failure rather than as silent truncation.
+              # Raising fails the room start instead. A key that did not load
+              # raises its own error (`open_crdt_state!/2`), which the client is
+              # told to retry (`CrdtRegistry.ensure_started/4`); a genuinely
+              # corrupt snapshot is this loud, repeated failure rather than
+              # silent truncation.
               {:error, reason} ->
                 Logger.error(
                   "crdt bind refused: crdt_state decrypt failed for note #{note_id}",
@@ -886,6 +888,14 @@ defmodule Engram.Notes.CrdtPersistence do
   end
 
   # apply_tail_rows/4 in @load_origin transactions: the applied row ids.
+  # One key load for the whole log, and none for an empty one. With rows
+  # there, a key that does not load raises, `:no_dek` too: the doc would show
+  # a body that is behind, or none, as the note's text.
+  defp replay_loaded(_doc, _key, _note_id, []), do: []
+
+  defp replay_loaded(doc, %{id: _} = user, note_id, rows),
+    do: replay_loaded(doc, Crypto.dek!(user), note_id, rows)
+
   defp replay_loaded(doc, key, note_id, rows) do
     rows
     |> Enum.reduce([], fn row, applied ->
@@ -911,9 +921,6 @@ defmodule Engram.Notes.CrdtPersistence do
           )
 
           applied
-
-        {:error, reason} ->
-          raise Crypto.DekUnavailableError, reason
 
         unexpected ->
           Logger.warning(

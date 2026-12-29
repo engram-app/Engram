@@ -2085,8 +2085,11 @@ defmodule Engram.MCP.Handlers do
   # Was `{:ok, "Search unavailable."}` — an outage reported as success, which
   # no client could distinguish from a genuine zero-hit search, and which a
   # retry loop would never retry.
-  def render_search({:error, reason}, _names, _query),
-    do: {:error, Search.input_error_message(reason) || "Search unavailable."}
+  def render_search({:error, reason}, _names, _query) do
+    if Crypto.transient_dek_error?(reason),
+      do: {:error, key_unavailable(reason)},
+      else: {:error, Search.input_error_message(reason) || "Search unavailable."}
+  end
 
   # A listing's or a search's rows, counted as sent: escapes, titles, paths,
   # tags. In bytes, so text that costs a token per character (Chinese) also

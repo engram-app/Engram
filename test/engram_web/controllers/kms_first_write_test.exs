@@ -13,6 +13,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
   import EngramWeb.ConnCase,
     only: [authed_api_conn: 1, call_tool: 3, ensure_external_id: 1, tool_text: 1]
 
+  import Engram.LostKey, only: [each_lost_key_load: 5, lose_key_load: 3, no_key_cache: 0]
   import ExUnit.CaptureLog
   import Plug.Conn, only: [get_resp_header: 2, put_req_header: 3]
 
@@ -24,6 +25,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
   alias Engram.Crypto.DekCache
   alias Engram.Folders
   alias Engram.Folders.Rows
+  alias Engram.LostKey
   alias Engram.MCP.Handlers
   alias Engram.Notes
   alias Engram.Notes.{CrdtBridge, CrdtTransport, Location, Note}
@@ -46,9 +48,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
   @permanent [:access_denied, :key_not_found, {:aws, "DisabledException", @secret}]
 
   setup do
-    original = Application.get_env(:engram, :key_provider)
-    Application.put_env(:engram, :key_provider, Engram.Crypto.KeyProvider.AwsKms)
-    on_exit(fn -> Application.put_env(:engram, :key_provider, original) end)
+    LostKey.use_kms()
 
     ctx = authed_api_conn(%{conn: build_conn()})
     insert(:subscription, user: ctx.user, tier: "pro", status: "active")
@@ -69,7 +69,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
 
   defp kms_works do
     stub_wrap(fn dek -> {:ok, "wrapped" <> dek} end)
-    Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context -> {:ok, dek} end)
+    LostKey.key_loads()
   end
 
   defp assert_nothing_written(user) do
@@ -674,58 +674,6 @@ defmodule EngramWeb.KmsFirstWriteTest do
   defp key_will_not_load(user, error) do
     DekCache.invalidate(user.id)
     Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context -> {:error, error} end)
-  end
-
-  defp no_key_cache do
-    ttl = Application.get_env(:engram, :dek_cache_ttl_ms)
-    on_exit(fn -> Application.put_env(:engram, :dek_cache_ttl_ms, ttl || 3_600_000) end)
-    Application.put_env(:engram, :dek_cache_ttl_ms, 0)
-  end
-
-  # Fails key load `n` (0-based) alone (`:once`), or it and all after it
-  # (`:from`). Returns the counter of the loads made.
-  defp lose_key_load(user, mode, n) do
-    DekCache.invalidate(user.id)
-    calls = :counters.new(1, [])
-
-    Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context ->
-      :counters.add(calls, 1, 1)
-      call = :counters.get(calls, 1) - 1
-      lost? = if mode == :once, do: call == n, else: call >= n
-      if lost?, do: {:error, :network_error}, else: {:ok, dek}
-    end)
-
-    calls
-  end
-
-  # `run` again and again, each time losing one key load later, until it makes
-  # fewer loads than that. `prepare.(n)` runs with a working key and gives `run`
-  # its input; `check.(n, input, reply)` sees each reply, the last one untouched
-  # by a key failure. A raised key error is `{:raised, reason}`.
-  defp each_lost_key_load(user, mode, prepare, run, check) do
-    no_key_cache()
-
-    0
-    |> Stream.iterate(&(&1 + 1))
-    |> Enum.reduce_while([], fn n, replies ->
-      kms_works()
-      input = prepare.(n)
-      calls = lose_key_load(user, mode, n)
-
-      {reply, _log} =
-        with_log(fn ->
-          try do
-            run.(input)
-          rescue
-            e in Crypto.DekUnavailableError -> {:raised, e.reason}
-          end
-        end)
-
-      check.(n, input, reply)
-      replies = [reply | replies]
-      if :counters.get(calls, 1) > n, do: {:cont, replies}, else: {:halt, replies}
-    end)
-    |> Enum.reverse()
   end
 
   # What each says is in a folder that holds one note and one file.

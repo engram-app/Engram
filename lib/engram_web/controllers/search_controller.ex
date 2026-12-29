@@ -3,6 +3,7 @@ defmodule EngramWeb.SearchController do
   use OpenApiSpex.ControllerSpecs
   alias EngramWeb.Schemas
 
+  alias Engram.Crypto
   alias Engram.Notes
   alias Engram.Notes.Helpers
   alias Engram.Pager
@@ -315,9 +316,9 @@ defmodule EngramWeb.SearchController do
           )
         )
 
-        conn
-        |> put_status(500)
-        |> json(%{error: "search_failed"})
+        if Crypto.transient_dek_error?(reason),
+          do: EngramWeb.FallbackController.call(conn, {:error, reason}),
+          else: conn |> put_status(500) |> json(%{error: "search_failed"})
     end
   end
 end

@@ -304,10 +304,7 @@ defmodule Engram.Folders.Rows do
   @spec ensure!(map(), Ecto.UUID.t(), String.t(), keyword()) :: Ecto.UUID.t() | nil
   def ensure!(user, vault_id, folder, opts \\ []) do
     # With no cap, the key is all that can fail.
-    case ensure(user, vault_id, folder, opts) do
-      {:ok, id} -> id
-      {:error, reason} -> raise Crypto.DekUnavailableError, reason
-    end
+    user |> ensure(vault_id, folder, opts) |> Crypto.unwrap_key!()
   end
 
   @doc """
@@ -317,15 +314,8 @@ defmodule Engram.Folders.Rows do
   @spec ensure_all!(map(), Ecto.UUID.t(), [String.t()], keyword()) ::
           %{String.t() => Ecto.UUID.t() | nil}
   def ensure_all!(user, vault_id, folders, opts \\ []) do
-    case ensure_all(user, vault_id, folders, opts) do
-      {:ok, ids} -> ids
-      {:error, reason} -> raise Crypto.DekUnavailableError, reason
-    end
+    user |> ensure_all(vault_id, folders, opts) |> Crypto.unwrap_key!()
   end
-
-  # With no cap, the key is all that can fail.
-  defp ensured!({:ok, ids}), do: ids
-  defp ensured!({:error, reason}), do: raise(Crypto.DekUnavailableError, reason)
 
   defp root_ref(user, vault_id, folders, opts) do
     if opts[:root] && Enum.any?(folders, &(normalize(&1) == "")),
@@ -353,7 +343,8 @@ defmodule Engram.Folders.Rows do
       |> Enum.reverse()
       |> Map.new(fn {folder, marker_id} -> {normalize(folder), marker_id} end)
 
-    _ = ensured!(ensure_set(user, vault_id, targets, stamp?))
+    # With no cap, the key is all that can fail.
+    _ = user |> ensure_set(vault_id, targets, stamp?) |> Crypto.unwrap_key!()
     :ok
   end
 
@@ -858,10 +849,7 @@ defmodule Engram.Folders.Rows do
           String.t() => Ecto.UUID.t() | nil
         }
   def ids_by_path(user, vault_id, paths) do
-    case find_ids(user, vault_id, paths) do
-      {:ok, ids} -> ids
-      {:error, reason} -> raise Crypto.DekUnavailableError, reason
-    end
+    user |> find_ids(vault_id, paths) |> Crypto.unwrap_key!()
   end
 
   @doc """
