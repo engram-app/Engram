@@ -29,7 +29,7 @@ vi.mock("@paddle/paddle-js", () => ({
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("../api/client", async (importOriginal) => ({
-	ApiError: (await importOriginal<typeof import("../api/client")>()).ApiError,
+	...(await importOriginal<typeof import("../api/client")>()),
 	api: { get, post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 	setTokenGetter: vi.fn(),
 }));
