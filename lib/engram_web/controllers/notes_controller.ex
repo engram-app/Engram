@@ -168,12 +168,13 @@ defmodule EngramWeb.NotesController do
           invalid_canvas(conn, rule)
 
         {:error, reason} ->
-          upsert_failed(conn, user, vault, reason)
+          ids = [user_id: user.id, vault_id: vault.id]
+          write_failed(conn, "upsert_note returned unexpected error", ids, reason)
       end
     end
   end
 
-  defp upsert_failed(conn, user, vault, reason) do
+  defp write_failed(conn, message, ids, reason) do
     # A transient DEK failure is the shared retryable 503.
     if Engram.Crypto.transient_dek_error?(reason) do
       EngramWeb.FallbackController.call(conn, {:error, reason})
@@ -185,12 +186,8 @@ defmodule EngramWeb.NotesController do
       # surfaces a %Note{} inside a reason tuple. Label keeps the metric
       # signal without the leak surface.
       Logger.error(
-        "upsert_note returned unexpected error",
-        Metadata.with_category(:error, :sync,
-          reason_label: classify_reason(reason),
-          user_id: user.id,
-          vault_id: vault.id
-        )
+        message,
+        Metadata.with_category(:error, :sync, [{:reason_label, classify_reason(reason)} | ids])
       )
 
       conn |> put_status(500) |> json(%{error: "internal"})
@@ -361,17 +358,8 @@ defmodule EngramWeb.NotesController do
     do: EngramWeb.FallbackController.call(conn, {:error, :invalid_path})
 
   # format_errors/1 raises on anything but a changeset; upsert/2's catch-all.
-  defp append_response(conn, user, _path, {_, {:error, reason}}) do
-    Logger.error(
-      "note_append returned unexpected error",
-      Metadata.with_category(:error, :sync,
-        reason_label: classify_reason(reason),
-        user_id: user.id
-      )
-    )
-
-    conn |> put_status(500) |> json(%{error: "internal"})
-  end
+  defp append_response(conn, user, _path, {_, {:error, reason}}),
+    do: write_failed(conn, "note_append returned unexpected error", [user_id: user.id], reason)
 
   operation(:show,
     operation_id: "notes-show",

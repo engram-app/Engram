@@ -266,6 +266,52 @@ defmodule EngramWeb.KmsFirstWriteTest do
     refute_receive {:span, span(name: "http.request.body_read")}, 200
   end
 
+  describe "a key that exists but cannot be loaded" do
+    setup %{conn: conn} do
+      kms_works()
+      note = %{path: "A/a.md", content: "hello", mtime: 1_709_234_567.0}
+      assert json_response(post(conn, "/api/notes", note), 200)
+      :ok
+    end
+
+    for {name, path, body, success} <- [
+          {"POST /folders", "/api/folders", %{folder: "B"}, 201},
+          {"POST /folders/batch", "/api/folders/batch", %{folders: ["B"]}, 201},
+          {"POST /folders/rename", "/api/folders/rename", %{old_path: "A", new_path: "C"}, 200},
+          {"POST /notes/append", "/api/notes/append", %{path: "A/a.md", text: "more"}, 200},
+          {"POST /notes/append to a new note", "/api/notes/append", %{path: "n.md", text: "x"},
+           200}
+        ] do
+      test name, %{conn: conn, user: user} do
+        path = unquote(path)
+        body = unquote(Macro.escape(body))
+
+        for error <- @temporary do
+          key_will_not_load(user, error)
+          reply = post(conn, path, body)
+          assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+          assert get_resp_header(reply, "retry-after") == ["30"]
+        end
+
+        for error <- @permanent do
+          key_will_not_load(user, error)
+          {reply, log} = with_log(fn -> post(conn, path, body) end)
+          assert %{"error" => _} = json_response(reply, 500)
+          refute reply.resp_body <> log =~ @secret
+        end
+
+        DekCache.invalidate(user.id)
+        kms_works()
+        assert json_response(post(conn, path, body), unquote(success))
+      end
+    end
+  end
+
+  defp key_will_not_load(user, error) do
+    DekCache.invalidate(user.id)
+    Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context -> {:error, error} end)
+  end
+
   # The socket's own retryable answers, which released clients already retry.
   test "crdt_create and folder_op stay retryable", %{user: user, vault: vault} do
     kms_fails(:network_error)

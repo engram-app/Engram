@@ -249,8 +249,11 @@ defmodule Engram.Folders do
 
   defp create_kept(_user, _vault, []), do: {:ok, %{folders: [], over_cap: []}}
 
-  defp create_kept(user, vault, inputs),
-    do: CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end)
+  # The DEK first: a KMS stall holds no gate slot and spends no budget.
+  defp create_kept(user, vault, inputs) do
+    with {:ok, user} <- Crypto.ensure_dek_loaded(user),
+         do: CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end)
+  end
 
   # Budget inside the slot: a call the gate refuses spends nothing, so a burst
   # does not use up the budget its batched retry needs.
@@ -354,6 +357,8 @@ defmodule Engram.Folders do
     with {:ok, new_folder} <- PathSanitizer.sanitize_target(new_folder),
          # Never into its own subtree: refused before any scan or write.
          :ok <- refuse_own_subtree(String.trim_trailing(old_folder, "/"), new_folder),
+         # The folder reads below raise on a DEK that does not load.
+         {:ok, user} <- Crypto.ensure_dek_loaded(user),
          {:ok, att_pairs, att_keyed?} <-
            Attachments.folder_rename_plan(user, vault, old_folder, new_folder) do
       expect = opts[:expect]
