@@ -38,6 +38,10 @@ hash). The note caps are static `LimitKeys` defaults (2,000 / 20,000 / 40,000, o
 `index_status` (always zeros) are compat shims for older plugins and SPA
 bundles, to remove in a later contract PR.
 
+`/billing/usage?fields=notes` answers `tier` and `usage.notes` alone, in constant
+time (the stored `usage_meters.notes_count`). The plugin's full-account check
+uses it (#3448). Other `fields` values get the full answer.
+
 `api_rps_cap` stays a limit key rather than a constant so a per-user
 override can lift it, or set it to `0` as a kill switch for one abusive key
 owner (REST and socket both refuse).
