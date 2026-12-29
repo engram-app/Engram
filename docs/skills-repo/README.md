@@ -29,3 +29,7 @@ In ChatGPT, the Engram plugin brings the skills with it.
 ## Changes
 
 This repository is a copy. The source is [`openai-plugin/skills`](https://github.com/engram-app/Engram/tree/main/openai-plugin/skills) in the Engram repository, and each change there replaces what is here. Open issues and pull requests there.
+
+## License
+
+These files are under the terms in [LICENSE](LICENSE). Organizations above its Small Business threshold need the [commercial license](https://github.com/engram-app/Engram/blob/main/LICENSE-COMMERCIAL.md).
