@@ -9,7 +9,8 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
 
   `docs` holds what the public tools page needs beside the tools: the error
   codes and the limits. `sync-openapi-to-marketing.yml` sends this file to
-  engram-marketing on merge, which generates the page from it.
+  engram-marketing once a release containing it is live in prod, which
+  generates the page from it.
 
   Usage: `mix engram.mcp.tools_json [path]` (default `mcp-tools.json`).
   Regenerate and commit whenever a tool definition changes; CI fails when the
