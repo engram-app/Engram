@@ -958,6 +958,8 @@ defmodule Engram.Links.Rewriter do
       end)
 
     result
+  rescue
+    e in Crypto.DekUnavailableError -> {:error, e.reason}
   end
 
   # Runs inside the caller's Repo.with_tenant (crdt_update_log is RLS-scoped).

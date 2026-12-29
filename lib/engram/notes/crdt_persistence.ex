@@ -758,6 +758,12 @@ defmodule Engram.Notes.CrdtPersistence do
   them.
 
   `key`: the user, or a DEK the caller already holds.
+
+  A row that will not open or apply is skipped: nothing can ever read it, so it
+  never folds in later. A key that did not load is another matter: the rows are
+  fine and the next replay folds them, so skipping them now would show the log
+  as empty and a write would store its text a second time, as new (#2373). That
+  raises `Crypto.DekUnavailableError`.
   """
   @spec apply_tail_rows(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) ::
           [Ecto.UUID.t()]
@@ -898,16 +904,16 @@ defmodule Engram.Notes.CrdtPersistence do
             applied
           end
 
-        {:error, reason} ->
+        {:error, :decrypt_failed} ->
           Logger.warning(
-            "crdt replay_tail decrypt failed note_id=#{note_id} reason=#{Metadata.safe_reason(reason)}",
-            Metadata.with_category(:warning, :sync,
-              note_id: note_id,
-              reason: Metadata.safe_reason(reason)
-            )
+            "crdt replay_tail decrypt failed note_id=#{note_id} reason=decrypt_failed",
+            Metadata.with_category(:warning, :sync, note_id: note_id, reason: "decrypt_failed")
           )
 
           applied
+
+        {:error, reason} ->
+          raise Crypto.DekUnavailableError, reason
 
         unexpected ->
           Logger.warning(

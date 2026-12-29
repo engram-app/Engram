@@ -1965,6 +1965,8 @@ defmodule EngramWeb.CrdtChannel do
       end)
 
     result
+  rescue
+    Engram.Crypto.DekUnavailableError -> :error
   end
 
   # Post-commit cleanup of the create-race (#1409). The early `lookup` in

@@ -191,6 +191,8 @@ defmodule Engram.Notes.CanvasHeal do
       :skip -> :ok
       _live_room_or_error -> :left
     end
+  rescue
+    Engram.Crypto.DekUnavailableError -> :left
   end
 
   # `captured_version` and `captured_state`: the heal's ops are judged against

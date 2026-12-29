@@ -3920,10 +3920,19 @@ defmodule Engram.Notes do
     end
   end
 
+  # A key that did not load is not distrust: the text may well be the doc's,
+  # and the default merge would insert its waiting edits again (#2373).
   defp base_merge(user, note, tail, seen, authority) do
     case authority || authority(user, note, tail) do
-      {:ok, ^seen, doc} -> [merge_doc: doc || :empty_tail]
-      _ -> []
+      {:ok, ^seen, doc} ->
+        [merge_doc: doc || :empty_tail]
+
+      {:error, reason} ->
+        if Crypto.transient_dek_error?(reason), do: raise(Crypto.DekUnavailableError, reason)
+        []
+
+      _ ->
+        []
     end
   end
 
