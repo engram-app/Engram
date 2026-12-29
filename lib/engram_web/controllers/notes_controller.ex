@@ -168,12 +168,13 @@ defmodule EngramWeb.NotesController do
           invalid_canvas(conn, rule)
 
         {:error, reason} ->
-          upsert_failed(conn, user, vault, reason)
+          ids = [user_id: user.id, vault_id: vault.id]
+          write_failed(conn, "upsert_note returned unexpected error", ids, reason)
       end
     end
   end
 
-  defp upsert_failed(conn, user, vault, reason) do
+  defp write_failed(conn, message, ids, reason) do
     # A transient DEK failure is the shared retryable 503.
     if Engram.Crypto.transient_dek_error?(reason) do
       EngramWeb.FallbackController.call(conn, {:error, reason})
@@ -185,12 +186,8 @@ defmodule EngramWeb.NotesController do
       # surfaces a %Note{} inside a reason tuple. Label keeps the metric
       # signal without the leak surface.
       Logger.error(
-        "upsert_note returned unexpected error",
-        Metadata.with_category(:error, :sync,
-          reason_label: classify_reason(reason),
-          user_id: user.id,
-          vault_id: vault.id
-        )
+        message,
+        Metadata.with_category(:error, :sync, [{:reason_label, classify_reason(reason)} | ids])
       )
 
       conn |> put_status(500) |> json(%{error: "internal"})
@@ -243,7 +240,8 @@ defmodule EngramWeb.NotesController do
     rebuild = fn base -> String.trim_trailing(base, "\n") <> "\n" <> text end
 
     result =
-      with {:ok, user} <- Crypto.ensure_user_dek(user) do
+      with {:ok, user} <- Crypto.ensure_user_dek(user),
+           {:load, _, {:ok, _dek}} <- {:load, user, Crypto.get_dek(user)} do
         case Notes.rmw_note(user, vault, path, rebuild, actor: actor) do
           {{:error, :not_found}, _} ->
             in_write_txn(user, fn user ->
@@ -253,6 +251,9 @@ defmodule EngramWeb.NotesController do
           {upserted, _} ->
             {:appended, upserted}
         end
+      else
+        {:load, _user, {:error, _} = error} -> {:appended, error}
+        {:error, _} = error -> error
       end
 
     append_response(conn, user, path, render_append(result, user))
@@ -361,17 +362,8 @@ defmodule EngramWeb.NotesController do
     do: EngramWeb.FallbackController.call(conn, {:error, :invalid_path})
 
   # format_errors/1 raises on anything but a changeset; upsert/2's catch-all.
-  defp append_response(conn, user, _path, {_, {:error, reason}}) do
-    Logger.error(
-      "note_append returned unexpected error",
-      Metadata.with_category(:error, :sync,
-        reason_label: classify_reason(reason),
-        user_id: user.id
-      )
-    )
-
-    conn |> put_status(500) |> json(%{error: "internal"})
-  end
+  defp append_response(conn, user, _path, {_, {:error, reason}}),
+    do: write_failed(conn, "note_append returned unexpected error", [user_id: user.id], reason)
 
   operation(:show,
     operation_id: "notes-show",
@@ -399,20 +391,22 @@ defmodule EngramWeb.NotesController do
     # links parse runs inside it too: a read holds no lock, and the parse is
     # capped (`Links.links_for_notes/2`, tens of ms at most). Rendering after
     # the commit would cost a second transaction (+3 statements) on every
-    # read of a note that links anywhere.
-    _ = Crypto.get_dek(user)
-
+    # read of a note that links anywhere. A key that will not load is its own
+    # answer: the read would ask for it again, and call the note missing.
     result =
-      Repo.with_tenant!(user.id, fn ->
-        with {:ok, note} <- Notes.get_note(user, vault, path) do
-          :ok = Opens.opened(user.id, note.id)
-          {:ok, note_json(note, user)}
-        end
-      end)
+      with :ok <- Crypto.key_ready(user) do
+        Repo.with_tenant!(user.id, fn ->
+          with {:ok, note} <- Notes.get_note(user, vault, path) do
+            :ok = Opens.opened(user.id, note.id)
+            {:ok, note_json(note, user)}
+          end
+        end)
+      end
 
     case result do
       {:ok, body} -> LargeJson.send(conn, body)
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
+      {:error, _} = err -> err
     end
   end
 
@@ -859,9 +853,8 @@ defmodule EngramWeb.NotesController do
   # not run while the transaction holds a connection). A provisioning failure
   # is returned as is; the write's own error handling reports it.
   defp in_write_txn(user, fun) do
-    case Crypto.ensure_user_dek(user) do
+    case Crypto.ensure_dek_loaded(user) do
       {:ok, user} ->
-        _ = Crypto.get_dek(user)
         Repo.with_tenant!(user.id, fn -> fun.(user) end)
 
       {:error, _} = error ->

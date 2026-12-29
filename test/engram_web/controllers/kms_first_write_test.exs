@@ -24,6 +24,10 @@ defmodule EngramWeb.KmsFirstWriteTest do
   alias Engram.Repo
   alias Engram.Vaults.Vault
 
+  require Record
+  @fields Record.extract(:span, from_lib: "opentelemetry/include/otel_span.hrl")
+  Record.defrecordp(:span, @fields)
+
   @endpoint EngramWeb.Endpoint
 
   @temporary [:throttled, :network_error]
@@ -42,10 +46,19 @@ defmodule EngramWeb.KmsFirstWriteTest do
   end
 
   defp kms_fails(error),
-    do: Mox.stub(Engram.AwsKmsMock, :encrypt, fn _dek, _context -> {:error, error} end)
+    do: stub_wrap(fn _dek -> {:error, error} end)
+
+  # A wrap can take seconds, so it must never hold a transaction (a pool
+  # connection, and row locks) while it runs.
+  defp stub_wrap(fun) do
+    Mox.stub(Engram.AwsKmsMock, :encrypt, fn dek, _context ->
+      if Repo.in_transaction?(), do: raise("a KMS wrap inside a transaction")
+      fun.(dek)
+    end)
+  end
 
   defp kms_works do
-    Mox.stub(Engram.AwsKmsMock, :encrypt, fn dek, _context -> {:ok, "wrapped" <> dek} end)
+    stub_wrap(fn dek -> {:ok, "wrapped" <> dek} end)
     Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context -> {:ok, dek} end)
   end
 
@@ -222,6 +235,138 @@ defmodule EngramWeb.KmsFirstWriteTest do
 
     kms_works()
     refute tool_text(call_tool(conn, "write_note", args)) =~ "Error"
+  end
+
+  test "POST /attachments/rename with no key yet", %{conn: conn, user: user} do
+    body = %{old_path: "a.png", new_path: "b.png"}
+    assert_one_rule(user, fn -> post(conn, "/api/attachments/rename", body) end, 404)
+  end
+
+  test "a raw upload asks KMS once, before its body is read", %{conn: conn, user: user} do
+    test_pid = self()
+    :application.set_env(:opentelemetry, :traces_exporter, {:otel_exporter_pid, test_pid})
+    :otel_simple_processor.set_exporter(:otel_exporter_pid, test_pid)
+    conn = put_req_header(conn, "content-type", "application/octet-stream")
+    upload = fn -> post(conn, "/api/attachments?path=A/a.png&mtime=1709234567", "png") end
+
+    stub_wrap(fn _dek ->
+      send(test_pid, :kms_asked)
+      {:error, :network_error}
+    end)
+
+    assert json_response(upload.(), 503) == %{"error" => "dek_unavailable"}
+    assert_received :kms_asked
+    refute_received :kms_asked
+    assert_nothing_written(user)
+
+    # One body read across both requests: the one that worked.
+    kms_works()
+    assert json_response(upload.(), 200)
+    assert_receive {:span, span(name: "http.request.body_read")}, 2_000
+    refute_receive {:span, span(name: "http.request.body_read")}, 200
+  end
+
+  describe "a key that exists but cannot be loaded" do
+    setup %{conn: conn} do
+      kms_works()
+      note = %{path: "A/a.md", content: "hello", mtime: 1_709_234_567.0}
+      assert json_response(post(conn, "/api/notes", note), 200)
+      :ok
+    end
+
+    for {name, path, body, success} <- [
+          {"POST /folders", "/api/folders", %{folder: "B"}, 201},
+          {"POST /folders/batch", "/api/folders/batch", %{folders: ["B"]}, 201},
+          {"POST /folders/rename", "/api/folders/rename", %{old_path: "A", new_path: "C"}, 200},
+          {"POST /notes/append", "/api/notes/append", %{path: "A/a.md", text: "more"}, 200},
+          {"POST /notes/append to a new note", "/api/notes/append", %{path: "n.md", text: "x"},
+           200}
+        ] do
+      test name, %{conn: conn, user: user} do
+        path = unquote(path)
+        body = unquote(Macro.escape(body))
+
+        for error <- @temporary do
+          key_will_not_load(user, error)
+          reply = post(conn, path, body)
+          assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+          assert get_resp_header(reply, "retry-after") == ["30"]
+        end
+
+        for error <- @permanent do
+          key_will_not_load(user, error)
+          {reply, log} = with_log(fn -> post(conn, path, body) end)
+          assert %{"error" => _} = json_response(reply, 500)
+          refute reply.resp_body <> log =~ @secret
+        end
+
+        DekCache.invalidate(user.id)
+        kms_works()
+        assert json_response(post(conn, path, body), unquote(success))
+      end
+    end
+  end
+
+  test "a key that will not load is never asked for inside a transaction", ctx do
+    %{conn: conn, user: user} = ctx
+    kms_works()
+    note = %{path: "A/a.md", content: "hello", mtime: 1_709_234_567.0}
+    assert %{"note" => %{"id" => id}} = json_response(post(conn, "/api/notes", note), 200)
+    idem = fn -> put_req_header(conn, "x-idempotency-key", Ecto.UUID.generate()) end
+
+    calls = [
+      read: fn -> get(conn, "/api/notes/A/a.md") end,
+      append: fn -> post(conn, "/api/notes/append", %{path: "A/a.md", text: "x"}) end,
+      upsert: fn -> post(conn, "/api/notes", %{note | content: "new"}) end,
+      rename: fn -> post(conn, "/api/notes/rename", %{old_path: "A/a.md", new_path: "A/a.md"}) end,
+      move: fn -> post(idem.(), "/api/notes/batch-move", %{ids: [id], target_folder: "A"}) end,
+      file_delete: fn -> delete(conn, "/api/attachments/a.png") end,
+      file_batch_delete: fn ->
+        post(idem.(), "/api/attachments/batch-delete", %{paths: ["a.png"]})
+      end,
+      mcp: fn -> call_tool(conn, "write_note", %{"path" => "b.md", "content" => "x"}) end
+    ]
+
+    test_pid = self()
+
+    bad =
+      for {name, call} <- calls, reduce: [] do
+        bad ->
+          DekCache.invalidate(user.id)
+
+          Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context ->
+            if Repo.in_transaction?(), do: send(test_pid, {:in_txn, name})
+            {:error, :network_error}
+          end)
+
+          {status, _log} =
+            with_log(fn ->
+              try do
+                call.().status
+              rescue
+                e -> e.__struct__
+              end
+            end)
+
+          held = flush(name)
+          want = if name == :mcp, do: 200, else: 503
+          if held > 0 or status != want, do: [{name, held, status} | bad], else: bad
+      end
+
+    assert bad == []
+  end
+
+  defp flush(name, n \\ 0) do
+    receive do
+      {:in_txn, ^name} -> flush(name, n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  defp key_will_not_load(user, error) do
+    DekCache.invalidate(user.id)
+    Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context -> {:error, error} end)
   end
 
   # The socket's own retryable answers, which released clients already retry.

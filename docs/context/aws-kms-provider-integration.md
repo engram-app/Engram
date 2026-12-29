@@ -188,6 +188,14 @@ rule for "try again": the web layer answers those with a 503, the rest with a 50
 | `{:kms_encrypt_failed, :network_error}` | any 5xx or 408, time-out, connection failure on a wrap | yes |
 | `{:kms_encrypt_failed, _}` | any other wrap refusal, for example `:access_denied` | no |
 
+### Where a KMS call may run
+
+A stalled KMS call lasts seconds, so it must not hold a transaction, a row lock or a
+request body. `Crypto.ensure_user_dek/1` wraps first and then stores the key only if the
+row still has none, under `FOR UPDATE`. Two first writes can each wrap a key; the first
+one stored wins, the other is dropped unused. A request that is about to read a body,
+take a lock or open a transaction calls `Crypto.ensure_dek_loaded/1` before it.
+
 ## Testing Model
 
 - **`Engram.AwsKms.ExAws` tested via Bypass** — exercises the actual ExAws request/response shapes, catches version drift.

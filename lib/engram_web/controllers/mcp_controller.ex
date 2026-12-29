@@ -1609,9 +1609,8 @@ defmodule EngramWeb.McpController do
   # and already the vault's holder). The slow work (folder placement, the
   # section parse) runs in before_txn, outside both.
   defp call_handler(tool, user, vault, args) do
-    case Crypto.ensure_user_dek(user) do
+    case Crypto.ensure_dek_loaded(user) do
       {:ok, user} ->
-        _ = Crypto.get_dek(user)
         args = Handlers.before_txn(tool.name, user, vault, args)
 
         run = fn ->
