@@ -112,6 +112,11 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: :incomplete
     ],
+    Engram.Workers.CheckDense4 => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.PurgeEmptyPoints => [
       fields: [:worker],
       period: :infinity,

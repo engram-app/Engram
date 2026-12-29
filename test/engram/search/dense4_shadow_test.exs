@@ -33,7 +33,7 @@ defmodule Engram.Search.Dense4ShadowTest do
   ]
   @vector [1.0, 0.0, 0.0, 0.0]
   @text "ferritin levels low"
-  @labels [:failed, :outcome, :reference, :size, :stage, :status, :top1, :vector]
+  @labels [:failed, :outcome, :reference, :size, :source, :stage, :status, :top1, :vector]
 
   @done [:engram, :search, :dense4_shadow]
   @agreement [:engram, :search, :dense4_shadow_agreement]
@@ -167,7 +167,9 @@ defmodule Engram.Search.Dense4ShadowTest do
     search(ctx)
     settle()
 
-    assert dones(ctx.ref) == [%{outcome: :ok, failed: :none, reference: :exact, size: :under_5k}]
+    assert dones(ctx.ref) == [
+             %{outcome: :ok, failed: :none, reference: :exact, size: :under_5k, source: :live}
+           ]
 
     agreement =
       Map.new(events(@agreement, ctx.ref), fn {m, meta} ->
@@ -185,12 +187,14 @@ defmodule Engram.Search.Dense4ShadowTest do
 
     # Exact similarity, not the scores the searches gave: (0.8 + 0.5) / (0.9 + 0.8).
     assert Enum.sort(events(@similarity, ctx.ref)) == [
-             {%{per_10k: 7647}, %{vector: :dense4, size: :under_5k, reference: :exact}},
-             {%{per_10k: 10_000}, %{vector: :dense, size: :under_5k, reference: :exact}}
+             {%{per_10k: 7647},
+              %{vector: :dense4, size: :under_5k, reference: :exact, source: :live}},
+             {%{per_10k: 10_000},
+              %{vector: :dense, size: :under_5k, reference: :exact, source: :live}}
            ]
 
     assert ctx.ref |> then(&events(@duration, &1)) |> Enum.map(&elem(&1, 1).vector) ==
-             [:dense, :dense4, :exact]
+             [:dense, :dense4, :dense4_warm, :exact]
   end
 
   test "each search has the live one's filter, and the settings `dense4_read` would use", ctx do
@@ -198,7 +202,7 @@ defmodule Engram.Search.Dense4ShadowTest do
     settle()
 
     assert [%{"searches" => [live, _keyword]}] = requests(@batch)
-    [dense, dense4, exact, missing, keyword] = requests(@query)
+    [dense, dense4, warm, exact, missing, keyword] = requests(@query)
 
     assert inspect(live["filter"]) =~ String.replace(ctx.user.id, "-", "")
     assert inspect(live["filter"]) =~ String.replace(ctx.vault.id, "-", "")
@@ -214,6 +218,7 @@ defmodule Engram.Search.Dense4ShadowTest do
     for q <- [dense, dense4, exact], do: assert(q["limit"] == max(live["limit"], 10))
 
     assert dense4["using"] == "dense4_512"
+    assert warm == dense4
 
     assert dense4["params"] == %{
              "hnsw_ef" => 512,
@@ -403,6 +408,9 @@ defmodule Engram.Search.Dense4ShadowTest do
     assert {:ok, _} = Search.search(other, vault, @text, mode: :hybrid, diversity: 0)
     assert BoundedTask.in_flight(Dense4Shadow) == 1
     send(plug, :answer)
+    # The same search once more, for its warm time.
+    assert_receive {:held, plug}, 2_000
+    send(plug, :answer)
 
     settle()
     assert Enum.sort(outcomes(ctx.ref)) == [:busy, :ok]
@@ -434,6 +442,118 @@ defmodule Engram.Search.Dense4ShadowTest do
     assert outcomes(ctx.ref) == [:ok]
   end
 
+  describe "the 4-bit search once more, for its warm time" do
+    # `second` is what the store answers it.
+    defp warm(ctx, second) do
+      quick = Store.get(ctx.store).hits
+      calls = :counters.new(1, [])
+
+      Store.set(ctx.store, %{
+        hits: fn query ->
+          if query["using"] == "dense4_512", do: :counters.add(calls, 1, 1)
+
+          if query["using"] == "dense4_512" and :counters.get(calls, 1) == 2,
+            do: second,
+            else: quick.(query)
+        end
+      })
+    end
+
+    test "a failure of it leaves the compare ok, and is no 4-bit failure", ctx do
+      warm(ctx, :down)
+      search(ctx)
+      settle()
+
+      assert [%{outcome: :ok, failed: :none, reference: :exact}] = dones(ctx.ref)
+      assert similarity(ctx.ref) == %{dense: 10_000, dense4: 7647}
+
+      assert for({_, m} <- events(@duration, ctx.ref), do: {m.vector, m.status}) ==
+               [dense: :ok, dense4: :ok, dense4_warm: :error, exact: :ok]
+    end
+
+    test "what it finds changes no quality number", ctx do
+      {a, b, _} = ctx.points
+      warm(ctx, [{a, 0.9}, {b, 0.8}])
+      search(ctx)
+      settle()
+
+      assert similarity(ctx.ref) == %{dense: 10_000, dense4: 7647}
+      vectors = for {_, m} <- events(@agreement, ctx.ref), uniq: true, do: m.vector
+      assert vectors == [:dense, :dense4]
+    end
+  end
+
+  describe "a check, with a stored point's vector as the query" do
+    test "leaves that point out of every list, the reference included", ctx do
+      {a, b, c} = ctx.points
+      assert :ok = Dense4Shadow.check(ctx.user.id, a, @vector)
+
+      # Without A: `dense` has B, `dense4` B and C, the exact search B.
+      assert [%{outcome: :ok, reference: :exact, source: :check}] = dones(ctx.ref)
+
+      # Held against the exact search, then against the union (B and C).
+      assert for(
+               {m, l} <- events(@agreement, ctx.ref),
+               do: {l.reference, l.vector, m.top10_pct, l.top1}
+             ) == [
+               {:exact, :dense, 100, :same},
+               {:exact, :dense4, 100, :same},
+               {:union, :dense, 50, :same},
+               {:union, :dense4, 100, :same}
+             ]
+
+      sent = requests(@query)
+      assert Enum.all?(sent, &(&1["filter"]["must_not"] == [%{"has_id" => [a]}]))
+      assert Enum.all?(sent, &(inspect(&1["filter"]) =~ String.replace(ctx.user.id, "-", "")))
+
+      # The same for the union.
+      points(ctx.user, 25_000)
+      assert :ok = Dense4Shadow.check(ctx.user.id, a, @vector)
+      assert [%{reference: :union}] = dones(ctx.ref)
+      lookup = List.last(requests(@query))
+      assert lookup["filter"]["must_not"] == [%{"has_id" => [a]}]
+      assert Enum.sort(List.last(lookup["filter"]["must"])["has_id"]) == Enum.sort([b, c])
+    end
+
+    test "is as wide as an ordinary search", ctx do
+      expect(Engram.MockEmbedder, :embed_texts, 1, fn [@text], _ -> {:ok, [@vector]} end)
+      assert {:ok, [_ | _]} = Search.search(ctx.user, ctx.vault, @text, [])
+      settle()
+      assert [live] = widths()
+
+      {a, _, _} = ctx.points
+      assert :ok = Dense4Shadow.check(ctx.user.id, a, @vector)
+      assert widths() == [live]
+    end
+
+    defp widths do
+      Enum.uniq(for %{"using" => "dense4_512"} = q <- requests(@query), do: q["limit"])
+    end
+
+    test "loads the 16-bit data first, in a search that is not timed", ctx do
+      {a, _, _} = ctx.points
+      assert :ok = Dense4Shadow.check(ctx.user.id, a, @vector)
+
+      assert [{"dense", _}, {"dense", _}, {"dense4_512", _}, {"dense4_512", _} | _] =
+               for(q <- requests(@query), do: {q["using"], q["limit"]})
+
+      timed = for {_, m} <- events(@duration, ctx.ref), do: {m.vector, m.source}
+      assert timed == for(v <- [:dense, :dense4, :dense4_warm, :exact], do: {v, :check})
+    end
+
+    test "is not kept for the note opened next, and uses no user's 10 minutes", ctx do
+      {_, _, c} = ctx.points
+      assert :ok = Dense4Shadow.check(ctx.user.id, c, @vector)
+      :ok = Opens.opened(ctx.user.id, ctx.note_a.id)
+      assert events(@open, ctx.ref) == []
+
+      # The user's own next search still has its compare.
+      search(ctx)
+      settle()
+      assert [%{source: :check}, %{source: :live}] = dones(ctx.ref)
+    end
+  end
+
   describe "a search that fails is named, and timed" do
     test "the 4-bit one", ctx do
       answer(ctx, "dense4_512", false, :down)
@@ -441,7 +561,13 @@ defmodule Engram.Search.Dense4ShadowTest do
       settle()
 
       assert dones(ctx.ref) == [
-               %{outcome: :error, failed: :dense4, reference: :none, size: :under_5k}
+               %{
+                 outcome: :error,
+                 failed: :dense4,
+                 reference: :none,
+                 size: :under_5k,
+                 source: :live
+               }
              ]
 
       assert for({_, m} <- events(@duration, ctx.ref), do: {m.vector, m.status}) ==
@@ -454,12 +580,12 @@ defmodule Engram.Search.Dense4ShadowTest do
       settle()
 
       assert dones(ctx.ref) == [
-               %{outcome: :ok, failed: :exact, reference: :union, size: :under_5k}
+               %{outcome: :ok, failed: :exact, reference: :union, size: :under_5k, source: :live}
              ]
 
       assert {%{ms: _}, %{vector: :exact, status: :error}} =
                List.last(events(@duration, ctx.ref))
-               |> then(fn {m, l} -> {m, Map.delete(l, :size)} end)
+               |> then(fn {m, l} -> {m, Map.drop(l, [:size, :source])} end)
 
       assert similarity(ctx.ref) == %{dense: 7727, dense4: 5909}
     end
@@ -489,13 +615,13 @@ defmodule Engram.Search.Dense4ShadowTest do
       search(ctx)
       settle()
 
-      # 16-bit, 4-bit, the lookup of A, B and C, the keywords: no exact scan.
-      assert [_dense, _dense4, lookup, _keyword] = requests(@query)
+      # 16-bit, 4-bit twice, the lookup of A, B and C, the keywords: no exact scan.
+      assert [_dense, _dense4, _warm, lookup, _keyword] = requests(@query)
       assert %{"has_id" => ids} = List.last(lookup["filter"]["must"])
       assert Enum.sort(ids) == Enum.sort(Tuple.to_list(ctx.points))
 
       assert dones(ctx.ref) == [
-               %{outcome: :ok, failed: :none, reference: :union, size: :under_100k}
+               %{outcome: :ok, failed: :none, reference: :union, size: :under_100k, source: :live}
              ]
 
       agreement = events(@agreement, ctx.ref)
