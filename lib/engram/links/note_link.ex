@@ -25,6 +25,8 @@ defmodule Engram.Links.NoteLink do
     field :anchor_ciphertext, :binary
     field :anchor_nonce, :binary
     field :link_type, :string
+    # Byte offset in the text; negative for a link in a property
+    # (`Engram.Links.PropertyLinks`). Unique per source note.
     field :position, :integer
     field :dek_version, :integer, default: 2
 

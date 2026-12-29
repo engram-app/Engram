@@ -362,9 +362,9 @@ defmodule Engram.Links do
   `replace_links_basenames/4`, also saying whether the stored edges changed
   (false: they already matched `parsed` and nothing was written).
 
-  `respelled: [{old_target, new_target}]`: links a rename rewrite changed,
-  which keep their age (`Engram.Links.LinkAge`). `written_at: fun` gives the
-  note's last write when the caller's own read already holds it.
+  `respelled: [{property?, old_target, new_target}]`: links a rename rewrite
+  changed, which keep their age (`Engram.Links.LinkAge`). `written_at: fun`
+  gives the note's last write when the caller's own read already holds it.
   """
   @spec sync_links(map(), map(), binary(), [map()], keyword()) :: {boolean(), [binary()]}
   def sync_links(user, vault, source_note_id, parsed, opts \\ []) do
@@ -528,17 +528,19 @@ defmodule Engram.Links do
   # `inserted_at` of each new edge (`LinkAge.carry/4`). Spellings come from the
   # decrypted target, so a row with a stale or missing key still hands on.
   defp link_times(edges, stored, filter_key, opts, written_at) do
-    spelling = &target_key_hmac(filter_key, &1)
+    property? = &PropertyLinks.property?(%{position: elem(&1, 0)})
+    spelling = &{&1, target_key_hmac(filter_key, &2)}
 
     old =
-      for {{_, _, _, _, target, _, _, _}, at} <- stored,
+      for {{_, _, _, _, target, _, _, _} = edge, at} <- stored,
           is_binary(target),
-          do: {spelling.(target), at}
+          do: {spelling.(property?.(edge), target), at}
 
     respelled =
-      for {from, to} <- Keyword.get(opts, :respelled, []), do: {spelling.(from), spelling.(to)}
+      for {place, from, to} <- Keyword.get(opts, :respelled, []),
+          do: {spelling.(place, from), spelling.(place, to)}
 
-    LinkAge.carry(Enum.map(edges, &elem(&1, 3)), old, respelled, written_at)
+    LinkAge.carry(Enum.map(edges, &{property?.(&1), elem(&1, 3)}), old, respelled, written_at)
   end
 
   # The note's last write: its row, or a newer CRDT update not yet checkpointed.
@@ -1198,13 +1200,15 @@ defmodule Engram.Links do
 
   The parse is bounded by bytes: at most #{div(@read_parse_budget, 1024)} KB
   of text per call, taken note by note in order. A note that does not fit
-  in what is left reads its stored rows instead (never an error), and so does
-  one whose properties link and need the slow YAML reader. The link
-  scanner is linear (75-121 ms per MB, docs/context/native-nifs.md), so a
-  call spends at most a few tens of ms parsing, wherever it runs: callers
-  may be inside a transaction (an MCP request, a REST read), and nothing
-  here waits on a lock or a gate. A call with nothing to resolve opens no
-  transaction.
+  in what is left reads its stored rows instead (never an error). Properties
+  that link are not parsed either when they need the slow YAML parser or are
+  past 32 KB: those links alone come from the stored rows, the body's from the
+  text. The link scanner is linear (75-121 ms per MB,
+  docs/context/native-nifs.md), so a call spends at most a few tens of ms on
+  bodies, wherever it runs (a property link costs several body links):
+  callers may be inside a transaction (an MCP request, a REST read), and
+  nothing here waits on a lock or a gate. A call with nothing to resolve opens
+  no transaction.
 
   Backlinks (`backlinks_for_notes/3`) still come from stored rows only.
   """
@@ -1221,7 +1225,7 @@ defmodule Engram.Links do
     ids = Enum.map(notes, &note_key/1)
 
     # Every note parsed and none links anywhere: nothing to read.
-    if Enum.all?(ids, &(Map.get(parsed, &1) == [])),
+    if Enum.all?(ids, &(Map.get(parsed, &1) == {:all, []})),
       do: Map.new(ids, &{&1, []}),
       else: Repo.with_tenant!(user.id, fn -> do_links_for_notes(user, ids, parsed, dek) end)
   end
@@ -1229,8 +1233,9 @@ defmodule Engram.Links do
   defp note_key(%{id: id}), do: id
   defp note_key(id) when is_binary(id), do: id
 
-  # `%{note_id => [link]}` for the notes whose links come from their text:
-  # in order, each while the call's byte budget still holds it.
+  # `%{note_id => {:all | :body, [link]}}` for the notes whose links come from
+  # their text: in order, each while the call's byte budget still holds it.
+  # `:body`: the stored rows have the property links.
   defp read_time_links(notes, dek) do
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 
@@ -1238,16 +1243,10 @@ defmodule Engram.Links do
       Enum.reduce(notes, {%{}, @read_parse_budget}, fn
         %{id: id, vault_id: vault_id, content: text} = note, {acc, left}
         when is_binary(text) and byte_size(text) <= left ->
-          if PropertyLinks.slow?(text) do
-            {acc, left}
-          else
-            links =
-              text
-              |> CanvasLinks.extract(Map.get(note, :path))
-              |> Enum.map(&parsed_link(&1, id, vault_id, filter_key))
+          {read, links} = CanvasLinks.extract_fast(text, Map.get(note, :path))
+          links = Enum.map(links, &parsed_link(&1, id, vault_id, filter_key))
 
-            {Map.put(acc, id, links), left - byte_size(text)}
-          end
+          {Map.put(acc, id, {read, links}), left - byte_size(text)}
 
         _id_or_over_budget, acc ->
           acc
@@ -1272,9 +1271,12 @@ defmodule Engram.Links do
   end
 
   defp do_links_for_notes(user, note_ids, parsed, dek) do
+    unread = Enum.reject(note_ids, &match?({:all, _}, parsed[&1]))
+    body_read = Enum.filter(unread, &is_map_key(parsed, &1))
+
     links =
-      stored_links(user, Enum.reject(note_ids, &Map.has_key?(parsed, &1)), dek) ++
-        Enum.flat_map(note_ids, &Map.get(parsed, &1, []))
+      stored_links(user, unread, body_read, dek) ++
+        Enum.flat_map(note_ids, &elem(Map.get(parsed, &1, {:all, []}), 1))
 
     # `resolve_edges/3` takes one vault at a time.
     {resolved, note_paths} =
@@ -1304,13 +1306,15 @@ defmodule Engram.Links do
     Map.new(note_ids, &{&1, Map.get(by_note, &1, [])})
   end
 
-  defp stored_links(_user, [], _dek), do: []
+  defp stored_links(_user, [], _property_ids, _dek), do: []
 
-  defp stored_links(user, note_ids, dek) do
+  # Of the notes in `property_ids`, the property links alone.
+  defp stored_links(user, note_ids, property_ids, dek) do
     edges =
       Repo.all(
         from(l in NoteLink,
           where: l.user_id == ^user.id and l.source_note_id in ^note_ids,
+          where: l.position < 0 or l.source_note_id not in ^property_ids,
           order_by: [l.source_note_id, l.position],
           select: map(l, ^@edge_read_fields)
         ),

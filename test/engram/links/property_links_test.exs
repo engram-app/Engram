@@ -44,6 +44,11 @@ defmodule Engram.Links.PropertyLinksTest do
         {"text after the link", ~s(a: "[[One]] there")},
         {"two links", ~s(a: "[[One]] and [[Two]]")},
         {"a markdown link with text after it", ~s|a: "[x](One.md) and (more)"|},
+        {"a markdown link after a checkbox", ~s|a: "[ ] read [it](One.md)"|},
+        {"a markdown link after a web link", ~s|a: "[a](https://x.com) then [b](One.md)"|},
+        {"a markdown link after a footnote", ~s|a: "[1] see [b](One.md)"|},
+        {"a markdown link that never closes", ~s|a: "[x](One.md"|},
+        {"a link name over two lines", ~S|a: "[[One\nTwo]]"|},
         {"an embed", ~s(a: "![[One]]")},
         {"a markdown image", ~s|a: "![x](One.png)"|},
         {"a web address", ~s|a: "[x](https://example.com)"|},
@@ -83,6 +88,80 @@ defmodule Engram.Links.PropertyLinksTest do
     positions = text |> extract() |> Enum.map(& &1.position)
     assert positions == Enum.uniq(positions)
     assert "B" in targets(text)
+  end
+
+  # Each value is read on its own: an open link or code mark in one never
+  # reaches the next.
+  test "a broken value does not hide the links after it" do
+    for broken <- ["[x](One.md", "[x](One (a", "[[One", "[x", "[[`One", "[`x](One.md", "[x]: <y"] do
+      text = block(~s|a: '#{broken}'\nb: '[y](Two.md)'\nc: "[[Three`s]]"\nd: "[[Four`]]"|)
+      assert targets(text) == ["Two.md", "Three`s", "Four`"], broken
+    end
+  end
+
+  describe "the work is bounded" do
+    # What a small note can grow to: every alias repeats the whole list.
+    test "links repeated by YAML aliases are parsed once" do
+      list = Enum.map_join(1..300, "\n", &~s(  - "[[A#{&1}]]"))
+      aliases = Enum.map_join(1..300, "\n", &"k#{&1}: *l")
+      yaml = "l: &l\n" <> list <> "\n" <> aliases
+
+      {links, calls} = parser_calls(fn -> extract(block(yaml) <> " [[B]]") end)
+
+      # The properties in one call, the body in one.
+      assert calls == 2
+      assert length(links) <= Parser.max_links() + 1
+      assert links |> Enum.uniq_by(& &1.target) |> length() == 301
+    end
+
+    test "many different links are parsed in one call, and capped" do
+      max = Parser.max_links()
+      item = &~s(  - "[[A#{&1}]]"\n)
+      text = block("up:\n" <> Enum.map_join(1..(max + 5), &item.(rem(&1, max - 1))))
+
+      {links, calls} = parser_calls(fn -> extract(text) end)
+
+      assert calls == 2
+      assert length(links) == max
+    end
+
+    test "a reader that cannot wait parses no slow and no huge properties" do
+      list = fn n -> block("up:\n" <> Enum.map_join(1..n, "\n", &~s(  - "[[A#{&1}]]"))) end
+
+      assert {:all, [_, _]} = CanvasLinks.extract_fast(list.(2), "N.md")
+
+      for text <- [list.(3_000), block(~s(deep:\n  by: "[[A]]"))] do
+        assert {:body, [%{target: "B"}]} = CanvasLinks.extract_fast(text <> " [[B]]", "N.md")
+      end
+    end
+
+    defp parser_calls(fun) do
+      mfa = {Engram.Native, :link_extract, 2}
+      1 = :erlang.trace_pattern(mfa, true, [:local])
+      test = self()
+      tracer = spawn_link(fn -> count_calls(test, 0) end)
+      :erlang.trace(test, true, [:call, {:tracer, tracer}])
+
+      result =
+        try do
+          fun.()
+        after
+          :erlang.trace(test, false, [:call])
+        end
+
+      ref = :erlang.trace_delivered(test)
+      assert_receive {:trace_delivered, _, ^ref}
+      send(tracer, :done)
+      assert_receive {:calls, calls}
+      {result, calls}
+    end
+
+    defp count_calls(test, n) do
+      receive do
+        {:trace, ^test, :call, _} -> count_calls(test, n + 1)
+        :done -> send(test, {:calls, n})
+      end
+    end
   end
 
   describe "splice/2" do

@@ -132,7 +132,7 @@ defmodule Engram.Links.Rewriter do
     {of_properties, of_body} =
       user
       |> plan_links(vault, properties ++ Parser.extract_all(full_text), targets)
-      |> Enum.split_with(& &1.field)
+      |> Enum.split_with(& &1.property?)
 
     {of_properties, in_body(of_body, byte_size(full_text) - byte_size(body))}
   end
@@ -146,7 +146,7 @@ defmodule Engram.Links.Rewriter do
   end
 
   # The edits for `links`, ALL the links of one note: link age counts how often
-  # a spelling occurs in the whole note (`LinkAge.older_only/3`).
+  # a spelling occurs in its body and in its properties (`LinkAge.older_only/3`).
   defp plan_links(user, vault, links, targets) do
     by_key = Enum.group_by(links, &Links.basename_key(&1.target))
 
@@ -193,7 +193,8 @@ defmodule Engram.Links.Rewriter do
         old: occ.target_raw,
         new: occ.replacement,
         field: Map.get(occ, :field),
-        respelled: {occ.target, decoded(occ.form, occ.replacement)}
+        property?: PropertyLinks.property?(occ),
+        respelled: {PropertyLinks.property?(occ), occ.target, decoded(occ.form, occ.replacement)}
       }
     end)
   end
@@ -216,21 +217,9 @@ defmodule Engram.Links.Rewriter do
       {older, newer} ->
         {taken, free} = Enum.split_with(newer, name_taken(candidates, target))
         if taken != [], do: :ok = report_reused_name(length(taken), target)
-        older ++ free_only(free, occurrences, user, target)
+        eligible = older_only(occurrences, user, %{target | older_links: target.free_links})
+        older ++ elem(split_among(free, eligible), 0)
     end
-  end
-
-  defp free_only([], _occurrences, _user, _target), do: []
-
-  # A note last read before properties counted has no row for one, so a name it
-  # also links in its body has more copies than rows, and nothing would change.
-  # Its body links go by themselves then; the rewrite stores the property's row,
-  # and the rename's sweep changes that link.
-  defp free_only(links, occurrences, user, target) do
-    target = %{target | older_links: target.free_links}
-    in_body = Enum.reject(occurrences, &PropertyLinks.property?/1)
-    eligible = older_only(occurrences, user, target) ++ older_only(in_body, user, target)
-    links |> split_among(eligible) |> elem(0)
   end
 
   # `links` that are also in `eligible`, and the rest, each in order.
@@ -257,7 +246,10 @@ defmodule Engram.Links.Rewriter do
   # direct walk) every occurrence is eligible.
   defp older_only(occurrences, user, %{older_links: older}) do
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    LinkAge.older_only(occurrences, older, &Links.target_key_hmac(filter_key, &1.target))
+
+    LinkAge.older_only(occurrences, older, fn link ->
+      {PropertyLinks.property?(link), Links.target_key_hmac(filter_key, link.target)}
+    end)
   end
 
   defp older_only(occurrences, _user, _target), do: occurrences
@@ -666,12 +658,13 @@ defmodule Engram.Links.Rewriter do
   end
 
   @doc """
-  `{source_note_id, target_basename_hmac}` pairs among `source_ids` (one
-  `source_note_ids/5` page) for the basenames in `hmacs`: which moved notes
-  each linking note may name. One probe of the source-id index per page.
+  `{source_note_id, target_basename_hmac, property?, target_key, times}` among
+  `source_ids` (one `source_note_ids/5` page) for the basenames in `hmacs`:
+  which moved notes each linking note may name, and since when. One probe of
+  the source-id index per page.
   """
   @spec linked_basenames(map(), map(), [binary()], [binary()]) ::
-          [{binary(), binary(), binary() | nil, [DateTime.t()]}]
+          [{binary(), binary(), boolean(), binary() | nil, [DateTime.t()]}]
   def linked_basenames(_user, _vault, [], _hmacs), do: []
 
   def linked_basenames(user, vault, source_ids, hmacs) do
@@ -683,10 +676,17 @@ defmodule Engram.Links.Rewriter do
           where:
             l.user_id == ^user.id and l.vault_id == ^vault.id and
               l.source_note_id in ^source_ids and l.target_basename_hmac in ^hmacs,
-          group_by: [l.source_note_id, l.target_basename_hmac, selected_as(:spelling)],
+          group_by: [
+            l.source_note_id,
+            l.target_basename_hmac,
+            selected_as(:property),
+            selected_as(:key)
+          ],
           select: {
             l.source_note_id,
             l.target_basename_hmac,
+            # `PropertyLinks.property?/1`
+            selected_as(l.position < 0, :property),
             selected_as(
               fragment(
                 "CASE WHEN ? = ? || ?::bytea THEN ? END",
@@ -695,7 +695,7 @@ defmodule Engram.Links.Rewriter do
                 ^version,
                 l.target_key_hmac
               ),
-              :spelling
+              :key
             ),
             fragment("array_agg(?)", l.inserted_at)
           }
@@ -709,10 +709,11 @@ defmodule Engram.Links.Rewriter do
   `linked_basenames/4`: when each of a note's links was first written, from
   which a rename job takes each target's `:older_links` counts.
   """
-  @spec older_links([{binary(), binary(), binary() | nil, [DateTime.t()]}]) :: map()
+  @spec older_links([{binary(), binary(), boolean(), binary() | nil, [DateTime.t()]}]) :: map()
   def older_links(linked) do
-    Enum.reduce(linked, %{}, fn {id, hmac, spelling, times}, acc ->
-      Map.update(acc, {id, hmac}, %{spelling => times}, &Map.put(&1, spelling, times))
+    Enum.reduce(linked, %{}, fn {id, hmac, property?, key, times}, acc ->
+      by_spelling = %{{property?, key} => times}
+      Map.update(acc, {id, hmac}, by_spelling, &Map.merge(&1, by_spelling))
     end)
   end
 

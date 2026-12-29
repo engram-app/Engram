@@ -5,12 +5,11 @@ defmodule Engram.Links.PropertyRenameTest do
   """
   use Engram.DataCase, async: false
 
-  import Ecto.Query, only: [from: 2]
   import Engram.LinkRenameHelpers
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Fixtures, Folders, Links, Notes}
-  alias Engram.Links.{NoteLink, Rewriter}
+  alias Engram.Links.{Parser, Rewriter}
   alias Engram.Notes.{CrdtBridge, CrdtRegistry}
   alias Yex.Sync.SharedDoc
 
@@ -23,6 +22,10 @@ defmodule Engram.Links.PropertyRenameTest do
     extract!(ctx, note)
     note
   end
+
+  # The note's links as a release before properties counted stored them.
+  defp stored_before_properties!(%{user: user, vault: vault}, note, text),
+    do: :ok = Links.replace_links(user, vault, note.id, Parser.extract(text))
 
   defp put!(doc, key, json), do: Yex.Map.set(Yex.Doc.get_map(doc, "frontmatter"), key, json)
 
@@ -112,16 +115,83 @@ defmodule Engram.Links.PropertyRenameTest do
   # than the rows. The body link must not wait for that.
   test "a note last read before properties counted: body and property both follow", ctx do
     write!(ctx, "Old.md", "# t")
-    note = note!(ctx, "N.md", ~s(---\nup: "[[Old]]"\n---\n[[Old]]))
-
-    {1, _} =
-      Repo.delete_all(
-        from(l in NoteLink, where: l.source_note_id == ^note.id and l.position == 0),
-        skip_tenant_check: true
-      )
+    text = ~s(---\nup: "[[Old]]"\n---\n[[Old]])
+    note = note!(ctx, "N.md", text)
+    stored_before_properties!(ctx, note, text)
 
     rename!(ctx, "Old.md", "Fresh.md")
     assert text!(ctx, note) == ~s(---\nup: '[[Fresh]]'\n---\n[[Fresh]])
+  end
+
+  # Another file with the name counts as the name being taken, however old it
+  # is. The body link is older than the rename all the same.
+  test "such a note's body link follows when another folder has the name", ctx do
+    write!(ctx, "a/Old.md", "# t")
+    write!(ctx, "b/Old.md", "# t")
+    text = ~s(---\nup: "[[a/Old]]"\n---\n[[a/Old]])
+    note = note!(ctx, "N.md", text)
+    stored_before_properties!(ctx, note, text)
+
+    rename!(ctx, "a/Old.md", "a/Fresh.md")
+    assert text!(ctx, note) =~ "---\n[[a/Fresh]]"
+  end
+
+  test "such a note's body link follows a folder rename", %{user: user, vault: vault} = ctx do
+    for folder <- ~w(docs other third), do: write!(ctx, folder <> "/_index.md", "# t")
+    text = ~s(---\nup: "[[docs/_index]]"\n---\n[[docs/_index]])
+    note = note!(ctx, "N.md", text)
+    stored_before_properties!(ctx, note, text)
+
+    {:ok, _} = Folders.rename(user, vault, "docs", "archive")
+    settle!()
+    assert text!(ctx, note) =~ "---\n[[archive/_index]]"
+  end
+
+  test "both links follow when another folder has the name", ctx do
+    write!(ctx, "a/Old.md", "# t")
+    write!(ctx, "b/Old.md", "# t")
+    note = note!(ctx, "N.md", ~s(---\nup: "[[a/Old]]"\n---\n[[a/Old]]))
+
+    rename!(ctx, "a/Old.md", "a/Fresh.md")
+    assert text!(ctx, note) == ~s(---\nup: '[[a/Fresh]]'\n---\n[[a/Fresh]])
+  end
+
+  # The property is new, the body link is not: each keeps its own age.
+  test "a property added after the rename does not hold the body link back", ctx do
+    %{user: user, vault: vault} = ctx
+    write!(ctx, "a/Old.md", "# t")
+    write!(ctx, "b/Old.md", "# t")
+    note = note!(ctx, "N.md", "[[a/Old]]")
+
+    {:ok, _} = Notes.rename_note(user, vault, "a/Old.md", "a/Fresh.md", actor: "mcp")
+    note!(ctx, "N.md", ~s(---\nup: "[[a/Old]]"\n---\n[[a/Old]]))
+    settle!()
+
+    assert text!(ctx, note) == ~s(---\nup: '[[a/Old]]'\n---\n[[a/Fresh]])
+  end
+
+  # Properties that need the slow YAML reader come from the stored rows; the
+  # body is read from the text all the same.
+  test "a read right after a write shows the body links of the text", ctx do
+    %{user: user, vault: vault} = ctx
+    write!(ctx, "T.md", "# t")
+
+    read = fn ->
+      {:ok, note} = Notes.get_note(user, vault, "N.md")
+      user |> Links.links_for_note(note) |> Enum.map(& &1.target_text)
+    end
+
+    yaml = ~s(---\ndeep:\n  by: "[[T#H]]"\n---\n)
+    note = write!(ctx, "N.md", yaml <> "[[T]] [[U]]")
+    assert read.() == ["T", "U"]
+
+    extract!(ctx, note)
+    assert read.() == ["T", "T", "U"]
+
+    write!(ctx, "N.md", yaml <> "[[U]]")
+    assert read.() == ["T", "U"]
+    write!(ctx, "N.md", yaml)
+    assert read.() == ["T"]
   end
 
   test "a row stored before notes had CRDT state", %{user: user, vault: vault} = ctx do
