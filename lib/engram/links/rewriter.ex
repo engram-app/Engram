@@ -416,14 +416,19 @@ defmodule Engram.Links.Rewriter do
     end
   end
 
-  # `%{id => current decrypted path}` for the live rows among `ids`, one query.
-  # A row that is gone or fails to decrypt is absent (`:target_gone`).
-  defp current_paths(_user, _vault, _kind, []), do: %{}
+  @doc """
+  `%{id => current decrypted path}` for the live rows among `ids`, one query.
+  A row that is gone or fails to decrypt is absent (`:target_gone`).
+  """
+  @spec current_paths(map(), map(), :note | :attachment, [binary()]) :: %{
+          binary() => String.t()
+        }
+  def current_paths(_user, _vault, _kind, []), do: %{}
 
   # Where each note is shown (`Location.paths/2`): under a folder moved
   # without a cascade (S5) its stored path is the old one, and rewriting a
   # link to it would write the old path back.
-  defp current_paths(user, vault, :note, ids) do
+  def current_paths(user, vault, :note, ids) do
     rows =
       scoped_rows(
         user,
@@ -442,7 +447,7 @@ defmodule Engram.Links.Rewriter do
   # Scoped for the same reason as the `:note` clause above, and with the same
   # read-inside / decrypt-outside split; `attachments` is also FORCE ROW LEVEL
   # SECURITY.
-  defp current_paths(user, vault, :attachment, ids) do
+  def current_paths(user, vault, :attachment, ids) do
     user
     |> scoped_rows(
       from(a in Attachment,
@@ -552,52 +557,6 @@ defmodule Engram.Links.Rewriter do
       order_by: [desc: a.seq]
     )
   end
-
-  @doc """
-  S5 (a folder moved without a cascade, so no rename tombstone):
-  `%{old_path_hmac => old path}` for `entries` (`%{id, path_hmac}`) still
-  under folder `folder_id`: its OLD path `old_folder` plus where each note
-  sits under the folder now. A note no longer under it, or whose rebuilt
-  path does not hash to its entry's (it moved since), is left out. One folder
-  path read and one note read. Plaintext stays in memory here, never in args.
-  """
-  @spec folder_move_old_paths(
-          map(),
-          map(),
-          Ecto.UUID.t(),
-          String.t(),
-          [map()],
-          :note | :attachment
-        ) :: %{binary() => String.t()}
-  def folder_move_old_paths(user, vault, folder_id, old_folder, entries, kind \\ :note) do
-    with {:ok, now} <-
-           Repo.with_tenant!(user.id, fn ->
-             Engram.Folders.Rows.path_by_id(user, vault.id, folder_id)
-           end),
-         {:ok, fk} <- Crypto.dek_filter_key(user),
-         {:ok, by_id} <- shown_by_id(user, vault, kind, Enum.map(entries, & &1.id)) do
-      prefix = now <> "/"
-
-      for e <- entries,
-          shown = by_id[e.id],
-          is_binary(shown) and String.starts_with?(shown, prefix),
-          old = old_folder <> "/" <> String.replace_prefix(shown, prefix, ""),
-          Crypto.hmac_field(fk, old) == e.path_hmac,
-          into: %{},
-          do: {e.path_hmac, old}
-    else
-      _ -> %{}
-    end
-  end
-
-  # `{:ok, %{id => shown path}}` of the live rows among `ids`.
-  defp shown_by_id(user, vault, :note, ids) do
-    with {:ok, metas} <- Notes.get_note_meta_by_ids(user, vault, ids),
-         do: {:ok, Map.new(metas, fn {id, meta} -> {id, meta.path} end)}
-  end
-
-  defp shown_by_id(user, vault, :attachment, ids),
-    do: {:ok, current_paths(user, vault, :attachment, ids)}
 
   @doc """
   `build_target/5` for a page of a folder move's targets in a constant

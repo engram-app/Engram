@@ -624,23 +624,84 @@ defmodule Engram.Workers.RewriteNoteLinks do
     end
   end
 
-  # `%{{kind, old_path_hmac} => old path}` of `renames`. Folders moved without a
-  # cascade each need reads of their own: past `@left_jobs`, their paths stay
-  # unknown.
+  # `%{{kind, old_path_hmac} => old path}` of `renames`, newest first, from every
+  # source there is: a tombstone, the rename's own args, or the folder that moved
+  # (`moved_paths/4`). One tombstone read per kind.
   defp rename_paths(user, vault, renames) do
-    renames
-    |> Enum.group_by(&{&1.folder_move, &1.kind})
-    |> Enum.take(2 * @left_jobs)
-    |> Enum.flat_map(fn {{folder_move, kind}, group} ->
-      user
-      |> old_paths(vault, kind, group, folder_move)
-      |> Enum.map(fn {hmac, path} -> {{kind, hmac}, path} end)
+    read =
+      for {kind, group} <- Enum.group_by(renames, & &1.kind),
+          hmacs = Enum.map(group, & &1.path_hmac),
+          {hmac, path} <- Rewriter.tombstone_old_paths(user, vault, kind, hmacs),
+          into: %{},
+          do: {{kind, hmac}, path}
+
+    # A rename in place leaves no tombstone, and carries its old path itself.
+    sealed =
+      for %{args: args} = rename <- renames,
+          not is_map_key(read, path_key(rename)),
+          {:ok, path} <- [args_old_path(user, args)],
+          into: %{},
+          do: {path_key(rename), path}
+
+    moved_paths(user, vault, renames, Map.merge(sealed, read))
+  end
+
+  defp path_key(rename), do: {rename.kind, rename.path_hmac}
+
+  # `paths` and those of the renames that moved a whole folder without a cascade
+  # (S5), which leave no copy of a row's old path: it is the folder's old path
+  # (`folder_move`) plus where the row was under it. That end is read from the
+  # path the row has now and, as a later rename may have changed it (#3469), from
+  # each path it left since, newest first. The rename's hash tells the right one.
+  # One read of current paths per kind, none without such a rename.
+  defp moved_paths(user, vault, renames, paths) do
+    open = for %{folder_move: %{}} = r <- renames, not is_map_key(paths, path_key(r)), do: r
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+
+    now =
+      for {kind, group} <- Enum.group_by(open, & &1.kind, & &1.id),
+          {id, path} <- Rewriter.current_paths(user, vault, kind, Enum.uniq(group)),
+          into: %{},
+          do: {id, [path]}
+
+    folders =
+      for move <- open |> Enum.map(& &1.folder_move) |> Enum.uniq(),
+          {:ok, folder} <- [old_folder(user, move)],
+          into: %{},
+          do: {move, folder}
+
+    {paths, _had} =
+      Enum.reduce(renames, {paths, now}, fn rename, {paths, had} ->
+        key = path_key(rename)
+
+        path =
+          with nil <- paths[key], folder when is_binary(folder) <- folders[rename.folder_move] do
+            had |> Map.get(rename.id, []) |> path_under(folder, rename.path_hmac, filter_key)
+          end
+
+        if path,
+          do: {Map.put(paths, key, path), Map.update(had, rename.id, [path], &[path | &1])},
+          else: {paths, had}
+      end)
+
+    paths
+  end
+
+  # The path that hashes to `hmac`, of `folder` plus an end of one of `paths`.
+  defp path_under(paths, folder, hmac, filter_key) do
+    Enum.find_value(paths, fn path ->
+      path
+      |> String.split("/")
+      |> Enum.reverse()
+      |> Enum.scan(&(&1 <> "/" <> &2))
+      |> Enum.map(&(folder <> "/" <> &1))
+      |> Enum.find(&(Crypto.hmac_field(filter_key, &1) == hmac))
     end)
-    |> Map.new()
   end
 
   # This vault's renames from one of `names`, or of one of the rows `ids`, each
-  # once however many jobs repeat it. None at all past `@history_limit`.
+  # once however many jobs repeat it, newest first. None at all past
+  # `@history_limit`.
   defp renames_of(_vault_id, [], []), do: []
 
   defp renames_of(vault_id, names, ids) do
@@ -669,11 +730,14 @@ defmodule Engram.Workers.RewriteNoteLinks do
     if length(rows) > @history_limit do
       []
     else
-      for {entry, iso, folder_move, inserted_at} <- rows,
-          decoded <- decoded_entries([entry], %{"sweep" => true}) do
-        at = renamed_at(%{"renamed_at" => iso}) || inserted_at
-        Map.merge(decoded, %{at: at, folder_move: folder_move})
-      end
+      renames =
+        for {entry, iso, folder_move, inserted_at} <- rows,
+            decoded <- decoded_entries([entry], %{"sweep" => true}) do
+          at = renamed_at(%{"renamed_at" => iso}) || inserted_at
+          Map.merge(decoded, %{at: at, folder_move: folder_move})
+        end
+
+      Enum.sort_by(renames, & &1.at, {:desc, DateTime})
     end
   end
 
@@ -736,19 +800,17 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   # A page's folder entries to rewrite targets, in a constant number of
-  # queries: one tombstone read per kind for the old paths, then
+  # queries: `entry_paths/4` for the old paths, then
   # `Rewriter.build_folder_targets/3`. An entry whose old path cannot be
   # recovered, or whose row is gone, is skipped, so it never stops
   # the rest of the folder's rewrite (the per-note chain discards instead).
   # Returns `{targets, lost, gone}`, the last two as counts.
   defp folder_targets(user, vault, entries, folder_move) do
+    paths = entry_paths(user, vault, entries, folder_move)
+
     {moves, lost} =
       entries
-      |> Enum.group_by(& &1.kind)
-      |> Enum.flat_map(fn {kind, group} ->
-        paths = old_paths(user, vault, kind, group, folder_move)
-        Enum.map(group, &{kind, &1.id, Map.get(paths, &1.path_hmac)})
-      end)
+      |> Enum.map(&{&1.kind, &1.id, paths[path_key(&1)]})
       |> Enum.split_with(fn {_kind, _id, path} -> is_binary(path) end)
 
     {targets, gone} = Rewriter.build_folder_targets(user, vault, moves)
@@ -756,44 +818,18 @@ defmodule Engram.Workers.RewriteNoteLinks do
     {targets, length(lost), length(gone)}
   end
 
-  # `%{old_path_hmac => old path}` of `group`, from every source there is.
-  defp old_paths(user, vault, kind, group, folder_move) do
-    paths = Rewriter.tombstone_old_paths(user, vault, kind, Enum.map(group, & &1.path_hmac))
-    paths = Map.merge(moved_old_paths(user, vault, kind, group, paths, folder_move), paths)
-    Map.merge(sealed_old_paths(user, group, paths), paths)
+  # `rename_paths/3` of a page's `entries`. One that its folder's move leaves
+  # unknown was renamed since: its row's other renames say where it was, one
+  # more `oban_jobs` read for the page, and only then.
+  defp entry_paths(user, vault, entries, folder_move) do
+    paths = rename_paths(user, vault, Enum.map(entries, &Map.put(&1, :folder_move, folder_move)))
+    lost = for e <- entries, folder_move, not is_map_key(paths, path_key(e)), uniq: true, do: e.id
+
+    vault.id
+    |> renames_of([], lost)
+    |> then(&rename_paths(user, vault, &1))
+    |> Map.merge(paths)
   end
-
-  # `%{old_path_hmac => old path}` for single renames taken along that carry
-  # their old path themselves (a rename in place leaves no tombstone).
-  defp sealed_old_paths(user, group, paths) do
-    for %{path_hmac: hmac, args: args} <- group,
-        not Map.has_key?(paths, hmac),
-        {:ok, path} <- [args_old_path(user, args)],
-        into: %{},
-        do: {hmac, path}
-  end
-
-  # S5: `%{old_path_hmac => old path}` for the notes or attachments of `group` that no
-  # tombstone covers, from the moved folder's old path (the chain's
-  # `folder_move`) plus where each note sits under that folder now. A note no
-  # longer under the folder, or whose rebuilt old path does not hash to its
-  # entry's (it moved since), is left out: lost, like an unreadable tombstone.
-  # One folder path read and one note read per page.
-  defp moved_old_paths(_user, _vault, _kind, _group, _paths, nil), do: %{}
-
-  defp moved_old_paths(user, vault, kind, group, paths, %{"folder_id" => fid} = move)
-       when kind in [:note, :attachment] do
-    open = Enum.reject(group, &Map.has_key?(paths, &1.path_hmac))
-
-    with [_ | _] <- open,
-         {:ok, old_folder} <- old_folder(user, move) do
-      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open, kind)
-    else
-      _ -> %{}
-    end
-  end
-
-  defp moved_old_paths(_user, _vault, _kind, _group, _paths, _move), do: %{}
 
   defp old_folder(user, %{"folder_id" => fid, "ciphertext" => ct_b64, "nonce" => nonce_b64}) do
     with {:ok, ct} <- decode_b64(ct_b64),
@@ -806,6 +842,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
       _ -> :error
     end
   end
+
+  defp old_folder(_user, _move), do: :error
 
   # Folder entries with both HMACs decoded. Entries are server-built, so a
   # malformed or keyless one is a bug: it is skipped, never allowed to fail the

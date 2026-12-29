@@ -150,6 +150,21 @@ run new ones.
 Past the step or job limit, or when A's waiting rename differs from B's new path
 only by letter case, a note that links both keeps A's link as typed.
 
+## A note renamed after its folder moved (issue 3469)
+
+A folder move leaves no tombstones: its job holds the folder's old path (sealed)
+and only the hash of each note's. The job builds a note's old path from the old
+folder plus where the note was under it, and checks it against the hash
+(`moved_paths/4`). That end is taken from:
+
+- the path the note has now, then
+- the paths its later renames left, newest first, when the first does not match
+  (the note was renamed since). One more `oban_jobs` read for the page, and only
+  then. Past 2,000 stored renames of the page's lost notes, they stay lost.
+
+A note given another name by the Obsidian plugin leaves no job, so the old path
+stays unknown and the links to it stay as typed.
+
 ## Which row a name meant (`Engram.Links.NameHistory`)
 
 `[[x]]` names one of all rows called `x`, by where they were when it was written.

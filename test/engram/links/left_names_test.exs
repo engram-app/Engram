@@ -6,7 +6,7 @@ defmodule Engram.Links.LeftNamesTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.{Attachments, Folders, Links, Notes}
+  alias Engram.{Attachments, Folders, Links, Notes, ServiceConfig}
   alias Engram.Links.CanvasLinks
   alias Engram.Workers.RewriteNoteLinks
 
@@ -75,6 +75,12 @@ defmodule Engram.Links.LeftNamesTest do
         Enum.each(waiting, &run!/1)
         drain!()
     end
+  end
+
+  # `jobs` in the order of their ids, or the other way, then all that waits.
+  defp run_all!(jobs, order) do
+    jobs |> Enum.sort_by(& &1.id, order) |> Enum.each(&run!/1)
+    drain!()
   end
 
   defp text!(%{user: user}, note) do
@@ -433,6 +439,143 @@ defmodule Engram.Links.LeftNamesTest do
 
     # The same page again, with ten more waiting renames of that basename.
     assert count_queries(fn -> run!(second) end) == small
+  end
+
+  # A folder move leaves no copy of its notes' old paths: the job works each one
+  # out from where the note was under the folder, which a later rename changes
+  # (#3469).
+  describe "a note renamed around a move of its folder, every job waiting" do
+    for {label, order} <- [{"in order", :asc}, {"newest first", :desc}] do
+      test "folder first, jobs run #{label}", ctx do
+        note!(ctx, "b/c/x.md")
+        s = source!(ctx, "S.md", "[[b/c/x]] [[x]] [x](b/c/x.md)")
+        jobs = [rename_folder!(ctx, "b/c", "d"), rename!(ctx, "d/x.md", "d/y.md")]
+        typed_between = source!(ctx, "T.md", "[[b/c/x]]")
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[d/y]] [[y]] [x](d/y.md)"
+        assert text!(ctx, typed_between) == "[[d/y]]"
+      end
+
+      test "folder first, then the note leaves it, jobs run #{label}", ctx do
+        note!(ctx, "b/c/x.md")
+        s = source!(ctx, "S.md", "[[b/c/x]]")
+        jobs = [rename_folder!(ctx, "b/c", "d"), rename!(ctx, "d/x.md", "e/f/y.md")]
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[e/f/y]]"
+      end
+
+      test "note first, jobs run #{label}", ctx do
+        note!(ctx, "b/c/x.md")
+        s = source!(ctx, "S.md", "[[b/c/x]]")
+        jobs = [rename!(ctx, "b/c/x.md", "b/c/y.md"), rename_folder!(ctx, "b/c", "d")]
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[d/y]]"
+      end
+
+      test "the folder moves twice, then the note is renamed, jobs run #{label}", ctx do
+        note!(ctx, "b/c/x.md")
+        s = source!(ctx, "S.md", "[[b/c/x]]")
+
+        jobs = [
+          rename_folder!(ctx, "b/c", "d"),
+          rename_folder!(ctx, "d", "e/f"),
+          rename!(ctx, "e/f/x.md", "e/f/y.md")
+        ]
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[e/f/y]]"
+      end
+
+      # The path the note left in the inner move is known only from the rename
+      # after it.
+      test "a folder and then one inside it move, then the note, jobs run #{label}", ctx do
+        for path <- ["b/c/x.md", "b/keep.md"], do: note!(ctx, path)
+        s = source!(ctx, "S.md", "[[b/c/x]]")
+
+        jobs = [
+          rename_folder!(ctx, "b", "d"),
+          rename_folder!(ctx, "d/c", "e"),
+          rename!(ctx, "e/x.md", "y.md")
+        ]
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[y]]"
+      end
+
+      test "renamed in place by the web app, jobs run #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        x = note!(ctx, "b/c/x.md")
+        s = source!(ctx, "S.md", "[[b/c/x]]")
+        folder = rename_folder!(ctx, "b/c", "d")
+        rename = job!(fn -> Notes.genesis_crdt_note(user, vault, x.id, "d/y.md") end)
+        assert rename.args["old_path_ciphertext"]
+
+        run_all!([folder, rename], unquote(order))
+        assert text!(ctx, s) == "[[d/y]]"
+      end
+
+      test "an embed and a file card follow an attachment, jobs run #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        # Attachments stay in place too, as in production.
+        ServiceConfig.put_override(:attachment_name_key_ledger, :done)
+        note!(ctx, "b/c/keep.md")
+        file!(ctx, "b/c/x.png")
+        s = source!(ctx, "S.md", "![[b/c/x.png]]")
+        node = %{id: "a", type: "file", file: "b/c/x.png", x: 0, y: 0, width: 1, height: 1}
+        board = source!(ctx, "Board.canvas", Jason.encode!(%{nodes: [node], edges: []}))
+
+        before = MapSet.new(jobs(), & &1.id)
+        {:ok, _} = Folders.rename(user, vault, "b/c", "d")
+        folder = Enum.reject(jobs(), &(&1.id in before))
+        assert Enum.all?(folder, & &1.args["folder_move"])
+        rename = job!(fn -> Attachments.move_attachment(user, vault, "d/x.png", "d/y.png") end)
+
+        run_all!(folder ++ [rename], unquote(order))
+        assert text!(ctx, s) == "![[d/y.png]]"
+        assert %{"nodes" => [%{"file" => "d/y.png"}]} = ctx |> text!(board) |> Jason.decode!()
+      end
+
+      test "a note of the same name elsewhere keeps its links, jobs run #{label}", ctx do
+        for path <- ["b/c/x.md", "q/x.md"], do: note!(ctx, path)
+        s = source!(ctx, "S.md", "[[q/x]] [[b/c/x]]")
+        jobs = [rename_folder!(ctx, "b/c", "d"), rename!(ctx, "d/x.md", "d/y.md")]
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[q/x]] [[d/y]]"
+      end
+
+      test "a note that takes the old path keeps its links, jobs run #{label}", ctx do
+        for path <- ["b/c/x.md", "q/x.md"], do: note!(ctx, path)
+        s = source!(ctx, "S.md", "[[q/x]] [[b/c/x]]")
+
+        jobs = [
+          rename_folder!(ctx, "b/c", "d"),
+          rename!(ctx, "d/x.md", "d/y.md"),
+          rename!(ctx, "q/x.md", "b/c/x.md")
+        ]
+
+        run_all!(jobs, unquote(order))
+        assert text!(ctx, s) == "[[b/c/x]] [[d/y]]"
+      end
+    end
+
+    test "the reads do not grow with the notes renamed after the move", ctx do
+      for n <- 1..12, do: note!(ctx, "b/n#{n}.md")
+      source!(ctx, "S.md", Enum.map_join(1..12, " ", &"[[b/n#{&1}]]"))
+      folder = rename_folder!(ctx, "b", "d")
+      reads = fn -> count_queries(fn -> run!(folder) end) end
+
+      for n <- 1..2, do: rename!(ctx, "d/n#{n}.md", "e/n#{n}.md")
+      # The first run writes the note; the next ones only read.
+      reads.()
+      few = reads.()
+      for n <- 3..12, do: rename!(ctx, "d/n#{n}.md", "e/n#{n}.md")
+      reads.()
+      assert reads.() == few
+    end
   end
 
   defp count_queries(fun) do
