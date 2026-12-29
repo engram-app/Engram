@@ -139,58 +139,90 @@ defmodule Engram.Crypto do
     {:ok, user}
   end
 
-  def ensure_user_dek(%User{} = user) do
+  def ensure_user_dek(%User{id: user_id}) do
     mark_sensitive()
-    # T3.1 / C1 — first-write provisioning runs inside a single transaction
-    # with `SELECT ... FOR UPDATE` on the user row. This serializes
-    # concurrent first-writes for the same user: the second writer's
-    # SELECT blocks until the first commits, then sees the populated
-    # `encrypted_dek` and short-circuits to the existing wrapped blob.
-    # Without this lock, two parallel callers both observe `encrypted_dek:
-    # nil`, both generate a fresh DEK, and last-write-wins permanently
-    # corrupts any ciphertext written under the loser's DEK.
-    #
-    # The `DekCache.put/2` side-effect is deferred until AFTER the
-    # transaction commits — a rolled-back transaction must NOT leave a
-    # cached plaintext DEK that no longer matches anything in DB.
+
+    case stored_dek(user_id) do
+      {:ok, _user} = ok -> ok
+      :none -> provision_dek(user_id)
+    end
+  end
+
+  @doc """
+  `ensure_user_dek/1`, then loads the DEK so it is cached. For a request that
+  is about to read a body, take a lock or open a transaction: every KMS call it
+  needs happens here, and a KMS failure is returned before any of that.
+  """
+  @spec ensure_dek_loaded(User.t()) :: {:ok, User.t()} | {:error, term()}
+  def ensure_dek_loaded(%User{} = user) do
+    with {:ok, user} <- ensure_user_dek(user),
+         {:ok, _dek} <- get_dek(user),
+         do: {:ok, user}
+  end
+
+  defp stored_dek(user_id) do
+    case user_row!(from(u in User, where: u.id == ^user_id)) do
+      %User{encrypted_dek: blob} = user when is_binary(blob) -> {:ok, user}
+      %User{} -> :none
+    end
+  end
+
+  defp user_row!(query), do: Repo.one!(query, skip_tenant_check: true)
+
+  # The wrap is a KMS call that can stall for seconds, so it runs before the
+  # transaction in store_dek/3, holding no connection and no row lock.
+  # Concurrent first writes can therefore each wrap a DEK of their own;
+  # store_dek/3 keeps the first and the others use that one.
+  defp provision_dek(user_id) do
+    provider = Resolver.provider_for(user_id)
+    dek = provider.generate_dek()
+
+    case provider.wrap_dek(dek, %{user_id: user_id}) do
+      {:ok, wrapped} ->
+        store_dek(user_id, dek, %{
+          encrypted_dek: wrapped,
+          dek_version: 1,
+          key_provider: Atom.to_string(provider.name())
+        })
+
+      {:error, _reason} = error ->
+        # Another first write may have stored one while this wrap failed.
+        with :none <- stored_dek(user_id), do: error
+    end
+  end
+
+  # T3.1 / C1: compare-and-set under `SELECT ... FOR UPDATE`. A second writer
+  # blocks until the first commits, then sees its `encrypted_dek` and drops its
+  # own DEK. Without the re-check under the lock, last-write-wins would
+  # permanently corrupt any ciphertext written under the loser's DEK.
+  #
+  # `dek` leaves this function only through `DekCache.put/2`, AFTER the
+  # transaction that stored it: a DEK that was not stored, or was rolled back,
+  # must never be cached.
+  defp store_dek(user_id, dek, attrs) do
     txn_result =
       Repo.transaction(fn ->
-        locked =
-          from(u in User, where: u.id == ^user.id, lock: "FOR UPDATE")
-          |> Repo.one!(skip_tenant_check: true)
+        locked = user_row!(from(u in User, where: u.id == ^user_id, lock: "FOR UPDATE"))
 
         case locked do
-          %User{encrypted_dek: blob} = u when is_binary(blob) ->
-            {:existing, u}
+          %User{encrypted_dek: blob} when is_binary(blob) ->
+            {:existing, locked}
 
-          _ ->
-            provider = Resolver.provider_for(user.id)
-            dek = provider.generate_dek()
-
-            case provider.wrap_dek(dek, %{user_id: user.id}) do
-              {:ok, wrapped} ->
-                case Accounts.update_user_encryption(locked, %{
-                       encrypted_dek: wrapped,
-                       dek_version: 1,
-                       key_provider: Atom.to_string(provider.name())
-                     }) do
-                  {:ok, updated} -> {:provisioned, updated, dek}
-                  {:error, changeset} -> Repo.rollback(changeset)
-                end
-
-              {:error, reason} ->
-                Repo.rollback(reason)
+          %User{} ->
+            case Accounts.update_user_encryption(locked, attrs) do
+              {:ok, updated} -> {:provisioned, updated}
+              {:error, changeset} -> Repo.rollback(changeset)
             end
         end
       end)
 
     case txn_result do
-      {:ok, {:existing, u}} ->
-        {:ok, u}
+      {:ok, {:existing, user}} ->
+        {:ok, user}
 
-      {:ok, {:provisioned, u, dek}} ->
-        :ok = DekCache.put(u.id, dek)
-        {:ok, u}
+      {:ok, {:provisioned, user}} ->
+        :ok = DekCache.put(user.id, dek)
+        {:ok, user}
 
       {:error, reason} ->
         {:error, reason}

@@ -5,17 +5,12 @@ defmodule Engram.Crypto.EnsureUserDekRaceTest do
   # generated a fresh DEK, both updated; last-write wins and any ciphertext
   # written under the loser's DEK becomes permanently unreadable.
   #
-  # The fix wraps the reload + update in `Repo.transaction` with
-  # `lock: "FOR UPDATE"` on the user row. With ExUnit's shared sandbox the
-  # tasks' DB ops serialize through a single connection — so this test does
-  # not "trigger" the race at the SQL level. What it DOES verify is the
-  # structural invariant the fix guarantees: parallel `ensure_user_dek/1`
-  # calls for the same user return the same wrapped blob, and the row in DB
-  # has exactly one stable wrapped value at the end. A regression that
-  # removed the transaction/lock would still pass under sandbox serialization;
-  # the integration story for true concurrency lives in the Phase B / load
-  # test harness, not in this unit suite. Documenting that limit here so
-  # future readers don't expect this test to detect a race in isolation.
+  # The fix stores the DEK only if the row still has none, under
+  # `lock: "FOR UPDATE"`. With ExUnit's shared sandbox the tasks' DB ops
+  # serialize through a single connection, so this file only checks the
+  # structural invariant: parallel calls return one wrapped blob, the one in
+  # the row. The race itself, on real connections, is in
+  # `Engram.Crypto.EnsureUserDekConcurrencyTest`.
   use Engram.DataCase, async: false
 
   alias Engram.Crypto

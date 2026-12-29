@@ -42,10 +42,19 @@ defmodule EngramWeb.KmsFirstWriteTest do
   end
 
   defp kms_fails(error),
-    do: Mox.stub(Engram.AwsKmsMock, :encrypt, fn _dek, _context -> {:error, error} end)
+    do: stub_wrap(fn _dek -> {:error, error} end)
+
+  # A wrap can take seconds, so it must never hold a transaction (a pool
+  # connection, and row locks) while it runs.
+  defp stub_wrap(fun) do
+    Mox.stub(Engram.AwsKmsMock, :encrypt, fn dek, _context ->
+      if Repo.in_transaction?(), do: raise("a KMS wrap inside a transaction")
+      fun.(dek)
+    end)
+  end
 
   defp kms_works do
-    Mox.stub(Engram.AwsKmsMock, :encrypt, fn dek, _context -> {:ok, "wrapped" <> dek} end)
+    stub_wrap(fn dek -> {:ok, "wrapped" <> dek} end)
     Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context -> {:ok, dek} end)
   end
 
