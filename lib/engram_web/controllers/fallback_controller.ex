@@ -72,7 +72,7 @@ defmodule EngramWeb.FallbackController do
     conn |> put_status(409) |> json(%{error: "last_admin"})
   end
 
-  # A DEK load that failed on contention, a throttle or an outage
+  # A DEK that could not be loaded or created on contention, a throttle or an outage
   # (`Engram.Crypto.transient_dek_error?/1`) clears on retry, so it must not
   # read as the terminal 500. Its Retry-After
   # comes from `EngramWeb.Plugs.RetryAfter`, as every 503's does. Same body as

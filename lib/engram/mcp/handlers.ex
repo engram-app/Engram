@@ -46,10 +46,23 @@ defmodule Engram.MCP.Handlers do
                    "restore_deleted is safe to call again with the same op_id: it only " <>
                    "restores what is still in trash."
 
+  @key_retry "Your encryption key could not be loaded just now. This is temporary. "
+
   # True wherever the key failed: before anything was restored, or partway.
-  @restore_key_retry "Your encryption key could not be loaded just now. This is temporary. " <>
+  @restore_key_retry @key_retry <>
                        "What was not restored is still in trash. Try again in a minute with " <>
                        "the same op_id."
+
+  @doc """
+  What a tool call says when the user's DEK could not be loaded or created, so
+  the tool never ran. Only a transient failure is worth a retry.
+  """
+  @spec key_unavailable(term()) :: String.t()
+  def key_unavailable(reason) do
+    if Crypto.transient_dek_error?(reason),
+      do: @key_retry <> "Nothing was changed. Try again in a minute.",
+      else: "Encryption key unavailable (#{Crypto.format_dek_error(reason)})"
+  end
 
   def handle("list_vaults", _user, vaults, _args) when is_list(vaults) do
     # Structured as well as rendered (#1660). The empty case still carries

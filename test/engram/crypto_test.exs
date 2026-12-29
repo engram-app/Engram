@@ -869,12 +869,14 @@ defmodule Engram.CryptoTest do
   end
 
   describe "transient_dek_error?/1" do
-    test "true for a load that a retry can clear" do
+    test "true for a load or a wrap that a retry can clear" do
       for reason <- [
             :dek_load_timeout,
             :dek_load_contended,
             :kms_throttled,
-            {:kms_decrypt_failed, :network_error}
+            {:kms_decrypt_failed, :network_error},
+            {:kms_encrypt_failed, :throttled},
+            {:kms_encrypt_failed, :network_error}
           ] do
         assert Crypto.transient_dek_error?(reason), inspect(reason)
       end
@@ -891,6 +893,9 @@ defmodule Engram.CryptoTest do
             :dek_load_crashed,
             {:kms_decrypt_failed, {:aws, "DisabledException", "m"}},
             {:kms_decrypt_failed, {:aws, "Unknown", "unrecognised_error_shape"}},
+            {:kms_encrypt_failed, :access_denied},
+            {:kms_encrypt_failed, :key_not_found},
+            {:kms_encrypt_failed, {:aws, "DisabledException", "m"}},
             :something_new
           ] do
         refute Crypto.transient_dek_error?(reason), inspect(reason)

@@ -98,8 +98,12 @@ defmodule EngramWeb.DeviceAuthController do
           current
         )
 
-      {:error, _changeset} ->
-        conn |> put_status(422) |> json(%{error: "failed to create vault"})
+      {:error, reason} = error ->
+        # The first vault creates the user's DEK. The code stays valid, so a
+        # transient failure is the shared retryable 503.
+        if Engram.Crypto.transient_dek_error?(reason),
+          do: EngramWeb.FallbackController.call(conn, error),
+          else: conn |> put_status(422) |> json(%{error: "failed to create vault"})
     end
   end
 

@@ -371,7 +371,8 @@ defmodule EngramWeb.AttachmentsController do
       {:error, :conflict} = error ->
         error
 
-      {:error, %Ecto.Changeset{}} = error ->
+      # A changeset, or a DEK that could not be loaded or created.
+      {:error, _reason} = error ->
         error
     end
   end
@@ -425,7 +426,9 @@ defmodule EngramWeb.AttachmentsController do
       {:error, :note_path} ->
         EngramWeb.AttachmentRefusal.send_refusal(conn, :note_path)
 
-      {:error, reason} = error when reason in [:conflict, :not_found, :invalid_path] ->
+      # `:conflict`, `:not_found`, `:invalid_path`, or a DEK that could not be
+      # loaded or created.
+      {:error, _reason} = error ->
         error
     end
   end

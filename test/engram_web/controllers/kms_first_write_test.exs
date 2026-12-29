@@ -1,0 +1,249 @@
+defmodule EngramWeb.KmsFirstWriteTest do
+  @moduledoc """
+  A new user's first write creates their DEK, which AWS KMS wraps. A KMS
+  failure there is answered by the one rule of `Crypto.transient_dek_error?/1`
+  on every write entry point, and leaves no key and no row behind.
+  """
+  # async: false because the test swaps the global :key_provider.
+  use EngramWeb.ChannelCase, async: false
+
+  import Ecto.Query
+  import Phoenix.ConnTest
+
+  import EngramWeb.ConnCase,
+    only: [authed_api_conn: 1, call_tool: 3, ensure_external_id: 1, tool_text: 1]
+
+  import ExUnit.CaptureLog
+  import Plug.Conn, only: [get_resp_header: 2, put_req_header: 3]
+
+  alias Engram.Accounts.User
+  alias Engram.Attachments.Attachment
+  alias Engram.Auth.DeviceFlow
+  alias Engram.Crypto.DekCache
+  alias Engram.Notes.Note
+  alias Engram.Repo
+  alias Engram.Vaults.Vault
+
+  @endpoint EngramWeb.Endpoint
+
+  @temporary [:throttled, :network_error]
+  # What a real AWS message can name. It must reach no reply and no log line.
+  @secret "arn:aws:kms:us-east-1:000000000000:key/secret"
+  @permanent [:access_denied, :key_not_found, {:aws, "DisabledException", @secret}]
+
+  setup do
+    original = Application.get_env(:engram, :key_provider)
+    Application.put_env(:engram, :key_provider, Engram.Crypto.KeyProvider.AwsKms)
+    on_exit(fn -> Application.put_env(:engram, :key_provider, original) end)
+
+    ctx = authed_api_conn(%{conn: build_conn()})
+    insert(:subscription, user: ctx.user, tier: "pro", status: "active")
+    ctx
+  end
+
+  defp kms_fails(error),
+    do: Mox.stub(Engram.AwsKmsMock, :encrypt, fn _dek, _context -> {:error, error} end)
+
+  defp kms_works do
+    Mox.stub(Engram.AwsKmsMock, :encrypt, fn dek, _context -> {:ok, "wrapped" <> dek} end)
+    Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context -> {:ok, dek} end)
+  end
+
+  defp assert_nothing_written(user) do
+    assert is_nil(Repo.get!(User, user.id, skip_tenant_check: true).encrypted_dek)
+    assert :miss = DekCache.get(user.id)
+
+    for schema <- [Note, Attachment] do
+      refute Repo.exists?(from(r in schema, where: r.user_id == ^user.id),
+               skip_tenant_check: true
+             )
+    end
+  end
+
+  # The same request while KMS fails for a while, for good, then works.
+  defp assert_one_rule(user, request, success) do
+    for error <- @temporary do
+      kms_fails(error)
+      {reply, log} = with_log(request)
+      assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+      assert get_resp_header(reply, "retry-after") == ["30"]
+      refute log =~ "unexpected error"
+      assert_nothing_written(user)
+    end
+
+    for error <- @permanent do
+      kms_fails(error)
+      {reply, log} = with_log(request)
+      assert json_response(reply, 500) == %{"error" => "internal"}
+      refute reply.resp_body =~ @secret
+      refute log =~ @secret
+      assert_nothing_written(user)
+    end
+
+    kms_works()
+    assert json_response(request.(), success)
+    assert is_binary(Repo.get!(User, user.id, skip_tenant_check: true).encrypted_dek)
+  end
+
+  test "POST /vaults/register", %{conn: conn, user: user} do
+    body = %{name: "First", client_id: Ecto.UUID.generate()}
+    # The plugin fills the vault itself, so no welcome note is written.
+    conn = put_req_header(conn, "x-engram-client", "obsidian")
+    vaults = from(v in Vault, where: v.user_id == ^user.id)
+    before = Repo.aggregate(vaults, :count, skip_tenant_check: true)
+
+    assert_one_rule(user, fn -> post(conn, "/api/vaults/register", body) end, 201)
+
+    # Only the request that worked made one.
+    assert Repo.aggregate(vaults, :count, skip_tenant_check: true) == before + 1
+  end
+
+  test "PATCH /vaults/:id", %{conn: conn, user: user, vault: vault} do
+    assert_one_rule(user, fn -> patch(conn, "/api/vaults/#{vault.id}", %{name: "New"}) end, 200)
+  end
+
+  test "POST /notes", %{conn: conn, user: user} do
+    body = %{path: "a.md", content: "hello", mtime: 1_709_234_567.0}
+    assert_one_rule(user, fn -> post(conn, "/api/notes", body) end, 200)
+  end
+
+  # Its own retryable refusal when the key cannot be created (NotesController.append_response/4).
+  test "POST /notes/append", %{conn: conn, user: user} do
+    body = %{path: "a.md", text: "hello"}
+    kms_fails(:network_error)
+    reply = post(conn, "/api/notes/append", body)
+    assert %{"error" => "append_unavailable"} = json_response(reply, 503)
+    assert get_resp_header(reply, "retry-after") == ["30"]
+    assert_nothing_written(user)
+
+    kms_works()
+    assert json_response(post(conn, "/api/notes/append", body), 200)
+  end
+
+  test "POST /folders", %{conn: conn, user: user} do
+    kms_fails(:access_denied)
+    reply = post(conn, "/api/folders", %{folder: "A"})
+    assert json_response(reply, 500) == %{"error" => "internal_error"}
+
+    for error <- @temporary do
+      kms_fails(error)
+
+      for {path, body} <- [
+            {"/api/folders", %{folder: "A"}},
+            {"/api/folders/batch", %{folders: ["A"]}}
+          ] do
+        reply = post(conn, path, body)
+        assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+        assert get_resp_header(reply, "retry-after") == ["30"]
+        assert_nothing_written(user)
+      end
+    end
+
+    kms_works()
+    assert json_response(post(conn, "/api/folders", %{folder: "A"}), 201)
+  end
+
+  test "POST /attachments", %{conn: conn, user: user} do
+    body = %{path: "a.png", content_base64: Base.encode64("png"), mtime: 1_709_234_567.0}
+    assert_one_rule(user, fn -> post(conn, "/api/attachments", body) end, 200)
+  end
+
+  test "POST /attachments with a raw body", %{conn: conn, user: user} do
+    conn = put_req_header(conn, "content-type", "application/octet-stream")
+    path = "/api/attachments?path=a.png&mtime=1709234567"
+    assert_one_rule(user, fn -> post(conn, path, "png") end, 200)
+  end
+
+  test "renames while the key cannot be loaded", %{conn: conn, user: user} do
+    kms_works()
+    file = %{path: "a.png", content_base64: Base.encode64("png"), mtime: 1_709_234_567.0}
+    note = %{path: "a.md", content: "hello", mtime: 1_709_234_567.0}
+    assert json_response(post(conn, "/api/attachments", file), 200)
+    assert json_response(post(conn, "/api/notes", note), 200)
+
+    for {path, ext} <- [{"/api/attachments/rename", "png"}, {"/api/notes/rename", "md"}] do
+      body = %{old_path: "a.#{ext}", new_path: "b.#{ext}"}
+
+      for {error, status, code} <- [
+            {:throttled, 503, "dek_unavailable"},
+            {:network_error, 503, "dek_unavailable"},
+            {:access_denied, 500, "internal"}
+          ] do
+        DekCache.invalidate(user.id)
+        Mox.stub(Engram.AwsKmsMock, :decrypt, fn _, _ -> {:error, error} end)
+        assert json_response(post(conn, path, body), status) == %{"error" => code}
+      end
+
+      kms_works()
+      assert json_response(post(conn, path, body), 200)
+    end
+  end
+
+  test "POST /auth/device/authorize for a new vault", %{user: user} do
+    user = ensure_external_id(user)
+    {:ok, token} = Engram.Auth.Providers.Local.issue_access_token(user.external_id, user.email)
+    conn = put_req_header(build_conn(), "authorization", "Bearer #{token}")
+    {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+    body = %{user_code: auth.user_code, vault_id: "new", vault_name: "Linked"}
+
+    for error <- @temporary do
+      kms_fails(error)
+      reply = post(conn, "/api/auth/device/authorize", body)
+      assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+      assert get_resp_header(reply, "retry-after") == ["30"]
+      assert_nothing_written(user)
+    end
+
+    # Unchanged: what a refusal answered before.
+    kms_fails(:access_denied)
+    reply = post(conn, "/api/auth/device/authorize", body)
+    assert json_response(reply, 422) == %{"error" => "failed to create vault"}
+
+    # The code is still good for the retry.
+    kms_works()
+    assert %{"ok" => true} = json_response(post(conn, "/api/auth/device/authorize", body), 200)
+  end
+
+  test "an MCP write says to try again", %{conn: conn, user: user} do
+    args = %{"path" => "a.md", "content" => "hello"}
+
+    for error <- @temporary do
+      kms_fails(error)
+      text = tool_text(call_tool(conn, "write_note", args))
+      assert text =~ "This is temporary. Nothing was changed. Try again in a minute."
+      assert_nothing_written(user)
+    end
+
+    kms_fails({:aws, "DisabledException", @secret})
+    {text, log} = with_log(fn -> tool_text(call_tool(conn, "write_note", args)) end)
+    assert text =~ "Encryption key unavailable"
+    refute text =~ "temporary"
+    refute text <> log =~ @secret
+
+    kms_works()
+    refute tool_text(call_tool(conn, "write_note", args)) =~ "Error"
+  end
+
+  # The socket's own retryable answers, which released clients already retry.
+  test "crdt_create and folder_op stay retryable", %{user: user, vault: vault} do
+    kms_fails(:network_error)
+
+    {:ok, _, socket} =
+      EngramWeb.UserSocket
+      |> socket("user_#{user.id}", %{current_user: user, current_api_key: nil})
+      |> subscribe_and_join(EngramWeb.CrdtChannel, "crdt:#{user.id}:#{vault.id}", %{
+        "crdt_proto" => 2
+      })
+
+    Mox.allow(Engram.AwsKmsMock, self(), socket.channel_pid)
+    create = %{"doc_id" => Ecto.UUID.generate(), "path" => "a.md"}
+
+    assert_reply push(socket, "crdt_create", create), :error, %{reason: "create_failed"}, 2_000
+    folder = %{"op" => "create", "folder_id" => Ecto.UUID.generate(), "name" => "A"}
+    assert_reply push(socket, "folder_op", folder), :error, %{reason: "failed"}, 2_000
+    assert_nothing_written(user)
+
+    kms_works()
+    assert_reply push(socket, "crdt_create", create), :ok, _, 2_000
+  end
+end
