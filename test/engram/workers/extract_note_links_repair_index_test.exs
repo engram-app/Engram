@@ -1,6 +1,6 @@
 defmodule Engram.Workers.ExtractNoteLinksRepairIndexTest do
   @moduledoc """
-  `ExtractNoteLinks.recent_rename_job_args/3` (#648 lever 2, bind-time rename
+  `ExtractNoteLinks.recent_renames/3` (#648 lever 2, bind-time rename
   repair) runs on every extraction that writes links, and
   filters `oban_jobs` by worker + `args->>'old_basename_hmac'` (any state,
   completed included — the repair evidence contract). Without a supporting
@@ -9,7 +9,7 @@ defmodule Engram.Workers.ExtractNoteLinksRepairIndexTest do
 
   Asserts the partial expression index exists and its predicate covers the
   worker the query filters on (drift here silently reverts to scans — keep in
-  sync with `recent_rename_job_args/3`). Mirrors
+  sync with `recent_renames/3`). Mirrors
   `embed_note_burst_index_test.exs`.
   """
   use Engram.DataCase, async: true

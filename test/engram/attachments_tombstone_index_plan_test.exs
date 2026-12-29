@@ -1,6 +1,6 @@
 defmodule Engram.AttachmentsTombstoneIndexPlanTest do
   # Guard: the rename link rewrite's old-path recovery for an attachment
-  # (`RewriteNoteLinks.tombstone_old_path/4`, `:attachment`) finds the
+  # (`Rewriter.tombstone_old_paths/4`, `:attachment`) finds the
   # tombstone at a path by index, as its notes twin does
   # (notes_vault_path_tombstone_index). The live path index is partial on
   # `deleted_at IS NULL`, so this lookup read every attachment tombstone of the

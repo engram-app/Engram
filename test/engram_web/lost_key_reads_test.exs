@@ -6,9 +6,10 @@ defmodule EngramWeb.LostKeyReadsTest do
   """
   # async: false because the tests swap the global :key_provider.
   use EngramWeb.ChannelCase, async: false
+  use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query
-  import Engram.LostKey, only: [lose_key_load: 3, wrong_answers: 2, wrong_answers: 3]
+  import Engram.LostKey, only: [lose_key_load: 3, wrong_answers: 3]
   import ExUnit.CaptureLog
   import Phoenix.ConnTest
   import EngramWeb.ConnCase, only: [authed_api_conn: 1, call_tool: 3, tool_text: 1]
@@ -17,14 +18,15 @@ defmodule EngramWeb.LostKeyReadsTest do
   alias Engram.Attachments
   alias Engram.Crypto
   alias Engram.Crypto.DekUnavailableError
-  alias Engram.Folders.Rows
-  alias Engram.Links.Rewriter
+  alias Engram.Folders
+  alias Engram.Links
+  alias Engram.Links.Parser
   alias Engram.LostKey
   alias Engram.Notes
   alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtUpdateLog}
   alias Engram.Repo
   alias Engram.Search
-  alias Engram.Workers.CheckpointNote
+  alias Engram.Workers.{CheckpointNote, RewriteNoteLinks}
 
   @endpoint EngramWeb.Endpoint
 
@@ -301,18 +303,51 @@ defmodule EngramWeb.LostKeyReadsTest do
     end
   end
 
-  test "a folder move's link rewrite never loses the old paths", ctx do
-    %{user: user, vault: vault, id: id} = ctx
-    move_folder!(user, vault, "F", "G")
+  for {how, rename} <- [folder: "its folder moved", note: "it was renamed in place"] do
+    test "a link rewrite after #{rename} never loses the old path", ctx do
+      %{user: user, vault: vault, id: id} = ctx
 
-    %{"G" => folder} =
-      Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, ["G"]) end)
+      {:ok, _} =
+        case unquote(how) do
+          :folder -> Folders.rename(user, vault, "F", "G")
+          :note -> Notes.genesis_crdt_note(user, vault, id, "F/b.md", origin: "web")
+        end
 
-    entry = %{id: id, path_hmac: Crypto.hmac_field(Crypto.filter_key!(user), "F/a.md")}
-    read = fn -> Rewriter.folder_move_old_paths(user, vault, folder, "F", [entry]) end
+      jobs = all_enqueued(worker: RewriteNoteLinks)
+      assert jobs != []
 
-    assert Map.values(read.()) == ["F/a.md"]
-    assert wrong_answers(user, read) == []
+      lost = :telemetry_test.attach_event_handlers(self(), [[:engram, :links, :rewrite, :failed]])
+
+      # The same note each time, its link written back.
+      link = fn _n ->
+        note = %{"path" => "S.md", "content" => "[[F/a]]"}
+        {:ok, source} = Notes.upsert_note(user, vault, note, actor: "api")
+        Links.replace_links(user, vault, source.id, Parser.extract("[[F/a]]"))
+      end
+
+      replies =
+        LostKey.each_lost_key_load(
+          user,
+          :once,
+          link,
+          fn _ -> Enum.map(jobs, &perform_job(RewriteNoteLinks, &1.args)) end,
+          fn n, _, reply ->
+            assert match?({:raised, _}, reply) or Enum.all?(reply, &(&1 == :ok)),
+                   "load #{n}: #{inspect(reply)}"
+
+            for reason <- [:old_path_unrecoverable, :target_gone],
+                do: refute_received({_, ^lost, _, %{reason: ^reason}}, "load #{n}: #{reason}")
+          end
+        )
+
+      assert length(replies) > 1
+      assert Enum.all?(List.last(replies), &(&1 == :ok))
+
+      assert {:ok, %{content: content}} =
+               Notes.get_note(user, vault, "S.md")
+
+      refute content =~ "[[F/a]]"
+    end
   end
 
   test "a search whose key is lost fails as that", %{user: user, vault: vault} do

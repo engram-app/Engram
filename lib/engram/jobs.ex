@@ -288,8 +288,16 @@ defmodule Engram.Jobs do
     ],
     # Period is the caller's repair window (`ExtractNoteLinks`).
     {Engram.Workers.RewriteNoteLinks, :repair} => [
-      keys: [:target_id, :old_basename_hmac],
+      keys: [:target_id, :old_basename_hmac, :old_path_hmac],
       states: [:available, :scheduled]
+    ],
+    # One late note's repair of a folder's rename, `repair_key` being a hash of
+    # all it depends on. `completed` included: a repair that could change
+    # nothing is not run again while the same links stand. Not `executing` (it
+    # may lose to the edit that asks), `cancelled` (it did) or `discarded`.
+    {Engram.Workers.RewriteNoteLinks, :folder_repair} => [
+      keys: [:repair_key],
+      states: [:available, :scheduled, :retryable, :completed]
     ],
     Engram.Workers.RotateUserDek => [keys: [:user_id], states: :incomplete],
     # The standby's: an `executing` job may be a dead one (`queue_resume/2`).

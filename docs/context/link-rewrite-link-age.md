@@ -150,6 +150,50 @@ run new ones.
 Past the step or job limit, or when A's waiting rename differs from B's new path
 only by letter case, a note that links both keeps A's link as typed.
 
+## A note renamed after its folder moved (issue 3469)
+
+A folder move leaves no tombstones: its job holds the folder's old path (sealed)
+and only the hash of each note's. The job builds a note's old path from the old
+folder plus where the note was under it, and checks it against the hash
+(`moved_paths/4`). That end is taken from:
+
+- the path the note has now, then
+- the paths its later renames left, newest first, when the first does not match
+  (the note was renamed since). One more `oban_jobs` read for the page, and only
+  then. Past 2,000 stored renames of the page's lost notes, they stay lost.
+
+A note given another name by the Obsidian plugin leaves no job, so the old path
+stays unknown and the links to it stay as typed.
+
+### A link that arrives after the move's jobs are done (issue 3471)
+
+`ExtractNoteLinks` repeats a rename of the last 10 minutes for a link that
+dangles, counted from the rename's own `renamed_at`: a repair is a newer row for
+the same rename and does not extend it.
+
+- **A single rename**: one repair per renamed file, walking every note that links
+  the name, as its own job did.
+- **A folder's rename**: one repair for the late note, however many links it has
+  (`RewriteNoteLinks.folder_repairs/5`; one more per 1,000 files). It is a folder
+  chain with the files the note links as `targets`, and `source_note_id`, so it
+  reads that note only and not the others that link those names.
+
+A repair can end with nothing changed: a link newer than the rename stays while
+another file has the name, as with many notes named `README`. The link still
+dangles, so each edit asks again. For a folder's rename `repair_key` stops that:
+a hash of the rename, the files, and the note's links to them with their times.
+The same key is queued once in 10 minutes, a finished job included. A link typed
+again has a new time, so it gets a new repair. A repair that failed is cancelled
+rather than completed, so the next edit repeats it. A single rename has no such
+key: each edit may queue one job per renamed file until the 10 minutes are over.
+
+A per-file repair of a folder's rename without `folder_move` (an older release
+queued it) is discarded as `old_path_unrecoverable`, as before.
+
+For each basename it repeats the newest rename away from each path the note's
+links name, and the newest of the others for a bare link. The newest alone would
+miss `[[a/x]]` when `x` was renamed again after folder `a` moved.
+
 ## Which row a name meant (`Engram.Links.NameHistory`)
 
 `[[x]]` names one of all rows called `x`, by where they were when it was written.
