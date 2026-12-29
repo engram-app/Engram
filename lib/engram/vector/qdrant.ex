@@ -289,8 +289,8 @@ defmodule Engram.Vector.Qdrant do
   """
   @spec fit_segment_cap(String.t()) :: :ok | {:error, term()}
   def fit_segment_cap(col) do
-    with {:ok, %{"config" => config}} <- readable_info(col),
-         do: cap(col, config, QdrantLayout.dense_names(config["params"]))
+    with {:ok, info} <- readable_info(col),
+         do: cap(col, info["config"], QdrantLayout.dense_names(info["config"]["params"]))
   end
 
   # One try: the drop's job has 4 minutes, and the delete after this can take 2.
