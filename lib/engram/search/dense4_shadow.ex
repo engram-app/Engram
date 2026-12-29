@@ -195,6 +195,7 @@ defmodule Engram.Search.Dense4Shadow do
 
       :ok = agreement(:meaning, meaning, labels)
       :ok = similarity(meaning, scores, labels)
+      :ok = against_union(meaning, scores, labels)
       :ok = if fused, do: agreement(:fused, fused, labels), else: :ok
       :ok = remember(source, opts[:user_id], if(sparse, do: fused, else: meaning))
 
@@ -298,6 +299,19 @@ defmodule Engram.Search.Dense4Shadow do
         nil
     end
   end
+
+  # A check's control sizes are held against the union too, so that the large
+  # sizes, which have no other reference, can be read against the same thing.
+  defp against_union(meaning, scores, %{source: :check, reference: :exact} = labels) do
+    listed = Shadow.point_ids(top(meaning.dense) ++ top(meaning.dense4))
+    union = %{meaning | best: scores |> Map.take(listed) |> ranked()}
+    labels = %{labels | reference: :union}
+
+    :ok = agreement(:meaning, union, labels)
+    similarity(union, scores, labels)
+  end
+
+  defp against_union(_meaning, _scores, _labels), do: :ok
 
   # The nearest to what the user saw, for the note they open next. Nothing
   # when a hybrid search's keyword read failed: they saw no meaning-only list.

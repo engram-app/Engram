@@ -332,10 +332,12 @@ sum by (size, outcome, failed) (max_over_time(engram_prom_ex_search_dense4_shado
 histogram_quantile(0.95, sum by (vector, size, le) (max_over_time(engram_prom_ex_search_dense4_shadow_milliseconds_bucket{source="check", vector=~"dense|dense4_warm", status="ok"}[1d])))
 ```
 
-- **The control has another reference.** `under_25k` is held against `exact`, the
-  large sizes against `union`, which cannot show a hit that both searches miss and
-  so reads too high. A large size that reads the same as the control may still be a
-  few points worse. A large size that reads clearly lower is worse.
+- **Read `reference="union"` across sizes.** The control is held against both: the
+  union, as the large sizes are, and `exact`. A large size that reads clearly lower
+  than the control on `union` is worse.
+- A union cannot show a hit that both searches miss, so it reads high. The gap
+  between the control's `union` and `exact` rows shows by how much there. It can be
+  larger on a larger account.
 - Compare `dense4` with `dense` inside each size first: there both have the same
   queries and the same reference.
 - The limits under "Go or stop" were set on typed questions. Here they are a floor:

@@ -491,8 +491,16 @@ defmodule Engram.Search.Dense4ShadowTest do
       # Without A: `dense` has B, `dense4` B and C, the exact search B.
       assert [%{outcome: :ok, reference: :exact, source: :check}] = dones(ctx.ref)
 
-      assert for({m, l} <- events(@agreement, ctx.ref), do: {l.vector, m.top10_pct, l.top1}) ==
-               [{:dense, 100, :same}, {:dense4, 100, :same}]
+      # Held against the exact search, then against the union (B and C).
+      assert for(
+               {m, l} <- events(@agreement, ctx.ref),
+               do: {l.reference, l.vector, m.top10_pct, l.top1}
+             ) == [
+               {:exact, :dense, 100, :same},
+               {:exact, :dense4, 100, :same},
+               {:union, :dense, 50, :same},
+               {:union, :dense4, 100, :same}
+             ]
 
       sent = requests(@query)
       assert Enum.all?(sent, &(&1["filter"]["must_not"] == [%{"has_id" => [a]}]))
