@@ -11,8 +11,23 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   permanent-delete permission): the version the row is pinned to, or the
   newest one when that is not listed. The restored rows are pinned to the new
   version (the old one expires) and get a fresh seq so clients pull them
-  again. A live key with no data version left is logged as
-  `attachment blob unrecoverable`.
+  again, both in one transaction per file. A live key with no data version
+  left is logged as `attachment blob unrecoverable`.
+
+  Two kinds of live row whose object is present are queued for a read-back of
+  its current version (`Verify.queue_recheck/2`, #3453), which pins and
+  verifies the row when the bytes are its own:
+
+    * served, but pinned to a version that is not the current one: a restore
+      that stopped between the copy and the pin, or ran before the pin
+      existed. Direct downloads fail once the pinned version expires;
+    * given up as `s3_missing`, which answers 410 although the object is back.
+
+  A newest version copied back as a guess, and the copy for an `s3_missing`
+  row, go the same way, never straight to a pin. Finding such rows costs no
+  S3 request (the listing names each key's current version). At most
+  `check_limit/0` are queued per run, picked at random so rows that fail every
+  day cannot keep the others out; each reads its file once.
 
   Scope comes from live rows only: a tombstone's key is never restored, its
   blob is `Engram.Workers.AttachmentBlobGC`'s to reap.
@@ -56,6 +71,8 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Format
+  alias Engram.Attachments.Verify
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.Storage
@@ -64,6 +81,20 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
 
   # Set once this node learns bucket versions are unavailable (see moduledoc).
   @latch {__MODULE__, :unavailable}
+
+  # What deciding about a live row needs.
+  @row_fields [
+    :id,
+    :user_id,
+    :storage_key,
+    :storage_key_fp,
+    :storage_version_id,
+    :verified,
+    :verify_failure,
+    :encryption_version,
+    :content_hash,
+    :size_bytes
+  ]
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(15)
@@ -145,8 +176,8 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   end
 
   # Pages through the vault's versions, deciding each page as it lands, so a
-  # job holds one page (plus the keys seen so far) rather than the whole
-  # vault's history. A key's entries can span two pages: the last key of a
+  # job holds one page (plus the keys seen so far, each with its current
+  # version) rather than the whole vault's history. A key's entries can span two pages: the last key of a
   # truncated page is carried into the next one before it is decided.
   defp reconcile(user_id, vault_id) do
     prefix = "#{user_id}/#{vault_id}/objects/"
@@ -166,10 +197,11 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
         :ok = clear_unavailable()
         # Live keys with no entry at all, read AFTER the listing finished, so
         # an upload that landed meanwhile is caught by the exists? re-check.
-        missing =
-          for {id, key} <- live_keys(user_id, vault_id), not is_map_key(seen, key), do: {id, key}
+        live = live_rows(user_id, vault_id)
+        missing = Enum.reject(live, &is_map_key(seen, &1.storage_key))
 
         :ok = report_unrecoverable(user_id, vault_id, missing)
+        :ok = queue_rechecks(user_id, vault_id, live, seen)
         log_restored(vault_id, restored)
 
       # Bucket-wide (the backend, a 501, a missing grant): latch the node.
@@ -193,7 +225,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
         acc = %{
           acc
           | restored: acc.restored + restore_page(user_id, vault_id, by_key),
-            seen: Map.merge(acc.seen, Map.new(by_key, fn {key, _} -> {key, true} end)),
+            seen: Map.merge(acc.seen, Map.new(by_key, fn {k, es} -> {k, current(es)} end)),
             versioned?: acc.versioned? or Enum.any?(entries, &versioned_entry?/1),
             listed?: acc.listed? or entries != []
         }
@@ -204,6 +236,15 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
 
       {:error, _} = err ->
         err
+    end
+  end
+
+  # The version a read of the key gets now, nil behind a delete marker or for
+  # an object written while versioning was off (nothing to pin to).
+  defp current(entries) do
+    case Enum.find(entries, & &1.latest?) do
+      %{delete_marker?: false, version_id: id} when id != "null" -> id
+      _ -> nil
     end
   end
 
@@ -259,6 +300,42 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
 
   defp page_size, do: Application.get_env(:engram, :reconcile_versions_page, 1_000)
 
+  @doc "Most read-backs one run queues for rows whose object is present."
+  def check_limit, do: Application.get_env(:engram, :reconcile_checks_per_run, 100)
+
+  defp queue_rechecks(user_id, vault_id, live, seen) do
+    due =
+      for row <- live, version = seen[row.storage_key], recheck?(row, version), do: {row, version}
+
+    if due == [] or leaving?(user_id, vault_id) do
+      :ok
+    else
+      due
+      |> Enum.take_random(check_limit())
+      |> Enum.each(fn {row, version} -> :ok = Verify.queue_recheck(row, version) end)
+
+      Logger.info(
+        "attachment rows due a read-back of their current version",
+        Metadata.with_category(:info, :sync, vault_id: vault_id, total_count: length(due))
+        |> Metadata.ship_to_loki()
+      )
+    end
+  end
+
+  # A pending row is left to its own read-back.
+  defp recheck?(row, version) do
+    readable?(row) and
+      case Attachments.servable(row) do
+        :ok -> Attachments.pinned_version(row) not in [nil, version]
+        {:error, :unverified} -> row.verify_failure == :s3_missing
+        {:error, :verify_pending} -> false
+      end
+  end
+
+  # A whole-file (v1) row is only read through the server, never by version.
+  defp readable?(%{encryption_version: format}),
+    do: Format.known?(format) and Format.segmented?(format)
+
   # Restores this page's broken keys. Decided against rows read NOW (after
   # the page was listed), and refused outright for an account or vault on its
   # way out: account deletion wipes the prefix before it deletes the rows, and
@@ -276,15 +353,11 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
         0
 
       true ->
-        restored =
-          user_id
-          |> live_keys(vault_id, Map.keys(broken))
-          |> Enum.filter(fn {id, key} ->
-            restore_key({user_id, vault_id, id}, key, Map.fetch!(broken, key))
-          end)
-          |> Enum.map(&elem(&1, 0))
-
-        Attachments.bump_seqs(user_id, vault_id, restored)
+        user_id
+        |> live_rows(vault_id, Map.keys(broken))
+        |> Enum.count(fn %{id: id, storage_key: key} ->
+          restore_key({user_id, vault_id, id}, key, Map.fetch!(broken, key))
+        end)
     end
   end
 
@@ -328,16 +401,16 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   defp report_unrecoverable(user_id, vault_id, missing) do
     if leaving?(user_id, vault_id),
       do: :ok,
-      else: Enum.each(missing, fn {id, key} -> restore_key({user_id, vault_id, id}, key, []) end)
+      else: Enum.each(missing, &restore_key({user_id, vault_id, &1.id}, &1.storage_key, []))
   end
 
-  defp live_keys(user_id, vault_id, keys \\ nil) do
+  defp live_rows(user_id, vault_id, keys \\ nil) do
     query =
       from(a in Attachment,
         where:
           a.user_id == ^user_id and a.vault_id == ^vault_id and is_nil(a.deleted_at) and
             not is_nil(a.storage_key),
-        select: {a.id, a.storage_key}
+        select: map(a, @row_fields)
       )
 
     query = if keys, do: where(query, [a], a.storage_key in ^keys), else: query
@@ -355,7 +428,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   defp restore_key({user_id, vault_id, id}, key, versions) do
     with :missing <- presence(key, vault_id),
          %Attachment{} = att <- restorable_row(user_id, vault_id, id, key) do
-      copy_back({user_id, vault_id, id}, key, version_to_restore(att, versions))
+      copy_back(vault_id, att, version_to_restore(att, versions))
     else
       _ -> false
     end
@@ -403,37 +476,55 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
             a.id == ^id and a.vault_id == ^vault_id and a.storage_key == ^key and
               is_nil(a.deleted_at) and is_nil(v.deleted_at) and is_nil(v.purge_started_at) and
               is_nil(u.deleted_at),
-          select: struct(a, [:id, :storage_key, :storage_key_fp, :storage_version_id])
+          select: struct(a, @row_fields)
         )
       )
     end)
   end
 
-  defp copy_back({_user_id, _vault_id, id}, _key, nil) do
+  defp copy_back(_vault_id, att, nil) do
     Logger.error(
       "attachment blob unrecoverable",
-      Metadata.with_category(:error, :sync, attachment_id: id)
+      Metadata.with_category(:error, :sync, attachment_id: att.id)
     )
 
     false
   end
 
-  defp copy_back({user_id, vault_id, id}, key, %{version_id: version_id}) do
-    case key |> Storage.adapter().restore_version(version_id) |> Storage.written_version() do
+  defp copy_back(vault_id, att, %{version_id: copied}) do
+    att.storage_key
+    |> Storage.adapter().restore_version(copied)
+    |> Storage.written_version()
+    |> case do
       {:ok, version} ->
-        :ok = Attachments.pin_version(%{id: user_id}, vault_id, id, key, version)
+        :ok = settle_copy(vault_id, att, copied, version)
         true
 
       {:error, reason} ->
         Logger.warning(
           "attachment blob restore failed, retrying on the next run",
           Metadata.with_category(:warning, :sync,
-            attachment_id: id,
+            attachment_id: att.id,
             reason: Metadata.safe_reason(reason)
           )
         )
 
         false
+    end
+  end
+
+  # A copy of the pinned version holds the row's bytes, so the row is pinned
+  # to it at once. Anything else is read back first.
+  defp settle_copy(vault_id, att, copied, version) do
+    own? = copied == Attachments.pinned_version(att) and att.verify_failure != :s3_missing
+
+    if own? or is_nil(version) do
+      user = %{id: att.user_id}
+      Attachments.pin_version(user, vault_id, att.id, att.storage_key, version, restored: true)
+    else
+      if readable?(att), do: :ok = Verify.queue_recheck(att, version)
+      _ = Attachments.bump_seqs(att.user_id, vault_id, [att.id])
+      :ok
     end
   end
 end
