@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.138.0](https://github.com/engram-app/Engram/compare/0.137.0...0.138.0) (2026-12-29)
+
+
+### Features
+
+* **i18n:** translate new web-app and email strings ([#3468](https://github.com/engram-app/Engram/issues/3468)) ([97b9f21](https://github.com/engram-app/Engram/commit/97b9f2189bd4edc550867115aba65cb171294f7d))
+
+
+### Bug Fixes
+
+* keep links apart on a reused path ([#3463](https://github.com/engram-app/Engram/issues/3463)) ([e7b39e4](https://github.com/engram-app/Engram/commit/e7b39e45f08a5736db53a0f0c9b35c1b31528542))
+* name the plan limit that refused a request ([#3461](https://github.com/engram-app/Engram/issues/3461)) ([faad9bd](https://github.com/engram-app/Engram/commit/faad9bd153a14b2f77b00fd8714546346af142f8))
+* no "deleted" while the key is down ([#3465](https://github.com/engram-app/Engram/issues/3465)) ([f18cffd](https://github.com/engram-app/Engram/commit/f18cffd43191fa6797f511261e15bc5e9bcfeaa1)), refs [#3459](https://github.com/engram-app/Engram/issues/3459)
+* recheck files a restore left on an old version ([#3462](https://github.com/engram-app/Engram/issues/3462)) ([c054e78](https://github.com/engram-app/Engram/commit/c054e789796de29fcf92e762098cc181573be1a4))
+* tell users and AI apps what happened ([#3467](https://github.com/engram-app/Engram/issues/3467)) ([faf8e4d](https://github.com/engram-app/Engram/commit/faf8e4d624465416e5f5c7dae5db70cc942d0df0))
+
+
+### Performance Improvements
+
+* read the note count alone from usage ([#3475](https://github.com/engram-app/Engram/issues/3475)) ([aabb2a0](https://github.com/engram-app/Engram/commit/aabb2a0eb07dd642f916614da935b992af90ea6c)), refs [#3448](https://github.com/engram-app/Engram/issues/3448)
+
 ## [0.137.0](https://github.com/engram-app/Engram/compare/0.136.0...0.137.0) (2026-12-29)
 
 
