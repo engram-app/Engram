@@ -140,9 +140,24 @@ defmodule Engram.SecurityEventsTest do
                events(ctx.user)
     end
 
-    test "a device with no name", ctx do
+    test "an unnamed app or device goes by the name the connections list shows", ctx do
       link(ctx, nil)
-      assert events(ctx.user) == [{"device_linked", %{"name" => nil}}]
+      # Not what the client calls itself: the list shows the known app's name.
+      assert {_, _, {:ok, _}} = connect(ctx.user, "claude-web-client")
+
+      connections = Connections.list_for_user(ctx.user)
+      listed = Enum.map(connections, & &1.name)
+      assert "claude-web-client" not in listed
+      assert Enum.sort(for {_, m} <- events(ctx.user), do: m["name"]) == Enum.sort(listed)
+
+      for %{kind: kind, family_id: family_id} <- connections do
+        if kind == :obsidian,
+          do: Connections.revoke_device_family(ctx.user.id, family_id),
+          else: Connections.revoke_oauth_grant(ctx.user.id, family_id)
+      end
+
+      ended = for {"connection_revoked", m} <- events(ctx.user), do: m["name"]
+      assert Enum.sort(ended) == Enum.sort(listed)
     end
 
     test "a device cut off because its token was used twice", ctx do

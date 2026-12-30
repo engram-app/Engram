@@ -684,10 +684,7 @@ defmodule Engram.Connections do
         client_id: c.client_id,
         family_id: t.family_id,
         key_id: nil,
-        # The user's own label wins. `identity.display_name` is the CLIENT's
-        # name, which is identical across two grants for the same client — the
-        # exact case a label exists to disambiguate.
-        name: t.label || identity.display_name || c.client_name,
+        name: LogoAllowlist.app_name(t.label, identity, c.client_name),
         # Also emitted on its own. `name` collapses three sources, and the web
         # app prefers the catalog spelling over a client's self-reported one —
         # which would silently outrank the user's label, the one string they
@@ -800,8 +797,7 @@ defmodule Engram.Connections do
         client_id: rt.family_id,
         family_id: rt.family_id,
         key_id: nil,
-        # The user's own label wins, as in `oauth_rows/1`.
-        name: rt.label || "Obsidian Vault Sync",
+        name: LogoAllowlist.device_name(rt.label),
         label: rt.label,
         software_id: "engram-vault-sync",
         software_version: nil,

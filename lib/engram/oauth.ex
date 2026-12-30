@@ -664,7 +664,8 @@ defmodule Engram.OAuth do
         code_row.user_id,
         code_row.client_id,
         code_row.id,
-        code_row.label
+        code_row.label,
+        code_row.redirect_uri
       )
 
       {:ok, response}
@@ -1098,7 +1099,9 @@ defmodule Engram.OAuth do
 
             {m, more} =
               Repo.update_all(
-                from(t in live, select: {t.family_id, t.user_id, t.client_id, t.label}),
+                from(t in live,
+                  select: {t.family_id, t.user_id, t.client_id, t.label, t.redirect_uri}
+                ),
                 [set: [revoked_at: DateTime.utc_now(:second)]],
                 opts
               )
@@ -1112,7 +1115,7 @@ defmodule Engram.OAuth do
         result
       end)
 
-    {n, Enum.map(revoked, fn {family_id, user_id, _, _} -> {family_id, user_id} end)}
+    {n, Enum.map(revoked, fn {family_id, user_id, _, _, _} -> {family_id, user_id} end)}
   end
 
   # Reuse kills are reported where they are already counted
@@ -1128,7 +1131,7 @@ defmodule Engram.OAuth do
       labels =
         grants |> Enum.map(&elem(&1, 2)) |> Enum.uniq() |> Map.new(&{&1, client_family(&1)})
 
-      for {family_id, user_id, client_id, _label} <- grants do
+      for {family_id, user_id, client_id, _label, _uri} <- grants do
         track_grant_revoked(user_id, family_id, cause, %{
           client: labels[client_id],
           families: families

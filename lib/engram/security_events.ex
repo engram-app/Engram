@@ -22,6 +22,7 @@ defmodule Engram.SecurityEvents do
   import Ecto.Query
 
   alias Engram.Accounts.ApiKey
+  alias Engram.Connections.LogoAllowlist
   alias Engram.Jobs
   alias Engram.Maintenance.Prune
   alias Engram.OAuth.Client
@@ -51,14 +52,20 @@ defmodule Engram.SecurityEvents do
 
   @doc """
   An app was connected: `connection_id` is its token family, `label` the name
-  the user gave it, if any (else the app's own name is used).
+  the user gave it, if any, and `redirect_uri` the grant's own.
   """
-  @spec app_connected(Ecto.UUID.t(), Ecto.UUID.t(), Ecto.UUID.t(), String.t() | nil) :: :ok
-  def app_connected(user_id, client_id, connection_id, label) do
+  @spec app_connected(
+          Ecto.UUID.t(),
+          Ecto.UUID.t(),
+          Ecto.UUID.t(),
+          String.t() | nil,
+          String.t() | nil
+        ) :: :ok
+  def app_connected(user_id, client_id, connection_id, label, redirect_uri) do
     announce(
       user_id,
       "app_connected",
-      fn -> [%{name: label || client_names([client_id])[client_id]}] end,
+      fn -> [%{name: app_name(label, clients([client_id])[client_id], redirect_uri)}] end,
       fn ->
         Jobs.never_fail("oauth_connection_announce_failed", fn ->
           announcer().enqueue(user_id, client_id, connection_id)
@@ -70,9 +77,14 @@ defmodule Engram.SecurityEvents do
   @doc "A device was linked; `label` is the name it was given, if any."
   @spec device_linked(Ecto.UUID.t(), Ecto.UUID.t(), String.t() | nil) :: :ok
   def device_linked(user_id, family_id, label) do
-    announce(user_id, "device_linked", fn -> [%{name: label}] end, fn ->
-      NewAccessEmail.announce(user_id, :device, family_id)
-    end)
+    announce(
+      user_id,
+      "device_linked",
+      fn -> [%{name: LogoAllowlist.device_name(label)}] end,
+      fn ->
+        NewAccessEmail.announce(user_id, :device, family_id)
+      end
+    )
   end
 
   @spec api_key_created(Ecto.UUID.t(), ApiKey.t()) :: :ok
@@ -89,14 +101,16 @@ defmodule Engram.SecurityEvents do
   def api_keys_revoked(user_id, names),
     do: announce(user_id, "api_key_revoked", fn -> Enum.map(names, &%{name: &1}) end)
 
-  @doc "App connections ended, one `{family_id, user_id, client_id, label}` each."
-  @spec apps_revoked([{Ecto.UUID.t(), Ecto.UUID.t(), Ecto.UUID.t(), String.t() | nil}]) :: :ok
+  @doc "App connections ended, one `{family_id, user_id, client_id, label, redirect_uri}` each."
+  @spec apps_revoked([
+          {Ecto.UUID.t(), Ecto.UUID.t(), Ecto.UUID.t(), String.t() | nil, String.t() | nil}
+        ]) :: :ok
   def apps_revoked(connections) do
     each_user(connections, fn ended ->
-      names = client_names(for {_, _, client_id, nil} <- ended, do: client_id)
+      clients = clients(for {_, _, client_id, _, _} <- ended, uniq: true, do: client_id)
 
-      for {_, _, client_id, label} <- ended,
-          do: %{name: label || names[client_id], type: "app"}
+      for {_, _, client_id, label, redirect_uri} <- ended,
+          do: %{name: app_name(label, clients[client_id], redirect_uri), type: "app"}
     end)
   end
 
@@ -104,7 +118,7 @@ defmodule Engram.SecurityEvents do
   @spec devices_revoked([{Ecto.UUID.t(), Ecto.UUID.t(), String.t() | nil}]) :: :ok
   def devices_revoked(families) do
     each_user(families, fn ended ->
-      for {_, _, label} <- ended, do: %{name: label, type: "device"}
+      for {_, _, label} <- ended, do: %{name: LogoAllowlist.device_name(label), type: "device"}
     end)
   end
 
@@ -137,10 +151,26 @@ defmodule Engram.SecurityEvents do
     Repo.with_tenant!(user_id, fn -> Repo.insert_all(Event, rows) end)
   end
 
-  defp client_names([]), do: %{}
+  # The name the connections list shows for it. A client that is gone leaves the label.
+  defp app_name(label, nil, _redirect_uri), do: label
 
-  defp client_names(client_ids) do
-    from(c in Client, where: c.client_id in ^client_ids, select: {c.client_id, c.client_name})
+  defp app_name(label, client, redirect_uri) do
+    identity =
+      LogoAllowlist.resolve(
+        client.software_id,
+        redirect_uri,
+        client.client_name,
+        client.cimd_url
+      )
+
+    LogoAllowlist.app_name(label, identity, client.client_name)
+  end
+
+  defp clients(client_ids) do
+    from(c in Client,
+      where: c.client_id in ^client_ids,
+      select: {c.client_id, map(c, [:software_id, :client_name, :cimd_url])}
+    )
     |> Repo.all()
     |> Map.new()
   end
