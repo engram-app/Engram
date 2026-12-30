@@ -35,7 +35,10 @@ defmodule EngramWeb.NotesController do
         "one the write returns the same 409 and changes nothing (creating a new note needs " <>
         "none). A `base_hash` write to a path that holds no note (renamed or deleted since " <>
         "the read) returns 409 `{conflict: true, reason: \"stale_base\"}` and creates " <>
-        "nothing: re-read the note where it lives now. Notes over 10MB are rejected with " <>
+        "nothing: re-read the note where it lives now. Send the note's `id` with " <>
+        "`base_hash` to name the note you mean: if the path now holds another note, the " <>
+        "write returns 409 with that note, even when its text is the same, and changes " <>
+        "nothing. An `id` the vault does not know is ignored there. Notes over 10MB are rejected with " <>
         "413, and exceeding the plan's note cap, or its folder cap with a note in a new " <>
         "folder, returns 402.",
     tags: ["Notes"],
