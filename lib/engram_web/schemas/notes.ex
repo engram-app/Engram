@@ -19,6 +19,14 @@ defmodule EngramWeb.Schemas.UpsertNoteRequest do
     title: "UpsertNoteRequest",
     type: :object,
     properties: %{
+      id: %Schema{
+        type: :string,
+        nullable: true,
+        description:
+          "The note this save is for. With `base_hash`, the write returns 409 with the " <>
+            "note that is at `path` when that is another note, and changes nothing. " <>
+            "A new note takes this id when it is a free UUID."
+      },
       path: %Schema{type: :string},
       content: %Schema{type: :string},
       mtime: %Schema{type: :number, format: :float},

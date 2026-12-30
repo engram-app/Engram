@@ -165,6 +165,33 @@ defmodule Engram.Notes.RestWriteInterleaveTest do
     assert {:ok, %{content: "BODY LIVE"}} = Notes.get_note(user, vault, "race.md")
   end
 
+  # #3482: the row read named the right note, then another one with the same
+  # text took the path. The retry must not save into that one.
+  test "a rename mid-write does not move the save into the note that took the path", ctx do
+    %{user: user, vault: vault} = ctx
+    attrs = &%{"path" => &1, "content" => "BODY"}
+    {:ok, mine} = Notes.upsert_note(user, vault, attrs.("race.md"), actor: "api")
+    {:ok, other} = Notes.upsert_note(user, vault, attrs.("other.md"), actor: "api")
+
+    on_exit(CheckpointInterleave.arm(:after_note_read))
+
+    writer =
+      async(fn ->
+        save = %{"id" => mine.id, "base_hash" => mine.content_hash, "content" => "BODY REST"}
+        Notes.upsert_note(user, vault, Map.put(save, "path", "race.md"), actor: "api")
+      end)
+
+    parked = CheckpointInterleave.await_parked(:after_note_read, writer.pid)
+    {:ok, _} = Notes.rename_note(user, vault, "race.md", "moved.md")
+    {:ok, _} = Notes.rename_note(user, vault, "other.md", "race.md")
+    CheckpointInterleave.release(:after_note_read, parked)
+
+    assert {:error, :version_conflict, %{id: id}} = Task.await(writer, 15_000)
+    assert id == other.id
+    assert {:ok, %{content: "BODY"}} = Notes.get_note(user, vault, "race.md")
+    assert {:ok, %{content: "BODY"}} = Notes.get_note(user, vault, "moved.md")
+  end
+
   # A note whose latest edit is only in the tail, and the doc holding that edit.
   defp note_with_tail(user, vault) do
     {:ok, note} =

@@ -917,6 +917,109 @@ defmodule EngramWeb.NotesControllerTest do
     end
   end
 
+  # #3482: two notes made from one template have the same content_hash, so when
+  # one is renamed onto the other's old path the base matches the wrong note.
+  describe "POST /notes with id and base_hash when another note took the path" do
+    setup %{conn: conn} do
+      mine = seed(conn, "Mine.md")
+      other = seed(conn, "Other.md")
+      assert mine["content_hash"] == other["content_hash"]
+      rename(conn, "Mine.md", "Moved.md")
+      rename(conn, "Other.md", "Mine.md")
+      %{mine: mine, other: other}
+    end
+
+    test "409 with the note that is there, neither note changed", ctx do
+      body = save(ctx.conn, ctx.mine, %{id: ctx.mine["id"]}) |> json_response(409)
+
+      assert %{"conflict" => true, "server_note" => server} = body
+      assert server["id"] == ctx.other["id"]
+      assert server["path"] == "Mine.md"
+      assert server["content"] == "# T"
+      assert server["content_hash"] == ctx.other["content_hash"]
+      assert_unchanged(ctx)
+    end
+
+    test "409 for the plugin too, and for an id in upper case", ctx do
+      id = String.upcase(ctx.mine["id"])
+      assert ctx.conn |> as_plugin() |> save(ctx.mine, %{id: id}) |> json_response(409)
+      assert_unchanged(ctx)
+    end
+
+    test "409 when the sent text is what the other note already holds", ctx do
+      attrs = %{id: ctx.mine["id"], content: "# T"}
+      body = save(ctx.conn, ctx.mine, attrs) |> json_response(409)
+      assert body["server_note"]["id"] == ctx.other["id"]
+    end
+
+    test "409 when the named note was deleted, and it stays deleted", ctx do
+      assert ctx.conn |> delete("/api/notes/Moved.md") |> json_response(200)
+      body = save(ctx.conn, ctx.mine, %{id: ctx.mine["id"]}) |> json_response(409)
+
+      assert body["server_note"]["id"] == ctx.other["id"]
+      assert ctx.conn |> get("/api/notes/Moved.md") |> json_response(404)
+      assert read(ctx.conn, "Mine.md")["content"] == "# T"
+    end
+
+    test "the id of the note at the path saves", ctx do
+      saved = save(ctx.conn, ctx.other, %{id: ctx.other["id"]}) |> json_response(200)
+      assert saved["note"]["id"] == ctx.other["id"]
+      assert read(ctx.conn, "Mine.md")["content"] == "# T edited"
+    end
+
+    test "no id, or one that names no note here, saves as before", ctx do
+      # The plugin mints an id when it lost its own, and adopts the reply's.
+      for {id, n} <- Enum.with_index([nil, "", "not-a-uuid", UUIDv7.generate()]) do
+        base = read(ctx.conn, "Mine.md")
+        saved = save(ctx.conn, base, %{id: id, content: "# T #{n}"}) |> json_response(200)
+        assert saved["note"]["id"] == ctx.other["id"]
+        assert read(ctx.conn, "Mine.md")["content"] == "# T #{n}"
+      end
+    end
+
+    test "an id without base_hash is ignored, as before", ctx do
+      body = %{path: "Mine.md", content: "# T edited", mtime: 2.0, id: ctx.mine["id"]}
+      saved = ctx.conn |> as_plugin() |> post("/api/notes", body) |> json_response(200)
+      assert saved["note"]["id"] == ctx.other["id"]
+    end
+
+    test "a free path answers as before: the live note the id names", ctx do
+      attrs = %{id: ctx.mine["id"], path: "Free.md"}
+      body = save(ctx.conn, ctx.mine, attrs) |> json_response(409)
+      assert body["server_note"]["id"] == ctx.mine["id"]
+      assert ctx.conn |> get("/api/notes/Free.md") |> json_response(404)
+    end
+
+    defp seed(conn, path) do
+      body = %{path: path, content: "# T", mtime: 1.0}
+      conn |> post("/api/notes", body) |> json_response(200) |> Map.fetch!("note")
+    end
+
+    defp rename(conn, from, to) do
+      body = %{old_path: from, new_path: to}
+      assert conn |> post("/api/notes/rename", body) |> json_response(200)
+    end
+
+    # A save to `Mine.md` that read `note`.
+    defp save(conn, note, attrs) do
+      body = %{path: "Mine.md", content: "# T edited", mtime: 2.0}
+
+      post(
+        conn,
+        "/api/notes",
+        body |> Map.put(:base_hash, note["content_hash"]) |> Map.merge(attrs)
+      )
+    end
+
+    defp read(conn, path), do: conn |> get("/api/notes/#{path}") |> json_response(200)
+
+    defp assert_unchanged(%{conn: conn, mine: mine, other: other}) do
+      assert %{"id" => mine_id, "content" => "# T"} = read(conn, "Moved.md")
+      assert %{"id" => other_id, "content" => "# T"} = read(conn, "Mine.md")
+      assert {mine_id, other_id} == {mine["id"], other["id"]}
+    end
+  end
+
   # ---------------------------------------------------------------------------
   # POST /notes/rename
   # ---------------------------------------------------------------------------

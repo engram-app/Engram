@@ -1103,7 +1103,9 @@ defmodule Engram.Notes do
   A `base_hash` in `attrs` (the `content_hash` the writer read) makes it an
   edit: a moved-on row answers `{:error, :version_conflict, note}`, and NO
   live row at the path or id answers `{:error, :stale_base}` instead of
-  creating one.
+  creating one. With an `id` too, the edit is for that note: when the path
+  holds another one, that one comes back as the `:version_conflict` (#3482).
+  An id this vault does not know is ignored.
 
   Options:
 
@@ -1332,12 +1334,10 @@ defmodule Engram.Notes do
           {:error, :version_conflict,
            if(view, do: Location.with_shown_path(user, view), else: shown_note(user, existing))}
 
-        {:ok, {:base_required, existing}} ->
-          # #2480: an overwrite of an existing note with no base_hash, from a
-          # writer that must declare one (`require_base: true`). Its own key, so
-          # the rate of agents and scripts still writing blind is monitorable.
+        {:ok, {refusal, existing}} when refusal in [:other_note, :base_required] ->
+          # Its own key per refusal, so each rate is monitorable.
           Logger.warning(
-            "note_base_hash_required",
+            refusal_log_key(refusal),
             Metadata.with_category(:warning, :sync,
               user_id: user.id,
               vault_id: vault.id,
@@ -4008,7 +4008,7 @@ defmodule Engram.Notes do
       %Note{} = existing ->
         if same_row_state?(existing, expected) do
           interleave_hook(:after_note_read)
-          do_update_note(existing, w.base, w.user, w.path, w.folder, w.opts)
+          write_existing(existing, w)
         else
           :stale_expected
         end
@@ -4030,7 +4030,7 @@ defmodule Engram.Notes do
           # environment that does not set it, which is all of them outside
           # `test/support/checkpoint_interleave.ex`.
           interleave_hook(:after_note_read)
-          do_update_note(existing, w.base, w.user, w.path, w.folder, w.opts)
+          write_existing(existing, w)
       end
 
     case result do
@@ -4056,6 +4056,37 @@ defmodule Engram.Notes do
 
       other ->
         other
+    end
+  end
+
+  # #3482: the id names one note, the path holds another.
+  defp refusal_log_key(:other_note), do: "note_id_path_mismatch_rejected"
+
+  # #2480: an overwrite of an existing note with no base_hash, from a writer
+  # that must declare one (`require_base: true`): agents and scripts still
+  # writing blind.
+  defp refusal_log_key(:base_required), do: "note_base_hash_required"
+
+  # #3482: every attempt checks the row it is about to write, a retry after a
+  # lost fence included, so a rename in the gap cannot slip another note in.
+  defp write_existing(existing, w) do
+    if names_other_note?(w, existing),
+      do: {:other_note, existing},
+      else: do_update_note(existing, w.base, w.user, w.path, w.folder, w.opts)
+  end
+
+  # A save with `id` and `base_hash` edits one known note, and `existing` is not
+  # it. Two notes can hold equal text, so the base alone cannot tell them apart.
+  # Only an id of a note in this vault, live or deleted, names another note. An
+  # id the vault does not know (the plugin mints one when it lost its own) is
+  # ignored, as for any existing note. The lookup runs only when the ids differ.
+  defp names_other_note?(%{client_id: client_id, vault: vault, opts: opts}, %Note{id: id}) do
+    with true <- is_binary(opts[:base_hash]),
+         {:ok, sent} when sent != id <- Ecto.UUID.cast(client_id),
+         {%Note{}, _moved?} <- existing_by_client_id(sent, vault) do
+      true
+    else
+      _ -> false
     end
   end
 
