@@ -977,6 +977,20 @@ defmodule EngramWeb.NotesControllerTest do
       end
     end
 
+    # A copied vault folder keeps the ids of the vault it was copied from.
+    test "an id of a note in the user's other vault is ignored", %{user: user} = ctx do
+      insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+      {:ok, vault2, _} = Engram.Vaults.register_vault(user, "Second", Ecto.UUID.generate())
+
+      {:ok, elsewhere} =
+        Engram.Notes.upsert_note(user, vault2, %{"path" => "Mine.md", "content" => "# T"},
+          actor: "api"
+        )
+
+      saved = save(ctx.conn, ctx.other, %{id: elsewhere.id}) |> json_response(200)
+      assert saved["note"]["id"] == ctx.other["id"]
+    end
+
     test "an id without base_hash is ignored, as before", ctx do
       body = %{path: "Mine.md", content: "# T edited", mtime: 2.0, id: ctx.mine["id"]}
       saved = ctx.conn |> as_plugin() |> post("/api/notes", body) |> json_response(200)
