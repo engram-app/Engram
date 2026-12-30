@@ -1420,6 +1420,19 @@ export default {
 	"this key": "tento klíč",
 	"This API key will stop working immediately and cannot be restored.":
 		"Tento API klíč přestane okamžitě fungovat a nelze ho obnovit.",
+	"Recent access": "Nedávná aktivita",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Přidáno nebo odebráno během posledních 90 dnů. Odeberte vše, co nepoznáváte.",
+	"Nothing yet.": "Zatím nic.",
+	"Couldn't load recent access.": "Nelze načíst nedávnou aktivitu.",
+	"Show more": "Zobrazit více",
+	"App connected": "Aplikace připojena",
+	"Device linked": "Zařízení propojeno",
+	"API key created": "API klíč vytvořen",
+	"API key revoked": "API klíč odebrán",
+	"Device removed": "Zařízení odebráno",
+	"App disconnected": "Aplikace odpojena",
+	"Access changed": "Přístup změněn",
 	"Close settings": "Zavřít nastavení",
 	"Open settings sections": "Otevřít sekce nastavení",
 	"Settings sections": "Sekce nastavení",
@@ -1500,7 +1513,6 @@ export default {
 		"Probíhá vyprázdňování koše. To může trvat několik minut.",
 	"There are no deleted items.": "Nejsou k dispozici žádné smazané položky.",
 	"Couldn't load the deleted items.": "Nepodařilo se načíst smazané položky.",
-	"Show more": "Zobrazit více",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Jeho stará složka již obsahuje položku se stejným názvem. Nejprve ji přejmenujte nebo přesuňte.",
 	"It was in the trash too long and can't be restored.":

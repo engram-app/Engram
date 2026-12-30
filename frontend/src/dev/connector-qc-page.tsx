@@ -201,6 +201,10 @@ function Panel({
 		defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
 	});
 	qc.setQueryData(["connections"], connections ?? []);
+	qc.setQueryData(["connections", "security-events"], {
+		pages: [{ events: [], next_cursor: null }],
+		pageParams: [null],
+	});
 	qc.setQueryData(["onboarding", "status"], onboarding ?? status());
 	qc.setQueryData<Partial<BillingStatus>>(["billing", "status"], { tier: "pro", active: true });
 

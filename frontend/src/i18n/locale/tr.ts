@@ -1341,6 +1341,19 @@ export default {
 	"this key": "bu anahtar",
 	"This API key will stop working immediately and cannot be restored.":
 		"Bu API anahtarı hemen çalışmayı durduracak ve geri alınamaz.",
+	"Recent access": "Son erişimler",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Son 90 günde eklenmiş veya kaldırılmış. Tanımadığınız şeyleri iptal edin.",
+	"Nothing yet.": "Henüz bir şey yok.",
+	"Couldn't load recent access.": "Son erişimleri yükleyemedik.",
+	"Show more": "Daha fazla göster",
+	"App connected": "Uygulama bağlı",
+	"Device linked": "Cihaz bağlandı",
+	"API key created": "API anahtarı oluşturuldu",
+	"API key revoked": "API anahtarı iptal edildi",
+	"Device removed": "Cihaz kaldırıldı",
+	"App disconnected": "Uygulama bağlantısı kesildi",
+	"Access changed": "Erişim değişti",
 	"Close settings": "Ayarları kapat",
 	"Open settings sections": "Ayarlar bölümlerini açın",
 	"Settings sections": "Ayarlar bölümleri",
@@ -1415,7 +1428,6 @@ export default {
 		"Çöp boşaltılıyor. Bu birkaç dakika sürebilir.",
 	"There are no deleted items.": "Silinmiş öğe bulunamadı.",
 	"Couldn't load the deleted items.": "Silinen öğeler yüklenemedi.",
-	"Show more": "Daha fazla göster",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Mevcut klasöründe aynı isimde bir öğe var. Önce onu yeniden adlandırın veya taşıyın.",
 	"It was in the trash too long and can't be restored.":

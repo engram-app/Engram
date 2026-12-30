@@ -1439,6 +1439,19 @@ export default {
 	"this key": "этот ключ",
 	"This API key will stop working immediately and cannot be restored.":
 		"Этот API-ключ перестанет работать немедленно и не может быть восстановлен.",
+	"Recent access": "Недавние подключения",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Добавлены или удалены за последние 90 дней. Отмените доступ к тому, что вам не знакомо.",
+	"Nothing yet.": "Пока ничего.",
+	"Couldn't load recent access.": "Не удалось загрузить недавние подключения.",
+	"Show more": "Показать больше",
+	"App connected": "Приложение подключено",
+	"Device linked": "Устройство подключено",
+	"API key created": "Ключ API создан",
+	"API key revoked": "Ключ API отозван",
+	"Device removed": "Устройство удалено",
+	"App disconnected": "Приложение отключено",
+	"Access changed": "Доступ изменен",
 	"Close settings": "Закрыть настройки",
 	"Open settings sections": "Открыть разделы настроек",
 	"Settings sections": "Разделы настроек",
@@ -1522,7 +1535,6 @@ export default {
 		"Очистка корзины. Это может занять несколько минут.",
 	"There are no deleted items.": "Удалённых элементов нет.",
 	"Couldn't load the deleted items.": "Не удалось загрузить удалённые элементы.",
-	"Show more": "Показать больше",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"В его старой папке уже есть элемент с таким именем. Сначала переименуйте или переместите его.",
 	"It was in the trash too long and can't be restored.":

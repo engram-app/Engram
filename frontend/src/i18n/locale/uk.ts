@@ -1433,6 +1433,19 @@ export default {
 	"this key": "цей ключ",
 	"This API key will stop working immediately and cannot be restored.":
 		"Цей API-ключ припинить роботу негайно і його неможливо буде відновити.",
+	"Recent access": "Останні дії",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Додано або видалено протягом останніх 90 днів. Скасуйте все, що ви не впізнаєте.",
+	"Nothing yet.": "Ще нічого.",
+	"Couldn't load recent access.": "Не вдалося завантажити останні дії.",
+	"Show more": "Показати більше",
+	"App connected": "Додаток підключено",
+	"Device linked": "Пристрій підключено",
+	"API key created": "Ключ API створено",
+	"API key revoked": "Ключ API скасовано",
+	"Device removed": "Пристрій видалено",
+	"App disconnected": "Додаток відключено",
+	"Access changed": "Доступ змінено",
 	"Close settings": "Закрити налаштування",
 	"Open settings sections": "Відкрити розділи налаштувань",
 	"Settings sections": "Розділи налаштувань",
@@ -1514,7 +1527,6 @@ export default {
 		"Очищення кошика. Це може зайняти кілька хвилин.",
 	"There are no deleted items.": "Видалених елементів немає.",
 	"Couldn't load the deleted items.": "Не вдалося завантажити видалені елементи.",
-	"Show more": "Показати більше",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"У його старій папці вже є елемент з таким іменем. Спочатку перейменуйте або перемістіть цей елемент.",
 	"It was in the trash too long and can't be restored.":

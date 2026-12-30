@@ -1373,6 +1373,19 @@ export default {
 	"this key": "dieser Schlüssel",
 	"This API key will stop working immediately and cannot be restored.":
 		"Dieser API-Schlüssel funktioniert sofort nicht mehr und kann nicht wiederhergestellt werden.",
+	"Recent access": "Letzte Zugriffe",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Hinzugefügt oder entfernt in den letzten 90 Tagen. Widerrufe alles, was du nicht erkennst.",
+	"Nothing yet.": "Noch nichts.",
+	"Couldn't load recent access.": "Letzte Zugriffe konnten nicht geladen werden.",
+	"Show more": "Mehr anzeigen",
+	"App connected": "App verbunden",
+	"Device linked": "Gerät verbunden",
+	"API key created": "API-Schlüssel erstellt",
+	"API key revoked": "API-Schlüssel widerrufen",
+	"Device removed": "Gerät entfernt",
+	"App disconnected": "App getrennt",
+	"Access changed": "Zugriff geändert",
 	"Close settings": "Einstellungen schließen",
 	"Open settings sections": "Einstellungen öffnen",
 	"Settings sections": "Einstellungen",
@@ -1447,7 +1460,6 @@ export default {
 		"Papierkorb wird geleert. Das kann ein paar Minuten dauern.",
 	"There are no deleted items.": "Es gibt keine gelöschten Elemente.",
 	"Couldn't load the deleted items.": "Gelöschte Elemente konnten nicht geladen werden.",
-	"Show more": "Mehr anzeigen",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Der Ordner enthält bereits einen Eintrag mit diesem Namen. Benenne oder verschiebe diesen zuerst.",
 	"It was in the trash too long and can't be restored.":

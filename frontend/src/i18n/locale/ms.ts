@@ -1335,6 +1335,19 @@ export default {
 	"this key": "kekunci ini",
 	"This API key will stop working immediately and cannot be restored.":
 		"Kunci API ini akan berhenti berfungsi dengan serta-merta dan tidak boleh dipulihkan.",
+	"Recent access": "Akses terkini",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Ditambah atau dialih keluar dalam 90 hari yang lalu. Batalkan apa sahaja yang anda tidak kenali.",
+	"Nothing yet.": "Tiada apa-apa lagi.",
+	"Couldn't load recent access.": "Tidak dapat memuat akses terkini.",
+	"Show more": "Tunjukkan lebih banyak",
+	"App connected": "Aplikasi disambungkan",
+	"Device linked": "Peranti dipaut",
+	"API key created": "Kunci API telah dibuat",
+	"API key revoked": "Kunci API telah dibatalkan",
+	"Device removed": "Peranti telah dialih keluar",
+	"App disconnected": "Aplikasi diputuskan",
+	"Access changed": "Akses telah ditukar",
 	"Close settings": "Tutup tetapan",
 	"Open settings sections": "Buka bahagian tetapan",
 	"Settings sections": "Bahagian tetapan",
@@ -1409,7 +1422,6 @@ export default {
 		"Mengosongkan tong sampah. Ini mungkin mengambil beberapa minit.",
 	"There are no deleted items.": "Tiada item yang dipadamkan.",
 	"Couldn't load the deleted items.": "Tidak dapat memuatkan item yang dipadam.",
-	"Show more": "Tunjukkan lebih banyak",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Folder lamanya sudah ada item dengan nama ini. Tukar nama atau pindahkan item itu terlebih dahulu.",
 	"It was in the trash too long and can't be restored.":

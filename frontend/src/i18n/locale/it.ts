@@ -1384,6 +1384,19 @@ export default {
 	"this key": "questa chiave",
 	"This API key will stop working immediately and cannot be restored.":
 		"Questa chiave API smetterà di funzionare immediatamente e non può essere ripristinata.",
+	"Recent access": "Accessi recenti",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Aggiunti o rimossi negli ultimi 90 giorni. Revoca ciò che non riconosci.",
+	"Nothing yet.": "Nessuno al momento.",
+	"Couldn't load recent access.": "Impossibile caricare gli accessi recenti.",
+	"Show more": "Mostra altro",
+	"App connected": "App connessa",
+	"Device linked": "Dispositivo collegato",
+	"API key created": "Chiave API creata",
+	"API key revoked": "Chiave API revocata",
+	"Device removed": "Dispositivo rimosso",
+	"App disconnected": "App disconnessa",
+	"Access changed": "Accesso modificato",
 	"Close settings": "Chiudi le impostazioni",
 	"Open settings sections": "Apri le sezioni delle impostazioni",
 	"Settings sections": "Sezioni delle impostazioni",
@@ -1462,7 +1475,6 @@ export default {
 		"Svuotamento del cestino. Potrebbe richiedere alcuni minuti.",
 	"There are no deleted items.": "Non ci sono elementi eliminati.",
 	"Couldn't load the deleted items.": "Impossibile caricare gli elementi eliminati.",
-	"Show more": "Mostra altro",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"La sua vecchia cartella contiene già un elemento con questo nome. Rinominalo o spostalo prima.",
 	"It was in the trash too long and can't be restored.":

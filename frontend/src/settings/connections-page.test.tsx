@@ -36,6 +36,9 @@ const mockVaults = [
 	{ id: "v2", name: "Work", is_default: false, note_count: 1, attachment_count: 0 },
 ];
 
+// Covered by recent-access.test.tsx.
+vi.mock("@/settings/recent-access", () => ({ RecentAccess: () => null }));
+
 vi.mock("../api/queries", async () => {
 	const actual = await vi.importActual<typeof import("../api/queries")>("../api/queries");
 	return {
