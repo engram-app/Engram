@@ -770,12 +770,20 @@ defmodule Engram.Notes.CrdtPersistence do
   @spec apply_tail_rows(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) ::
           [Ecto.UUID.t()]
   def apply_tail_rows(doc, key, note_id, rows),
-    do: doc |> replay_loaded(key, note_id, rows) |> Enum.map(&elem(&1, 0))
+    do: replay_loaded(doc, key, note_id, rows, &with(:ok <- apply_loaded(doc, &2), do: {:ok, &1}))
 
-  @doc "`apply_tail_rows/4`, returning the decrypted updates it applied, oldest first."
-  @spec replay_updates(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) :: [binary()]
-  def replay_updates(doc, key, note_id, rows),
-    do: doc |> replay_loaded(key, note_id, rows) |> Enum.map(&elem(&1, 1))
+  @doc """
+  `apply_tail_rows/4`, returning each update it applied, decrypted and with what
+  it did to the body (`CrdtBridge.body_delta/2`), oldest first.
+  """
+  @spec replay_updates(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) ::
+          [{binary(), Yex.Text.delta()}]
+  def replay_updates(doc, key, note_id, rows) do
+    replay_loaded(doc, key, note_id, rows, fn _id, update ->
+      with {:ok, delta} <- CrdtBridge.body_delta(doc, fn -> apply_loaded(doc, update) end),
+           do: {:ok, {update, delta}}
+    end)
+  end
 
   # Test-only seam (`Engram.CheckpointInterleave`): nil outside those tests.
   defp interleave_hook(point), do: Engram.InterleaveHook.run(point)
@@ -893,31 +901,34 @@ defmodule Engram.Notes.CrdtPersistence do
     end
   end
 
-  # apply_tail_rows/4 in @load_origin transactions: the applied row ids.
+  # apply_tail_rows/4 in @load_origin transactions: what
+  # `apply` returned for each row that applied.
   # One key load for the whole log, and none for an empty one. With rows
   # there, a key that does not load raises, `:no_dek` too: the doc would show
   # a body that is behind, or none, as the note's text.
-  defp replay_loaded(_doc, _key, _note_id, []), do: []
+  defp replay_loaded(_doc, _key, _note_id, [], _apply), do: []
 
-  defp replay_loaded(doc, %{id: _} = user, note_id, rows),
-    do: replay_loaded(doc, Crypto.dek!(user), note_id, rows)
+  defp replay_loaded(doc, %{id: _} = user, note_id, rows, apply),
+    do: replay_loaded(doc, Crypto.dek!(user), note_id, rows, apply)
 
-  defp replay_loaded(doc, key, note_id, rows) do
+  defp replay_loaded(_doc, key, note_id, rows, apply) do
     rows
     |> Enum.reduce([], fn row, applied ->
       case decrypt_tail_row(row, key, note_id) do
         {:ok, upd} when is_binary(upd) ->
-          if apply_loaded(doc, upd) == :ok do
-            [{row.id, upd} | applied]
-          else
+          case apply.(row.id, upd) do
+            {:ok, held} ->
+              [held | applied]
+
             # Decrypted but did not apply: not in the doc, so never "held".
             # It stays in the tail for a later replay to retry.
-            Logger.warning(
-              "crdt replay_tail apply failed note_id=#{note_id}",
-              Metadata.with_category(:warning, :sync, note_id: note_id, reason: "apply_failed")
-            )
+            _ ->
+              Logger.warning(
+                "crdt replay_tail apply failed note_id=#{note_id}",
+                Metadata.with_category(:warning, :sync, note_id: note_id, reason: "apply_failed")
+              )
 
-            applied
+              applied
           end
 
         {:error, :decrypt_failed} ->

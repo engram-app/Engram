@@ -484,16 +484,17 @@ defmodule Engram.Notes.CrdtBridge do
   end
 
   @doc """
-  Applies `updates` to `doc` as one change and returns what they did to the
-  body: a Yjs text delta (`%{retain: n}`, `%{delete: n}`, `%{insert: text}`, in
-  UTF-16 units), `[]` when they left it alone.
+  Runs `apply`, which applies one update to `doc`, and returns what that did to
+  the body: a Yjs text delta (`%{retain: n}`, `%{delete: n}`, `%{insert: text}`,
+  in UTF-16 units), `[]` when it left the body alone.
   """
-  @spec body_delta(Yex.Doc.t(), [binary()]) :: {:ok, Yex.Text.delta()} | {:error, term()}
-  def body_delta(%Yex.Doc{} = doc, updates) do
+  @spec body_delta(Yex.Doc.t(), (-> :ok | {:error, term()})) ::
+          {:ok, Yex.Text.delta()} | {:error, term()}
+  def body_delta(%Yex.Doc{} = doc, apply) do
     ref = doc |> Yex.Doc.get_text(@text_name) |> Yex.SharedType.observe()
 
     try do
-      with :ok <- apply_updates(doc, updates) do
+      with :ok <- apply.() do
         receive do
           {:observe_event, ^ref, %Yex.TextEvent{delta: delta}, _origin, _meta} -> {:ok, delta}
         after
@@ -506,7 +507,6 @@ defmodule Engram.Notes.CrdtBridge do
     end
   end
 
-  # One transaction, so observers see one change.
   defp apply_updates(doc, updates) do
     Yex.Doc.transaction(doc, fn ->
       Enum.reduce_while(updates, :ok, fn update, :ok ->
@@ -596,7 +596,8 @@ defmodule Engram.Notes.CrdtBridge do
   and `[:engram, :crdt, :server_clock]` counts it (`outcome: :behind_tail`).
 
   `opts[:seen]`: tail updates `incoming` may already hold. It is called with the
-  incoming body and returns the ones it does hold (`Engram.Notes.SeenEdits`).
+  stored and the incoming body and returns the ones it does hold
+  (`Engram.Notes.SeenEdits`).
   The body is then diffed against the snapshot WITH those, or their text would
   go in a second time. Properties are always taken against the snapshot: a key
   set twice is still one key.
@@ -771,7 +772,7 @@ defmodule Engram.Notes.CrdtBridge do
       end
 
     apply_frontmatter(doc, order, values, raws)
-    if seen = opts[:seen], do: :ok = apply_updates(doc, seen.(body))
+    if seen = opts[:seen], do: :ok = apply_updates(doc, seen.(body_of(doc), body))
     :ok = diff_into_text(Yex.Doc.get_text(doc, @text_name), body, opts)
     :ok
   end

@@ -4682,7 +4682,7 @@ defmodule Engram.Notes do
           snapshot_doc,
           tail_doc,
           incoming_content,
-          seen_opt(prior_state, updates) ++ opts
+          seen_opt(updates) ++ opts
         )
       end
     end
@@ -4691,10 +4691,12 @@ defmodule Engram.Notes do
   # Without a `base_hash` the server is not told which waiting edits the writer
   # saw, only what it sent: the edits that text holds are not merged beside it
   # again (#3478).
-  defp seen_opt(_state, []), do: []
+  defp seen_opt([]), do: []
 
-  defp seen_opt(state, updates),
-    do: [seen: &Enum.take(updates, SeenEdits.count(state, updates, &1))]
+  defp seen_opt(rows) do
+    {updates, deltas} = Enum.unzip(rows)
+    [seen: &Enum.take(updates, SeenEdits.count(&1, deltas, &2))]
+  end
 
   # The server clock the row's stored snapshot holds: the persist guard's
   # floor for a write whose doc the caller built. Read from the snapshot's

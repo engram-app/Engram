@@ -21,15 +21,22 @@ defmodule Engram.Notes.SeenEdits do
       the save.
     * A save counted as holding every row lands exactly as sent.
 
-  Bodies are compared with LF line ends, as the merge compares them. The scans
-  are `:binary` BIFs, so there is no byte loop to move to the native code.
+  Bodies are compared with LF line ends, as the merge compares them. Only the
+  newest rows are tried (`@tries`), so the work is bounded; a save that missed
+  more of them than that counts as holding none. The byte loops are native
+  (`Engram.Native.utf8_offsets/2`) or `:binary` BIFs: the body is never
+  converted.
   """
 
-  alias Engram.Notes.{CrdtBridge, LineEndings}
+  alias Engram.Native
+  alias Engram.Notes.LineEndings
 
-  # The newest rows are tried one at a time, for a writer who missed only the
-  # last few; the older ones are searched by halves.
-  @one_by_one 8
+  # How many rows are tried, newest first: each reads the whole note, and the
+  # save holds a database connection meanwhile.
+  @tries 8
+
+  # Bytes compared at a time.
+  @block 65_536
 
   @type change :: %{
           at: non_neg_integer(),
@@ -39,78 +46,96 @@ defmodule Engram.Notes.SeenEdits do
         }
 
   @doc """
-  How many of `updates` (the log's, oldest first) the saved `body` holds, on
-  top of the snapshot `state`.
+  How many of the log's rows the saved `body` holds, on top of the `stored`
+  body. `deltas`: what each row did to the body (`CrdtBridge.body_delta/2`),
+  oldest first.
   """
-  @spec count(binary(), [binary()], String.t()) :: non_neg_integer()
-  def count(state, updates, body) do
+  @spec count(String.t(), [Yex.Text.delta()], String.t()) :: non_neg_integer()
+  def count(stored, deltas, body) do
     body = LineEndings.to_lf(body)
-    total = length(updates)
-    seen? = fn n -> seen?(state, Enum.take(updates, n), body, n == total) end
-    oldest = max(total - @one_by_one, 0)
+    total = length(deltas)
 
-    Enum.find(total..oldest//-1, seen?) || search(seen?, 0, oldest)
+    [{:keep, 0, units(stored)}]
+    |> newest_rows(deltas)
+    |> Enum.find_value(0, fn {n, pieces} -> seen?(pieces, stored, body, n == total) && n end)
   end
 
-  # `low` is seen, `high` is not. A later row can undo an earlier one, so this
-  # may stop at an older row than the newest seen one. It never picks an unseen.
-  defp search(_seen?, low, high) when high - low <= 1, do: low
+  # `{n, what rows 1..n did to the stored body}` for the newest rows, newest
+  # first. A delta that does not fit ends it there.
+  defp newest_rows(pieces, deltas) do
+    {_, rows} =
+      Enum.reduce_while(deltas, {pieces, [{0, pieces}]}, fn delta,
+                                                            {pieces, [{n, _} | _] = rows} ->
+        case follow(pieces, delta, []) do
+          {:ok, pieces} -> {:cont, {pieces, Enum.take([{n + 1, pieces} | rows], @tries)}}
+          _ -> {:halt, {pieces, rows}}
+        end
+      end)
 
-  defp search(seen?, low, high) do
-    mid = div(low + high, 2)
-    if seen?.(mid), do: search(seen?, mid, high), else: search(seen?, low, mid)
+    Enum.reject(rows, &match?({0, _}, &1))
   end
 
-  defp seen?(state, updates, body, all?) do
-    case changes(state, updates) do
-      {:ok, before, now, changes} ->
-        body == now or in_common?(changes, before, now, body, all?)
+  # The body as pieces, in UTF-16 units: `{:keep | :del, at, units}` of the
+  # stored one and `{:ins, text, units}`. `follow/3` makes the next row's delta
+  # part of them.
+  defp follow(pieces, [], acc), do: {:ok, Enum.reverse(acc, pieces)}
+  defp follow([{:del, _, _} = gone | rest], delta, acc), do: follow(rest, delta, [gone | acc])
 
-      :error ->
+  # Typed rows grow one piece, or a long log would make a long list.
+  defp follow(pieces, [%{insert: text} | delta], [{:ins, typed, size} | acc])
+       when is_binary(text),
+       do: follow(pieces, delta, [{:ins, typed <> text, size + units(text)} | acc])
+
+  defp follow(pieces, [%{insert: text} | delta], acc) when is_binary(text),
+    do: follow(pieces, delta, [{:ins, text, units(text)} | acc])
+
+  defp follow([{_, _, size} = piece | rest], [op | delta], acc) do
+    case op do
+      %{retain: n} when n >= size -> follow(rest, less(op, n - size, delta), [piece | acc])
+      %{delete: n} when n >= size -> follow(rest, less(op, n - size, delta), gone(piece, acc))
+      %{retain: n} -> with {a, b} <- cut(piece, n), do: follow([b | rest], delta, [a | acc])
+      %{delete: n} -> with {a, b} <- cut(piece, n), do: follow([b | rest], delta, gone(a, acc))
+      _ -> :error
+    end
+  end
+
+  defp follow([], _delta, _acc), do: :error
+
+  defp less(_op, 0, delta), do: delta
+  defp less(%{retain: _}, n, delta), do: [%{retain: n} | delta]
+  defp less(%{delete: _}, n, delta), do: [%{delete: n} | delta]
+
+  defp gone({:keep, at, size}, acc), do: [{:del, at, size} | acc]
+  defp gone({:ins, _, _}, acc), do: acc
+
+  defp cut({:keep, at, size}, n), do: {{:keep, at, n}, {:keep, at + n, size - n}}
+
+  defp cut({:ins, text, size}, n) do
+    with [at] <- Native.utf8_offsets(text, [n]),
+         do: {{:ins, head(text, at), n}, {:ins, drop(text, at), size - n}}
+  end
+
+  defp units(text), do: text |> Native.utf16_offsets([byte_size(text)]) |> hd()
+
+  defp seen?(pieces, stored, body, all?) do
+    ends = for {kind, at, size} <- pieces, kind != :ins, do: at + size
+
+    case Native.utf8_offsets(stored, ends) do
+      nil ->
         false
-    end
-  end
 
-  # The body before and after `updates`, and what they changed in it.
-  defp changes(state, updates) do
-    with {:ok, doc} <- CrdtBridge.doc_from_state(state),
-         before = CrdtBridge.body_of(doc),
-         {:ok, delta} <- CrdtBridge.body_delta(doc, updates),
-         {:ok, pieces} <- pieces(delta, utf16(before), []) do
-      {before, now, changes} = Enum.reduce(pieces, {"", "", []}, &place/2)
-      {:ok, before, now, Enum.reverse(changes)}
-    else
-      _ -> :error
-    end
-  end
+      ends ->
+        {[], _, {before, now, changes}} =
+          Enum.reduce(pieces, {ends, 0, {"", "", []}}, fn
+            {:ins, text, _}, {ends, from, acc} ->
+              {ends, from, place({:ins, LineEndings.to_lf(text)}, acc)}
 
-  # The delta counts in UTF-16 units: cut the old body there, back to UTF-8.
-  defp pieces([], rest, acc), do: keep(rest, acc, &{:ok, Enum.reverse(&1)})
+            {kind, _, _}, {[until | ends], from, acc} ->
+              text = stored |> binary_part(from, until - from) |> LineEndings.to_lf()
+              {ends, until, place({kind, text}, acc)}
+          end)
 
-  defp pieces([%{insert: text} | delta], rest, acc) when is_binary(text),
-    do: pieces(delta, rest, [{:ins, LineEndings.to_lf(text)} | acc])
-
-  defp pieces([%{retain: n} | delta], rest, acc) when byte_size(rest) >= n * 2 do
-    <<kept::binary-size(^n * 2), rest::binary>> = rest
-    keep(kept, acc, &pieces(delta, rest, &1))
-  end
-
-  defp pieces([%{delete: n} | delta], rest, acc) when byte_size(rest) >= n * 2 do
-    <<gone::binary-size(^n * 2), rest::binary>> = rest
-    with {:ok, text} <- utf8(gone), do: pieces(delta, rest, [{:del, text} | acc])
-  end
-
-  defp pieces(_delta, _rest, _acc), do: :error
-
-  defp keep(utf16, acc, next),
-    do: with({:ok, text} <- utf8(utf16), do: next.([{:keep, text} | acc]))
-
-  defp utf16(text), do: :unicode.characters_to_binary(text, :utf8, {:utf16, :little})
-
-  defp utf8(utf16) do
-    case :unicode.characters_to_binary(utf16, {:utf16, :little}, :utf8) do
-      text when is_binary(text) -> {:ok, LineEndings.to_lf(text)}
-      _ -> :error
+        body == now or in_common?(Enum.reverse(changes), before, now, body, all?)
     end
   end
 
@@ -139,7 +164,7 @@ defmodule Engram.Notes.SeenEdits do
   # must also end in the body before the first one of the end begins.
   defp in_common?(changes, before, now, body, all?) do
     size = byte_size(now)
-    start = :binary.longest_common_prefix([now, body])
+    start = common_prefix(now, body)
     stop = size - common_end(now, body, start, all?)
 
     spans =
@@ -158,7 +183,7 @@ defmodule Engram.Notes.SeenEdits do
   # takes the start first (`CrdtBridge.diff_into_text/3`), and would delete the
   # rest.
   defp common_end(now, body, start, all?) do
-    common = :binary.longest_common_suffix([now, body])
+    common = common_suffix(now, body)
     if all?, do: common, else: min(common, min(byte_size(now), byte_size(body)) - start)
   end
 
@@ -173,10 +198,10 @@ defmodule Engram.Notes.SeenEdits do
 
   # What the edit took out and put back is no change.
   defp trim(%{ins: ins, del: del} = change) do
-    head = :binary.longest_common_prefix([ins, del])
+    head = common_prefix(ins, del)
     ins = drop(ins, head)
     del = drop(del, head)
-    tail = :binary.longest_common_suffix([ins, del])
+    tail = common_suffix(ins, del)
 
     %{
       at: change.at + head,
@@ -196,9 +221,56 @@ defmodule Engram.Notes.SeenEdits do
   defp slack(_replaced, _before, _now), do: {0, 0}
 
   # How far the run of `size` bytes at `at` can move and leave the same text.
+  # Looked at for one block each way, so many changes in one long run of a
+  # letter stay cheap; a run that goes on is taken as endless (not seen).
   defp slide(text, at, size) do
-    {:binary.longest_common_suffix([head(text, at), head(text, at + size)]),
-     :binary.longest_common_prefix([drop(text, at), drop(text, at + size)])}
+    left = min(at, @block)
+    right = min(byte_size(text) - at - size, @block)
+    before = &binary_part(text, &1 - left, left)
+    behind = &binary_part(text, &1, right)
+
+    {reach(common_suffix(before.(at), before.(at + size)), byte_size(text)),
+     reach(common_prefix(behind.(at), behind.(at + size)), byte_size(text))}
+  end
+
+  # A character is at most 4 bytes, so a full block may count 3 short.
+  defp reach(same, endless), do: if(same > @block - 4, do: endless, else: same)
+
+  # Both in bytes, but whole characters only: the letters of one script start
+  # with the same byte, so two that differ would agree in half a letter.
+  defp common_prefix(a, b), do: whole_head(a, same_head(a, b, 0))
+  defp common_suffix(a, b), do: whole_tail(a, same_tail(a, b, 0))
+
+  defp whole_head(text, n) when n > 0 and n < byte_size(text),
+    do: if(inside_char?(text, n), do: whole_head(text, n - 1), else: n)
+
+  defp whole_head(_text, n), do: n
+
+  defp whole_tail(text, n) when n > 0,
+    do: if(inside_char?(text, byte_size(text) - n), do: whole_tail(text, n - 1), else: n)
+
+  defp whole_tail(_text, n), do: n
+
+  defp inside_char?(text, at), do: Bitwise.band(:binary.at(text, at), 0xC0) == 0x80
+
+  # Equal blocks are skipped whole, far faster than the BIF on a long text.
+  defp same_head(a, b, n) do
+    case {a, b} do
+      {<<_::binary-size(^n), block::binary-size(@block), _::binary>>,
+       <<_::binary-size(^n), block::binary-size(@block), _::binary>>} ->
+        same_head(a, b, n + @block)
+
+      _ ->
+        n + :binary.longest_common_prefix([drop(a, n), drop(b, n)])
+    end
+  end
+
+  defp same_tail(a, b, n) do
+    {a_at, b_at} = {byte_size(a) - n - @block, byte_size(b) - n - @block}
+
+    if min(a_at, b_at) >= 0 and binary_part(a, a_at, @block) == binary_part(b, b_at, @block),
+      do: same_tail(a, b, n + @block),
+      else: n + :binary.longest_common_suffix([head(a, a_at + @block), head(b, b_at + @block)])
   end
 
   defp head(text, size), do: binary_part(text, 0, size)

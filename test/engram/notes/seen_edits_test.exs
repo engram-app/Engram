@@ -26,18 +26,40 @@ defmodule Engram.Notes.SeenEditsTest do
     {:ok, doc} = CrdtBridge.doc_from_state(state)
     text = Yex.Doc.get_text(doc, CrdtBridge.text_name())
 
-    for {char, i} <- word |> String.graphemes() |> Enum.with_index() do
-      before = Yex.encode_state_vector!(doc)
-      :ok = Yex.Text.insert(text, at + i, char)
-      Yex.encode_state_as_update!(doc, before)
-    end
+    {rows, _} =
+      for char <- String.codepoints(word), reduce: {[], at} do
+        {rows, at} ->
+          before = Yex.encode_state_vector!(doc)
+          :ok = Yex.Text.insert(text, at, char)
+          units = if char > "\uFFFF", do: 2, else: 1
+          {[Yex.encode_state_as_update!(doc, before) | rows], at + units}
+      end
+
+    Enum.reverse(rows)
+  end
+
+  # As `Notes` calls it: the deltas come from replaying the rows into a doc.
+  defp count_rows(state, updates, sent), do: state |> stored_and_deltas(updates) |> count_in(sent)
+  defp count_in({stored, deltas}, sent), do: SeenEdits.count(stored, deltas, sent)
+
+  defp stored_and_deltas(state, updates) do
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    stored = CrdtBridge.body_of(doc)
+
+    deltas =
+      for update <- updates do
+        {:ok, delta} = CrdtBridge.body_delta(doc, fn -> Yex.apply_update(doc, update) end)
+        delta
+      end
+
+    {stored, deltas}
   end
 
   defp merge(state, updates, sent) do
     {:ok, snapshot} = CrdtBridge.doc_from_state(state)
     {:ok, tail} = CrdtBridge.doc_from_state(state)
     Enum.each(updates, &(:ok = Yex.apply_update(tail, &1)))
-    seen = &Enum.take(updates, SeenEdits.count(state, updates, &1))
+    seen = fn _stored, body -> Enum.take(updates, count_rows(state, updates, body)) end
 
     {:ok, merged} =
       CrdtBridge.merge_plaintext_relative_to_snapshot(snapshot, tail, sent, seen: seen)
@@ -47,7 +69,7 @@ defmodule Engram.Notes.SeenEditsTest do
 
   defp count(old, bodies, sent) do
     state = state(old)
-    SeenEdits.count(state, log(state, bodies), sent)
+    count_rows(state, log(state, bodies), sent)
   end
 
   # One edit of a body of whole lines: `{:add, at}` a new line, `{:cut, at}` one out.
@@ -91,7 +113,7 @@ defmodule Engram.Notes.SeenEditsTest do
 
       # Not one waiting line is lost, seen or not, unless a later row cut it.
       waiting = Enum.filter(List.last(unseen) || served, &(&1 =~ "seen"))
-      held_all? = SeenEdits.count(state, updates, sent) == length(updates)
+      held_all? = count_rows(state, updates, sent) == length(updates)
       for line <- waiting, do: assert(merged =~ line)
 
       if held_all?, do: assert(merged == sent)
@@ -101,16 +123,19 @@ defmodule Engram.Notes.SeenEditsTest do
   # Waiting lines typed one character at a time, so a row can end mid-word.
   property "two devices' words at one place both stay whole" do
     check all(
-            mine <- string([?f, ?o, ?a], min_length: 1, max_length: 6),
-            other <- string([?f, ?o, ?a], min_length: 1, max_length: 6),
-            {before, rest} <- member_of([{"one\n", ""}, {"one\n", "\ntwo\n"}, {"", "two"}]),
-            max_runs: 500
+            letters <- member_of([[?f, ?o, ?a], [?ф, ?о, ?а, ?р], [?a, ?а, ?😀, ?😁]]),
+            mine <- string(letters, min_length: 1, max_length: 6),
+            other <- string(letters, min_length: 1, max_length: 6),
+            {before, rest} <-
+              member_of([{"one\n", ""}, {"one\n", "\ntwo\n"}, {"", "two"}, {"", "два"}]),
+            max_runs: 1_000
           ) do
       other = other <> "-other"
       state = state(before <> rest)
       rows = typed(state, String.length(before), other)
       merged = merge(state, rows, before <> mine <> "-mine" <> rest)
       assert merged =~ other
+      assert merged =~ mine <> "-mine"
     end
   end
 
@@ -189,17 +214,91 @@ defmodule Engram.Notes.SeenEditsTest do
     assert count("ab", ["a"], "abc") == 0
   end
 
-  test "a big note with many changes is quick" do
-    line = &"line #{&1} of a note with a [[link]] in it\n"
-    old = Enum.map_join(1..20_000, line)
-    new = String.replace(old, ~r/(line \d*00 .*)\[\[link/, "\\1[[folder/link")
-    sent = String.replace(new, "line 10050 of", "line 10050 out of")
-    state = state(old)
-    updates = log_each_link(state)
-
-    {micros, 1} = :timer.tc(fn -> SeenEdits.count(state, updates, sent) end)
-    assert micros < 5_000_000
+  # Each letter differs from its neighbour in its second byte only.
+  test "a letter that only starts like the next one does not agree" do
+    state = state("два")
+    rows = log(state, ["фдва", "фадва", "фа-otherдва"])
+    assert count_rows(state, rows, "фо-mineдва") == 0
+    merged = merge(state, rows, "фо-mineдва")
+    assert merged =~ "фа-other"
+    assert merged =~ "фо-mine"
   end
+
+  # "а" and "о" share their first byte, "а" and "Ѱ" their last.
+  test "letters that share a byte are told apart on every side" do
+    # The save changed the letter beside the waiting one: it may not reach there.
+    assert count("Ѱk", ["Ѱwk", "Ѱwk!"], "аwk") == 0
+    assert count("xаk", ["xоk", "xоk!"], "yоk") == 0
+    assert count("xаk", ["xѰk", "xѰk!"], "xѰz") == 0
+
+    # With no more rows to come it need not.
+    assert count("xоy", ["xаоy"], "xаёy") == 1
+    assert count("xаy", ["xаѰy"], "xёѰy") == 1
+  end
+
+  test "one text is not taken for two waiting edits" do
+    assert count("k", ["kb", "bkb"], "b") == 0
+    assert count("a", ["ab", "abb"], "aab") == 0
+  end
+
+  test "rows after a cut and an insert inside a waiting text add up" do
+    old = "one\ntwo 😀\nthree\n"
+
+    bodies = [
+      "one\nnew 😀 words\ntwo 😀\nthree\n",
+      "one\nnew 😁😀 words\ntwo 😀\nthree\n",
+      "one\nnew 😁 words\ntwo\nthree\n",
+      "one\nnewer\ntwo\n",
+      "newer\ntwo\n"
+    ]
+
+    for n <- 1..5 do
+      now = Enum.at(bodies, n - 1)
+      assert count(old, Enum.take(bodies, n), now) == n
+      assert count(old, Enum.take(bodies, n), now <> "mine\n") == n
+    end
+  end
+
+  test "only the newest rows are tried" do
+    bodies = for n <- 1..40, do: "a\n" <> String.duplicate("row\n", n)
+    assert count("a\n", bodies, Enum.at(bodies, 32)) == 33
+    assert count("a\n", bodies, Enum.at(bodies, 31)) == 0
+  end
+
+  # Against turning that note into UTF-16 and back once, on the same machine:
+  # the first version did so per try, and took 15 times this. No fixed time, so
+  # a slow runner does not matter.
+  test "a big note with many waiting rows is quick" do
+    old = Enum.map_join(1..80_000, &"line #{&1} of a note with a [[link]] in it, é\n")
+    state = state(old)
+    links = stored_and_deltas(state, log_each_link(state))
+    typed = stored_and_deltas(state, typed(state, 1_000_000, String.duplicate("word ", 12)))
+    edited = &String.replace(&1, "line 70050 of", "line 70050 out of")
+    held = old |> String.replace(~r/(line \d*000 .*)\[\[link/, "\\1[[folder/link") |> edited.()
+
+    convert = fn ->
+      utf16 = :unicode.characters_to_binary(old, :utf8, :utf16)
+      :unicode.characters_to_binary(utf16, :utf16, :utf8)
+    end
+
+    limit = fastest(convert)
+    assert count_in(links, held) == 1
+    assert count_in(typed, edited.(old)) == 0
+    assert fastest(fn -> count_in(links, held) end) < limit
+    assert fastest(fn -> count_in(typed, edited.(old)) end) < limit
+  end
+
+  # Every insert could sit anywhere in the note.
+  test "many changes in one long run of a letter are quick" do
+    old = String.duplicate("a", 4_000_000)
+    delta = List.flatten(List.duplicate([%{retain: 1_000}, %{insert: "a"}], 3_000))
+    utf16 = fn -> :unicode.characters_to_binary(old, :utf8, :utf16) end
+
+    assert SeenEdits.count(old, [delta], old <> "b") == 0
+    assert fastest(fn -> SeenEdits.count(old, [delta], old <> "b") end) < 5 * fastest(utf16)
+  end
+
+  defp fastest(fun), do: Enum.min(for _ <- 1..3, do: fun |> :timer.tc() |> elem(0))
 
   # Many small changes in one update, as a link rewrite logs them.
   defp log_each_link(state) do
@@ -207,10 +306,13 @@ defmodule Engram.Notes.SeenEditsTest do
     before = Yex.encode_state_vector!(doc)
     text = Yex.Doc.get_text(doc, CrdtBridge.text_name())
 
-    ~r/line \d*00 .*\[\[(?=link)/
-    |> Regex.scan(CrdtBridge.body_of(doc), return: :index)
+    body = CrdtBridge.body_of(doc)
+    links = Regex.scan(~r/line \d*000 .*\[\[(?=link)/, body, return: :index)
+
+    body
+    |> Engram.Native.utf16_offsets(for [{at, size}] <- links, do: at + size)
     |> Enum.reverse()
-    |> Enum.each(fn [{at, size}] -> Yex.Text.insert(text, at + size, "folder/") end)
+    |> Enum.each(&Yex.Text.insert(text, &1, "folder/"))
 
     [Yex.encode_state_as_update!(doc, before)]
   end
