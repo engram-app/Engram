@@ -505,6 +505,7 @@ defmodule EngramWeb.Router do
       post "/connections/pat", ConnectionsController, :create_pat
       delete "/connections/pat/:id", ConnectionsController, :delete_pat
       patch "/connections/pat/:id", ConnectionsController, :update_pat
+      get "/security-events", SecurityEventsController, :index
 
       # Account deletion is the most account-wide primitive there is.
       delete "/me", UsersController, :delete

@@ -5144,6 +5144,81 @@
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.TrashEmptyResponse",
         "x-validate": null
+      },
+      "SecurityEventsResponse": {
+        "properties": {
+          "events": {
+            "description": "Newest first.",
+            "items": {
+              "properties": {
+                "connection": {
+                  "description": "What a `connection_revoked` was; null for every other kind.",
+                  "enum": [
+                    "app",
+                    "device"
+                  ],
+                  "nullable": true,
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "inserted_at": {
+                  "format": "date-time",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "kind": {
+                  "description": "What happened: `app_connected`, `device_linked`, `api_key_created`, `api_key_revoked`, `connection_revoked`. More may be added.",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "name": {
+                  "description": "The app, device or API key; null when it had no name.",
+                  "nullable": true,
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "name",
+                "connection",
+                "inserted_at"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` to get the next page; null when this is the last page. A client that sends no cursor gets the first page only and must follow this to see the rest.",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor"
+        ],
+        "title": "SecurityEventsResponse",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.SecurityEventsResponse",
+        "x-validate": null
       }
     },
     "securitySchemes": {
@@ -10435,6 +10510,63 @@
         "summary": "Erase everything in the trash for good",
         "tags": [
           "Trash"
+        ]
+      }
+    },
+    "/api/security-events": {
+      "get": {
+        "callbacks": {},
+        "description": "Apps connected, devices linked, API keys created or revoked, and connections ended on the caller's account in the last 90 days, newest first. Session only.",
+        "operationId": "security-events",
+        "parameters": [
+          {
+            "description": "Opaque `next_cursor` from the previous page. Omit for the first page. A forged or foreign cursor is a 400 `invalid_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "Rows per page. Defaults to 20, clamped to 1000.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityEventsResponse"
+                }
+              }
+            },
+            "description": "Events"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Invalid cursor"
+          }
+        },
+        "summary": "List recent changes in account access",
+        "tags": [
+          "Connections"
         ]
       }
     }

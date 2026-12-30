@@ -12,7 +12,7 @@ defmodule Engram.Auth.DeviceFlow do
   alias Engram.Auth.{DeviceAuthorization, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
-  alias Engram.Workers.NewAccessEmail
+  alias Engram.SecurityEvents
 
   require Logger
 
@@ -529,18 +529,26 @@ defmodule Engram.Auth.DeviceFlow do
   end
 
   @doc """
-  After device families were revoked or deleted (`{family_id, user_id}`
-  pairs): once the caller's transaction commits, evicts each family's cached
-  state here and on every peer, so its access tokens are refused at once, and
-  disconnects each owner's live sockets, so a socket riding one reconnects
-  through the check. The same contract as `Engram.OAuth.grants_changed/1`.
+  After device families were revoked or deleted (a `{family_id, user_id,
+  label}` per revoked token): once the caller's transaction commits, evicts each
+  family's cached state here and on every peer, so its access tokens are refused
+  at once, disconnects each owner's live sockets, so a socket riding one
+  reconnects through the check, and records each family that ended
+  (`Engram.SecurityEvents`). The eviction keeps the contract of
+  `Engram.OAuth.grants_changed/1`.
   Nothing revoked, nothing happens. `disconnect: false` skips the kick for a
   caller that kicks the owner once itself
   (`Engram.Auth.SessionInvalidator.credentials_revoked/3`).
   """
-  @spec families_revoked([{Ecto.UUID.t(), Ecto.UUID.t()}], keyword()) :: :ok
-  def families_revoked(pairs, opts \\ []),
-    do: Engram.Auth.SessionInvalidator.credentials_revoked(:device_family, pairs, opts)
+  @spec families_revoked([{Ecto.UUID.t(), Ecto.UUID.t(), String.t() | nil}], keyword()) :: :ok
+  def families_revoked(tokens, opts \\ []) do
+    families = Enum.uniq_by(tokens, &elem(&1, 0))
+    pairs = Enum.map(families, fn {family_id, user_id, _label} -> {family_id, user_id} end)
+
+    # Eviction first: a slow event write must not keep a dead token working.
+    :ok = Engram.Auth.SessionInvalidator.credentials_revoked(:device_family, pairs, opts)
+    SecurityEvents.devices_revoked(families)
+  end
 
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
@@ -645,7 +653,7 @@ defmodule Engram.Auth.DeviceFlow do
         new_refresh_token()
       )
 
-    :ok = NewAccessEmail.announce(auth.user_id, :device, family_id)
+    :ok = SecurityEvents.device_linked(auth.user_id, family_id, auth.label)
 
     {:ok,
      %{
@@ -711,7 +719,7 @@ defmodule Engram.Auth.DeviceFlow do
     from(rt in DeviceRefreshToken, where: rt.family_id == ^old_token.family_id)
     |> Repo.delete_all(skip_tenant_check: true)
 
-    families_revoked([{old_token.family_id, old_token.user_id}])
+    families_revoked([{old_token.family_id, old_token.user_id, old_token.label}])
   end
 
   # A nil family_id starts a new family (fresh login); rotation passes the old

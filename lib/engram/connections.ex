@@ -361,7 +361,7 @@ defmodule Engram.Connections do
               where: rt.user_id == ^user_id,
               where: rt.vault_id == ^vault_id,
               where: is_nil(rt.revoked_at),
-              select: {rt.family_id, rt.user_id}
+              select: {rt.family_id, rt.user_id, rt.label}
             ),
             set: [revoked_at: DateTime.utc_now(:second)]
           )
@@ -505,7 +505,8 @@ defmodule Engram.Connections do
       from(rt in DeviceRefreshToken,
         where: rt.user_id == ^user_id,
         where: rt.family_id == ^family_id,
-        where: is_nil(rt.revoked_at)
+        where: is_nil(rt.revoked_at),
+        select: {rt.family_id, rt.user_id, rt.label}
       )
 
     # Owns the after-commit queue: the family's access tokens are refused and
@@ -515,8 +516,8 @@ defmodule Engram.Connections do
         # Serialize with an in-flight refresh, which would otherwise mint a
         # child this UPDATE never saw (#2231).
         RefreshLeeway.lock_user!(user_id)
-        {n, _} = Repo.update_all(query, set: [revoked_at: now])
-        if n > 0, do: DeviceFlow.families_revoked([{family_id, user_id}])
+        {n, families} = Repo.update_all(query, set: [revoked_at: now])
+        DeviceFlow.families_revoked(families)
         {n, nil}
       end)
 

@@ -19,7 +19,7 @@ defmodule Engram.Accounts do
   alias Engram.Crypto.OneTimeToken
   alias Engram.Logger.Metadata
   alias Engram.Repo
-  alias Engram.Workers.NewAccessEmail
+  alias Engram.SecurityEvents
 
   @api_key_prefix "engram_"
 
@@ -591,7 +591,7 @@ defmodule Engram.Accounts do
         {_, families} =
           DeviceRefreshToken
           |> where([rt], rt.user_id == ^user_id and is_nil(rt.revoked_at))
-          |> select([rt], {rt.family_id, rt.user_id})
+          |> select([rt], {rt.family_id, rt.user_id, rt.label})
           |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
 
         # Evict only: the owner is kicked once, queued after the eviction so
@@ -994,7 +994,7 @@ defmodule Engram.Accounts do
 
     case result do
       {:ok, {:ok, api_key}} ->
-        :ok = NewAccessEmail.announce(user.id, :api_key, api_key.id)
+        :ok = SecurityEvents.api_key_created(user.id, api_key)
         {:ok, raw_key, api_key}
 
       {:ok, {:error, reason}} ->
@@ -1148,7 +1148,7 @@ defmodule Engram.Accounts do
         # the writing node without waiting for the NOTIFY round trip.
         Engram.Cache.evict(:api_key, key.key_hash)
         SessionInvalidator.disconnect_user(user.id)
-        :ok
+        SecurityEvents.api_keys_revoked(user.id, [key.name])
 
       {:ok, {:error, :not_found}} ->
         {:error, :not_found}

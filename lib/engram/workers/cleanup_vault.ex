@@ -40,6 +40,7 @@ defmodule Engram.Workers.CleanupVault do
   alias Engram.Notes.{HardDelete, Note}
   alias Engram.Permissions
   alias Engram.Repo
+  alias Engram.SecurityEvents
   alias Engram.Trash
   alias Engram.UsageMeters
   alias Engram.Vaults.Vault
@@ -333,9 +334,11 @@ defmodule Engram.Workers.CleanupVault do
     # mapping rows. Scoped by `with_tenant` via `api_keys`' own policy.
     live = List.delete(Engram.Vaults.active_vault_ids(vault.user_id), vault_id)
 
-    {revoked, _} =
-      from(k in ApiKey, where: k.id in ^keys_left_with_nothing(vault_id, live))
+    {revoked, key_names} =
+      from(k in ApiKey, where: k.id in ^keys_left_with_nothing(vault_id, live), select: k.name)
       |> Repo.delete_all()
+
+    :ok = SecurityEvents.api_keys_revoked(vault.user_id, key_names)
 
     # The same judgement for OAuth grants, mirroring keys: soft delete
     # already ran it, but a listed vault purged or deleted since can leave

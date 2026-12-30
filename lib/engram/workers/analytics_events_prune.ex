@@ -28,6 +28,8 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   (user 730 days, vault 180) and nothing is folded. A row of a user who opted
   out of analytics is deleted without being folded: their monthly totals went
   with the objection (`Accounts.set_analytics_opt_out/1`) and must not return.
+
+  Last, the account access events (`Engram.SecurityEvents.prune/0`), 90 days.
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
@@ -38,6 +40,7 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Prune
   alias Engram.Repo
+  alias Engram.SecurityEvents
   alias Engram.ServiceConfig
 
   require Logger
@@ -69,8 +72,10 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
     n = Prune.batched(&delete_batch(cutoff, &1), @batch) + prune_raw()
     metrics = Enum.sum(for schema <- [UserDailyMetric, VaultDailyMetric], do: prune_days(schema))
 
+    security = SecurityEvents.prune()
+
     Logger.info(
-      "analytics_events_prune deleted=#{n} metrics_deleted=#{metrics}",
+      "analytics_events_prune deleted=#{n} metrics_deleted=#{metrics} security_deleted=#{security}",
       Metadata.with_category(:info, :oban, [])
     )
 
