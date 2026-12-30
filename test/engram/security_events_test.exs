@@ -18,7 +18,9 @@ defmodule Engram.SecurityEventsTest do
   alias Engram.OAuth.AuthorizationCode
   alias Engram.SecurityEvents
   alias Engram.SecurityEvents.Event
+  alias Engram.Vaults.Vault
   alias Engram.Workers.AnalyticsEventsPrune
+  alias Engram.Workers.CleanupVault
 
   @redirect "https://claude.ai/api/mcp/auth_callback"
 
@@ -196,6 +198,33 @@ defmodule Engram.SecurityEventsTest do
 
       assert [_, {"api_key_revoked", %{"name" => "ci"}}] = events(ctx.user)
       refute inspect(stored(ctx.user), structs: false, limit: :infinity) =~ raw_key
+    end
+
+    test "an API key ended by a vault purge", ctx do
+      bypass = Bypass.open()
+      Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
+      on_exit(fn -> Application.delete_env(:engram, :qdrant_url) end)
+
+      Bypass.stub(bypass, :any, :any, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.resp(200, ~s({"result":true,"status":"ok"}))
+      end)
+
+      {:ok, _, key} = Accounts.create_api_key(ctx.user, "one-vault")
+
+      Repo.insert_all("api_key_vaults", [
+        %{api_key_id: Ecto.UUID.dump!(key.id), vault_id: Ecto.UUID.dump!(ctx.vault.id)}
+      ])
+
+      Repo.update_all(
+        from(v in Vault, where: v.id == ^ctx.vault.id),
+        [set: [deleted_at: DateTime.add(DateTime.utc_now(:second), -31, :day)]],
+        skip_tenant_check: true
+      )
+
+      assert :ok = CleanupVault.perform_cleanup(ctx.vault.id, ctx.user.id)
+      assert {"api_key_revoked", %{"name" => "one-vault"}} in events(ctx.user)
     end
 
     test "a refused key records nothing", ctx do
