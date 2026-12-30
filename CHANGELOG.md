@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.139.0](https://github.com/engram-app/Engram/compare/0.138.0...0.139.0) (2026-12-30)
+
+
+### Features
+
+* delete forever and empty trash ([#3476](https://github.com/engram-app/Engram/issues/3476)) ([bdf35a7](https://github.com/engram-app/Engram/commit/bdf35a7197194811e95832cc396ba7f81632c4d2))
+* publish all eight skills ([#3445](https://github.com/engram-app/Engram/issues/3445)) ([311bdeb](https://github.com/engram-app/Engram/commit/311bdeb0b4eda1d697e36ea1e0138763f1593c05))
+
+
+### Bug Fixes
+
+* a lost key is never an empty read ([#3473](https://github.com/engram-app/Engram/issues/3473)) ([c0fb004](https://github.com/engram-app/Engram/commit/c0fb0049282f08847f00059e15efacf5d55fc740))
+* keep links to a note whose folder moved ([#3474](https://github.com/engram-app/Engram/issues/3474)) ([7355fa3](https://github.com/engram-app/Engram/commit/7355fa33a6c78b349cc68edd323c9d256a34adaf))
+* refuse a save meant for another note ([#3483](https://github.com/engram-app/Engram/issues/3483)) ([29af458](https://github.com/engram-app/Engram/commit/29af458f2574789d72162db9e4b802611deca972))
+* **release:** ready the 16-bit vector delete ([#3479](https://github.com/engram-app/Engram/issues/3479)) ([8f7b621](https://github.com/engram-app/Engram/commit/8f7b621099aa9a998a3f531d2070ed24ea58617a))
+* stop doubling waiting edits on a save ([#3480](https://github.com/engram-app/Engram/issues/3480)) ([c03fc8a](https://github.com/engram-app/Engram/commit/c03fc8a80e1dc3cc058ff777b68171b1f648b37b))
+
 ## [0.138.0](https://github.com/engram-app/Engram/compare/0.137.0...0.138.0) (2026-12-29)
 
 
