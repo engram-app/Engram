@@ -570,6 +570,12 @@ native peak is its output list. The legacy `splice/2` copied the whole
 note per edit (12-127 ms, ~23 MB of sampled binary garbage at 100+ edits);
 it is one iodata pass now (0.5-2.4 ms). No NIF there: stdlib was enough.
 
+`utf8_offsets` (2026-12-29, #3478) is its inverse: Yjs delta offsets to byte
+offsets, so `Notes.SeenEdits` slices the UTF-8 body and never converts it
+(603 + 515 ms per 4 MB with `:unicode`; about 3 ms here). It answers nil, not a
+raise, on an offset the text does not have: the offsets come from a client's
+update. Both count units in 4 KB blocks summed in u16, which vectorises.
+
 Measured on the keyword encoder (dev box, minimum of 5 interleaved runs):
 
 | Input | Elixir | Rust | Native peak |
@@ -1031,10 +1037,10 @@ cover them (`a_forced_cut_never_splits_an_open_fence`,
 ## Scheduling
 
 `schedule = "DirtyCpu"` on everything whose input size the caller controls,
-EXCEPT small inputs on a hot path. Eighteen NIFs export a normal and a
+EXCEPT small inputs on a hot path. Nineteen NIFs export a normal and a
 `_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `utf8_scrub`,
 `cache_digests`, `chunk`,
-`frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`,
+`frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`, `utf8_offsets`,
 `hmac_hex_many`, `json_decode`, `json_string`, `xml_records`, `envelope_seal`, `envelope_open`, `envelope_open_many`, `tree_rows`,
 `b64_decode`, `b64_encode`, `yjs_inserts_cr`. `tokens_with_len` is always
 dirty (through `call/4`): it allocates and stems per token, and

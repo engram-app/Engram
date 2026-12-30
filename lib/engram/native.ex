@@ -139,6 +139,7 @@ defmodule Engram.Native do
     {:frontmatter_emit, :frontmatter_emit_nif, :frontmatter_emit_dirty_nif, 3},
     {:text_diff, :text_diff_nif, :text_diff_dirty_nif, 2},
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
+    {:utf8_offsets, :utf8_offsets_nif, :utf8_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
     {:cache_digests, :cache_digests_nif, :cache_digests_dirty_nif, 2},
     {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 4},
@@ -504,6 +505,15 @@ defmodule Engram.Native do
   """
   def utf16_offsets(text, offsets) when is_binary(text) and is_list(offsets),
     do: sized(:utf16_offsets, text, [text, offsets])
+
+  @doc """
+  The inverse of `utf16_offsets/2`: the byte offset of each UTF-16 offset in
+  `offsets` into `text`, in one pass. `nil` when they are not sorted, or one is
+  past the end or inside a surrogate pair. Valid UTF-8 only.
+  """
+  @spec utf8_offsets(String.t(), [non_neg_integer()]) :: [non_neg_integer()] | nil
+  def utf8_offsets(text, offsets) when is_binary(text) and is_list(offsets),
+    do: sized(:utf8_offsets, text, [text, offsets])
 
   # `input` as for `call/4`; up to @inline_max bytes of it (`:inline_max`
   # overrides) runs `<name>_nif` on the calling scheduler, more runs

@@ -120,9 +120,7 @@ defmodule Engram.Notes.CrdtTailKeyLossTest do
   end
 
   for shape <- [:none, :blank, :text],
-      op <- [:whole, :whole_read, :append, :edit],
-      # Without a read's hash the server cannot tell which text the writer saw.
-      {shape, op} != {:text, :whole} do
+      op <- [:whole, :whole_read, :append, :edit] do
     test "#{op} on a note with #{shape} snapshot" do
       replies =
         LostKey.each_lost_key_load(

@@ -58,6 +58,7 @@ defmodule Engram.Notes do
     PathWrites,
     PreImageFence,
     Revisions,
+    SeenEdits,
     TagsTerm,
     Unreadable,
     VaultScanCache,
@@ -4669,16 +4670,32 @@ defmodule Engram.Notes do
       with {:ok, tail_doc} <- CrdtBridge.doc_from_state(prior_state) do
         # Fold in updates logged since the last checkpoint. Runs inside
         # the caller's with_tenant txn — no nested tenant context needed.
-        _count = CrdtPersistence.replay_tail(tail_doc, user, note_id, vault_id)
+        updates =
+          CrdtPersistence.replay_updates(
+            tail_doc,
+            user,
+            note_id,
+            CrdtPersistence.tail_rows(note_id, vault_id)
+          )
 
         CrdtBridge.merge_plaintext_relative_to_snapshot(
           snapshot_doc,
           tail_doc,
           incoming_content,
-          opts
+          seen_opt(updates) ++ opts
         )
       end
     end
+  end
+
+  # Without a `base_hash` the server is not told which waiting edits the writer
+  # saw, only what it sent: the edits that text holds are not merged beside it
+  # again (#3478).
+  defp seen_opt([]), do: []
+
+  defp seen_opt(rows) do
+    {updates, deltas} = Enum.unzip(rows)
+    [seen: &Enum.take(updates, SeenEdits.count(&1, deltas, &2))]
   end
 
   # The server clock the row's stored snapshot holds: the persist guard's

@@ -208,3 +208,41 @@ state) repairs itself on the first fence miss by clearing that exact stale nonce
 the next `syncStep1` and spreads, so the only fix is a manual edit. When chasing
 this, read the console logs in the e2e artifacts: the plugin's remote logger send
 budget dropped the decisive lines.
+
+## A save without `base_hash` over a waiting edit (#3478)
+
+Symptom: the newest edits of a note appear twice right after a whole-note REST
+save, e.g. `[[q/n1q/n2]]` after a link rewrite.
+
+Cause: such a save was taken as a change from the stored snapshot, and then
+applied to snapshot + update log. Reads serve the log's edits, so the saved text
+held them already, and the diff added them again beside the log's own copy.
+
+Now `Engram.Notes.SeenEdits` finds the newest log row it can tell the save
+holds, and the save is a change from that row's text. One rule: the saved body is
+that text, or every change up to the row lies whole in the start or the end the
+two have in common. Waiting text the save does not hold is never deleted.
+
+Not covered (doubled or mixed as before, except the last two):
+
+- edits on both sides of a waiting edit in one save;
+- text added inside a waiting passage, or part of that passage removed;
+- text put exactly where a waiting row cut some;
+- a save that missed more than the newest 7 rows (`@tries`): it counts as
+  holding none, so rows it did hold are doubled;
+- a waiting deletion can be undone: row 1 adds a line above `- old item`, row 2
+  deletes `- old item`, and a save of row 1's text counts as holding row 2, so
+  the item comes back;
+- a device still typing: the log holds only `- `, a save that never saw it adds
+  `- my item`, then the device types `their item`, which ends up with no bullet
+  or on the same line.
+
+A save that removed a waiting edit on purpose looks the same as one that never
+saw it, so the edit stays. Only `base_hash` settles these; the plugin is to send
+it. Do not add text matching here to guess them.
+
+Lengths are compared in whole characters: Cyrillic letters share their first
+byte, so a byte compare takes "фо" for the start of a waiting "фа" and splits
+the word. The rows' deltas come from the one replay the save does anyway, and
+the body is never turned into UTF-16 (`Engram.Native.utf8_offsets/2` maps the
+offsets): that took 1 to 20 s on a 4 MB note.
