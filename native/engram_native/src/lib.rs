@@ -1311,6 +1311,15 @@ fn utf16_offsets(text: &str, at: Vec<usize>) -> NifResult<(Vec<usize>, usize)> {
 
 sized_nif!(utf16_offsets, utf16_offsets_nif, utf16_offsets_dirty_nif, (text: &str, at: Vec<usize>) [text, at] -> NifResult<(Vec<usize>, usize)>);
 
+/// `Engram.Notes.SeenEdits`' byte offsets: one per UTF-16 offset (sorted), in
+/// one pass, and the peak. nil when one is not in the text: they come from a
+/// client's update.
+fn utf8_offsets(text: &str, at: Vec<usize>) -> (Option<Vec<usize>>, usize) {
+    memory::measured(|| text_diff::utf8_offsets(text, &at))
+}
+
+sized_nif!(utf8_offsets, utf8_offsets_nif, utf8_offsets_dirty_nif, (text: &str, at: Vec<usize>) [text, at] -> (Option<Vec<usize>>, usize));
+
 /// `Engram.KeywordIndex.LangDetect`: `{stemmer code or nil, top
 /// confidence, gen 2 stemmer code}` for a note or query (lang_detect.rs
 /// `detect_gens`, reading at most its first `SAMPLE_CHARS` characters), and
