@@ -1,0 +1,67 @@
+name: Sync skills to the public skills repo
+
+# engram-app/skills is what `npx skills add engram-app/skills` reads. The
+# source stays here (openai-plugin/skills, README in docs/skills-repo); this
+# replaces the copy on every change, so a deleted skill goes away there too.
+#
+# The App (engram-infra-tf) is a ruleset bypass actor and in the push
+# allowlist on every repo, so it commits straight to main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "openai-plugin/skills/**"
+      - "docs/skills-repo/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-skills-repo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    environment: release  # release credentials; admits main + release-v* only
+    runs-on: [self-hosted, linux, x64, isolated]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Engram
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate skills repo App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          owner: engram-app
+          repositories: skills
+          permission-contents: write
+
+      - name: Checkout the skills repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: engram-app/skills
+          token: ${{ steps.app-token.outputs.token }}
+          path: skills-repo
+          ref: main
+
+      - name: Replace the copy and push
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          rm -rf skills-repo/skills
+          cp -R openai-plugin/skills skills-repo/skills
+          cp docs/skills-repo/README.md LICENSE skills-repo/
+          cd skills-repo
+          git add -A
+          if git diff --cached --quiet; then echo "Already up to date"; exit 0; fi
+          git -c user.name="engram-infra-tf[bot]" \
+            -c user.email="engram-infra-tf[bot]@users.noreply.github.com" \
+            commit -q -m "docs: sync skills from Engram" -m "Source: engram-app/Engram@$SOURCE_SHA"
+          git push -q origin HEAD:main
