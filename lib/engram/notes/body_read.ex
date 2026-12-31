@@ -49,6 +49,9 @@ defmodule Engram.Notes.BodyRead do
     * `:no_kind`: neither path nor name decrypts,
     * `:blank_canvas`: a canvas whose doc has no board while `content_ct`
       holds text (`BodyDrift` `:canvas_blank_with_body`): the only copy,
+    * `:blank_text`: a text note whose state gives "" while `content_ct`
+      holds text: a canvas renamed to `.md` keeps its board in the state and
+      its text only here (#3490),
     * `:unprojected`: a canvas whose doc has no board and whose `content_ct` is
       "": it was never projected, and its board may sit in the
       `crdt_update_log` tail alone. Callers know such a row by its ""
@@ -128,6 +131,9 @@ defmodule Engram.Notes.BodyRead do
           do: blank_canvas(note, text, dek),
           else: derived(note, text, :canvas)
 
+      {:ok, "", :text} when not stamped? ->
+        blank_text(note, dek)
+
       {:ok, text, kind} ->
         derived(note, text, kind)
 
@@ -146,6 +152,18 @@ defmodule Engram.Notes.BodyRead do
   defp derived(note, text, kind) do
     emit(:state, :derived, kind)
     {:ok, %{note | content: text}}
+  end
+
+  # Both copies are written together, so an emptied note stores "" too.
+  defp blank_text(note, dek) do
+    with {:ok, %{content: stored}} = kept <- Crypto.decrypt_stored_content(note, dek) do
+      if stored in [nil, ""] do
+        derived(note, "", :text)
+      else
+        emit(:stored, :blank_text, :text)
+        kept
+      end
+    end
   end
 
   # A doc with no board may stand beside a real one that only `content_ct`

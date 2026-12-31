@@ -18,7 +18,7 @@ defmodule Engram.Notes.BodyReadTest do
 
   alias Engram.{Crypto, Indexing, Notes, ServiceConfig}
   alias Engram.Crypto.HMAC
-  alias Engram.Notes.{ChunkPoint, CrdtRegistry}
+  alias Engram.Notes.{ChunkPoint, CrdtBridge, CrdtCheckpoint, CrdtRegistry}
   alias Engram.Parsers.Markdown
 
   setup :verify_on_exit!
@@ -197,6 +197,92 @@ defmodule Engram.Notes.BodyReadTest do
 
     test "the embed and chunk input", %{user: user, n: n, text: text} do
       assert worker_text(user, n.id) == text
+    end
+  end
+
+  # The state keeps the shape of the old type: a board, or text. The new
+  # type's projection of it is blank, and `content_ct` is the only text.
+  describe "a rename that changes the type" do
+    @board ~s({"nodes":[{"id":"a","type":"text","text":"Card","x":0,"y":0,"width":9,"height":9}],"edges":[]})
+
+    for stop <- [false, true],
+        {from, to, text} <- [
+          {"T/Board.canvas", "T/Board.md", @board},
+          {"T/Note.md", "T/Note.canvas", "---\ntitle: Hi\n---\nsome text\n"},
+          {"T/Plain.md", "T/Plain.canvas", "some text\n"}
+        ] do
+      test "#{from} to #{to}: every read and rename keeps it (write stop #{stop})",
+           %{user: user, vault: vault} do
+        ServiceConfig.put_override(:body_write_stop, unquote(stop))
+        on!()
+        n = note(user, vault, unquote(from), unquote(text))
+        {:ok, %{content: before}} = Notes.get_note_by_id(user, vault, n.id)
+        {:ok, _} = Notes.rename_note(user, vault, unquote(from), unquote(to))
+
+        assert_everywhere(user, vault, n.id, unquote(to), before)
+        off!()
+        assert_everywhere(user, vault, n.id, unquote(to), before)
+        on!()
+
+        # A second rename writes back what it reads.
+        again = Path.rootname(unquote(to)) <> "2" <> Path.extname(unquote(to))
+        {:ok, _} = Notes.rename_note(user, vault, unquote(to), again)
+        assert_everywhere(user, vault, n.id, again, before)
+      end
+    end
+
+    for on <- [false, true] do
+      test "Board.canvas to Board.md: a checkpoint, then edits (body_from_state #{on})",
+           %{user: user, vault: vault} do
+        ServiceConfig.put_override(:body_from_state, unquote(on))
+        n = note(user, vault, "T/Board.canvas", @board)
+        {:ok, %{content: json}} = Notes.get_note_by_id(user, vault, n.id)
+        {:ok, _} = Notes.rename_note(user, vault, "T/Board.canvas", "T/Board.md")
+        text = fn -> with {:ok, r} <- Notes.get_note_by_id(user, vault, n.id), do: r.content end
+
+        checkpoint!(user, vault, n.id, & &1)
+        assert text.() == json
+
+        # A save lands on the text it was read from.
+        longer = json <> "\nmore\n"
+        note(user, vault, "T/Board.md", longer)
+        assert text.() == longer
+
+        # From here the doc holds the text, so emptying it is an edit.
+        checkpoint!(user, vault, n.id, fn doc ->
+          body = Yex.Doc.get_text(doc, CrdtBridge.text_name())
+          :ok = Yex.Text.delete(body, 0, Yex.Text.length(body))
+          doc
+        end)
+
+        assert text.() == ""
+      end
+    end
+
+    defp checkpoint!(user, vault, id, edit) do
+      raw = Repo.with_tenant!(user.id, fn -> Engram.Fixtures.raw_note!(id) end)
+      {:ok, state} = Crypto.decrypt_crdt_state(raw, user)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      CrdtCheckpoint.checkpoint(user.id, vault.id, id, edit.(doc))
+    end
+
+    test "an emptied note still reads empty", %{user: user, vault: vault} do
+      n = note(user, vault, "T/Gone.md", "text\n")
+      n2 = note(user, vault, "T/Gone.md", "")
+      assert n2.id == n.id
+      on!()
+      assert worker_text(user, n.id) == ""
+      assert_received {@event, _, %{source: :state, reason: :derived}}
+    end
+
+    defp assert_everywhere(user, vault, id, path, text) do
+      assert {:ok, %{content: ^text}} = Notes.get_note_by_id(user, vault, id)
+      assert {:ok, %{content: ^text}} = Notes.get_note(user, vault, path)
+      [{_, fetch}] = Notes.get_notes_within(user, vault, [path], 1_000_000)
+      assert %{content: ^text} = fetch.()
+      {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
+      assert %{content: ^text} = Enum.find(changes, &(&1.id == id))
+      assert worker_text(user, id) == text
     end
   end
 
