@@ -111,7 +111,8 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     for table <- ["notes", "attachments"] do
       assert_received {:sql, sql}
       assert sql =~ ~s(FROM "#{table}")
-      plan = Engram.QueryPlan.generic_plan(sql, analyze: [table], bitmapscan: false)
+      opts = [analyze: [table], bitmapscan: false, fresh: true]
+      plan = Engram.QueryPlan.generic_plan(sql, opts)
       # Which index wins on a table this small is noise; the seek is not.
       assert plan =~ ~r/Index Cond: \(+vault_id = \$\d+\)/
     end
