@@ -2966,13 +2966,7 @@ defmodule Engram.Notes do
 
     # A trash-purge strip leaves no content (`HardDelete.strip_rows!/2`):
     # it comes back empty, and the client's doc fills it through the room.
-    base_attrs = %{
-      content: prior.content || "",
-      title: prior.title,
-      tags: prior.tags,
-      content_hash: prior.content_hash,
-      mtime: FileTime.mtime(prior)
-    }
+    base_attrs = stored_attrs(%{prior | content: prior.content || ""})
 
     case move_note(prior, base_attrs, user, sanitized_path, folder, "sync", recording,
            free_slot: moved?,
@@ -3384,9 +3378,8 @@ defmodule Engram.Notes do
     {write_opts, db_opts} = Keyword.pop(opts, :embed_opts, actor: actor)
 
     was_tombstoned = not is_nil(prior.deleted_at)
-    {incoming, merge_doc} = unedited_merge(prior, base_attrs.content, user)
 
-    with {:ok, crdt} <- merge_moved(prior, incoming, user, sanitized_path, merge_doc) do
+    with {:ok, crdt} <- merge_moved(prior, base_attrs.content, user, sanitized_path) do
       merged_attrs =
         keep_stored_ctime(
           %{
@@ -3561,6 +3554,17 @@ defmodule Engram.Notes do
     end
   end
 
+  # What a move of an unedited note passes `move_note` as its text: the stored one.
+  defp stored_attrs(prior) do
+    %{
+      content: prior.content,
+      title: prior.title,
+      tags: prior.tags,
+      content_hash: prior.content_hash,
+      mtime: FileTime.mtime(prior)
+    }
+  end
+
   defp discard_job(nil), do: :ok
   defp discard_job(job), do: NoteCommitted.discard!(job)
 
@@ -3591,20 +3595,20 @@ defmodule Engram.Notes do
   # the move's text; ingesting its own projection back changes nothing.
   defp unedited_canvas(prior, content, user) do
     case whole_doc(prior, user) do
-      {:ok, state, doc} -> {doc_text(doc, state, prior.path, content), doc}
+      {:ok, state, doc, _} -> {doc_text(doc, state, prior.path, content), doc}
       _ -> {content, nil}
     end
   end
 
-  # The row's state and its doc with the tail applied, minting under the note's
-  # server id. `:none` when the note has neither state nor tail.
-  defp whole_doc(note, user) do
+  # The row's state, its doc with the tail (`rows`) applied, minting under the
+  # note's server id, and `{applied, rows}`. `:none` when the note has neither
+  # state nor tail.
+  defp whole_doc(note, user, rows \\ nil) do
     with {:ok, state} <- Crypto.open_crdt_state!(note, user),
-         rows = CrdtPersistence.tail_rows(note.id, note.vault_id),
+         rows = rows || CrdtPersistence.tail_rows(note.id, note.vault_id),
          true <- is_binary(state) or rows != [],
          {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note)) do
-      _applied = CrdtPersistence.apply_tail_rows(doc, user, note.id, rows)
-      {:ok, state, doc}
+      {:ok, state, doc, {CrdtPersistence.apply_tail_rows(doc, user, note.id, rows), rows}}
     else
       false -> :none
       {:error, _} = err -> err
@@ -3615,37 +3619,70 @@ defmodule Engram.Notes do
   # it converts the doc (`CrdtBridge.convert_doc/4`, #3492): left in the old
   # shape, the doc reads as blank and the first edit replaces the text. A note
   # with no doc yet, or one that does not load, takes the normal merge.
-  defp merge_moved(prior, incoming, user, path, merge_doc) do
+  #
+  # The text and the doc come from one read of the log: an edit that commits
+  # between two reads would be in the doc and missing from the text.
+  defp merge_moved(prior, content, user, path) do
     from = type_path(user, prior)
 
     with true <- is_binary(from) and CrdtBridge.shape(from) != CrdtBridge.shape(path),
-         {:ok, doc} <- doc_to_convert(prior, user, merge_doc) do
+         {:ok, state, doc, replay} <- whole_doc(prior, user) do
+      incoming =
+        cond do
+          is_nil(content) or prior.content != content ->
+            content
+
+          CrdtBridge.shape(from) == :canvas ->
+            doc_text(doc, state, from, content)
+
+          CrdtBridge.markdown_path?(from) ->
+            tail_text(prior, user, doc, replay, content) || content
+
+          true ->
+            content
+        end
+
       convert_crdt({prior, from}, incoming, user, path, doc)
     else
-      _ -> maybe_merge_crdt(prior, incoming, user, prior.id, prior.vault_id, path, merge_doc)
+      _ ->
+        {incoming, merge_doc} = unedited_merge(prior, content, user)
+        maybe_merge_crdt(prior, incoming, user, prior.id, prior.vault_id, path, merge_doc)
     end
   end
 
-  defp doc_to_convert(_prior, _user, %Yex.Doc{} = doc), do: {:ok, doc}
+  # The text of an unedited markdown note whose tail holds edits. Nil with no
+  # tail, or for a projection the feed would not trust either.
+  defp tail_text(_prior, _user, _doc, {_applied, []}, _stored), do: nil
 
-  defp doc_to_convert(prior, user, nil),
-    do: with({:ok, _state, doc} <- whole_doc(prior, user), do: {:ok, doc})
+  defp tail_text(prior, user, doc, {applied, rows}, stored) do
+    text = CrdtBridge.project_doc(doc)
+
+    if trust_projection?("move", prior.id, user, {text, applied, rows}, stored), do: text
+  end
 
   defp convert_crdt({prior, from}, incoming, user, path, doc) do
-    lineage = CrdtBridge.lineage(prior)
     from_shape = CrdtBridge.shape(from)
-    shown = CrdtBridge.project(doc, from)
     text = incoming |> unprojected_as_empty(prior, from_shape) |> LineEndings.for_path(path)
 
-    with {:ok, stored_clock} <- stored_server_clock(prior, user, lineage),
-         {:ok, key} <- Crypto.dek_content_hash_key(user),
-         opts =
-           [hash: &Crypto.hmac_content_hash(key, &1)] ++ CrdtBridge.merge_opts(path, prior.id),
-         {:ok, merged} <- CrdtBridge.convert_doc(doc, text, from_shape, opts),
-         do:
-           merged
-           |> Map.put(:shown, shown)
-           |> crdt_merge_result(user, prior.id, path, {lineage, stored_clock})
+    merge_into(prior, user, {prior.id, path}, CrdtBridge.project(doc, from), fn ->
+      with {:ok, key} <- Crypto.dek_content_hash_key(user),
+           opts =
+             [hash: &Crypto.hmac_content_hash(key, &1)] ++ CrdtBridge.merge_opts(path, prior.id),
+           {:ok, merged} <- CrdtBridge.convert_doc(doc, text, from_shape, opts),
+           :ok <- keep_unseen(prior, user, merged.unseen),
+           do: {:ok, merged}
+    end)
+  end
+
+  # What a conversion is about to write over and nobody saw (`convert_doc/4`)
+  # stays in history, whatever the tier's setting.
+  defp keep_unseen(_prior, _user, nil), do: :ok
+
+  defp keep_unseen(prior, user, text) do
+    case Revisions.keep_text(prior, user, text, %{actor: "maintenance", origin: "drift"}) do
+      {:ok, _} -> :ok
+      :error -> {:error, :drifted_body_not_kept}
+    end
   end
 
   # A canvas nobody projected yet and whose doc is blank: its board may only be
@@ -3658,11 +3695,8 @@ defmodule Engram.Notes do
   defp unedited_markdown(prior, content, user) do
     with true <- CrdtBridge.markdown_path?(prior.path),
          [_ | _] = rows <- CrdtPersistence.tail_rows(prior.id, prior.vault_id),
-         {:ok, state} <- Crypto.open_crdt_state!(prior, user),
-         {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(prior)),
-         applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows),
-         text = CrdtBridge.project_doc(doc),
-         true <- trust_projection?("move", prior.id, user, {text, applied, rows}, content) do
+         {:ok, _state, doc, replay} <- whole_doc(prior, user, rows),
+         text when is_binary(text) <- tail_text(prior, user, doc, replay, content) do
       {text, doc}
     else
       _ -> {content, nil}
@@ -4552,22 +4586,12 @@ defmodule Engram.Notes do
          path,
          %Yex.Doc{} = doc
        ) do
-    lineage = CrdtBridge.lineage(existing)
-
     # Before the merge changes the doc.
     shown = CrdtBridge.project(doc, path)
 
-    with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
-         {:ok, merged} <-
-           CrdtBridge.merge_plaintext_into_doc(
-             doc,
-             incoming_content,
-             opts
-           ),
-         do:
-           merged
-           |> Map.put(:shown, shown)
-           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
+    merge_into(existing, user, {note_id, path}, shown, fn ->
+      CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, opts)
+    end)
   end
 
   # A genesis insert with the client's doc: stored as the client built it, no
@@ -4795,6 +4819,19 @@ defmodule Engram.Notes do
   # (`CrdtBridge.guard_server_clock/3`) checks it against `stored_clock`:
   # 0 for a leg that starts a lineage, else `{lineage, clock}` of the row
   # the write loaded (its generation picks the server id, `CrdtBridge.lineage/1`).
+  # `merge` changes the doc of `existing`; the clock it may not go below is read
+  # first. `shown`: the doc's text before the merge.
+  defp merge_into(existing, user, {note_id, path}, shown, merge) do
+    lineage = CrdtBridge.lineage(existing)
+
+    with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
+         {:ok, merged} <- merge.(),
+         do:
+           merged
+           |> Map.put(:shown, shown)
+           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
+  end
+
   defp crdt_merge_result(merged, user, note_id, path, 0),
     do: crdt_merge_result(merged, user, note_id, path, {note_id, 0})
 
@@ -6715,16 +6752,8 @@ defmodule Engram.Notes do
     # The merge tells "the stored text, unedited" by equality.
     prior = %{prior | content: prior.content || ""}
 
-    base_attrs = %{
-      content: prior.content,
-      title: prior.title,
-      tags: prior.tags,
-      content_hash: prior.content_hash,
-      mtime: FileTime.mtime(prior)
-    }
-
     # `free_slot: false`: the caller freed the target's stale key.
-    case move_note(prior, base_attrs, user, new_path, folder, "sync", retype.recording,
+    case move_note(prior, stored_attrs(prior), user, new_path, folder, "sync", retype.recording,
            folder_refs: refs,
            free_slot: false
          ) do
@@ -12123,21 +12152,13 @@ defmodule Engram.Notes do
   end
 
   defp restore_decrypted(user, prior, refs, moved?) do
-    base_attrs = %{
-      content: prior.content,
-      title: prior.title,
-      tags: prior.tags,
-      content_hash: prior.content_hash,
-      mtime: FileTime.mtime(prior)
-    }
-
     folder = Helpers.extract_folder(prior.path)
 
     # A unique violation (a live note took the path after the plan) rolls
     # back this row only: `write_moved/3` writes under a savepoint.
     case move_note(
            prior,
-           base_attrs,
+           stored_attrs(prior),
            user,
            prior.path,
            folder,

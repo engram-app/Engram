@@ -374,4 +374,109 @@ defmodule Engram.Notes.RetypeRenameTest do
     rename!(ctx, "B.canvas", "B.md")
     assert BodyStamp.stamped?(raw(ctx, id).content_ciphertext) == (on == {true, true})
   end
+
+  defp revisions(ctx, id) do
+    Repo.with_tenant!(ctx.user.id, fn ->
+      Repo.all(Ecto.Query.from(r in Notes.Revision, where: r.note_id == ^id))
+    end)
+  end
+
+  defp history(ctx, id),
+    do: ctx |> revisions(id) |> Enum.map(&Notes.Revisions.decrypt_pending(&1, ctx.user))
+
+  test "a late edit in the old type is not lost without a copy", ctx do
+    id = note!(ctx, "B.canvas", @board)
+    device = device(ctx, id)
+    rename!(ctx, "B.canvas", "B.md")
+    board!(device, with_cards(@board, &(&1 ++ [card("late")])))
+    tail!(ctx, id, device)
+    checkpoint!(ctx, id, device(ctx, id))
+
+    note!(ctx, "B.md", with_cards(@board, &(&1 ++ [card("md")])))
+    rename!(ctx, "B.md", "B.canvas")
+
+    kept = Enum.any?(history(ctx, id), &(match?({:ok, _}, &1) and elem(&1, 1) =~ "late"))
+    assert "late" in card_ids(text(ctx, id)) or kept
+  end
+
+  test "a rename back over a half nobody wrote to keeps no copy", ctx do
+    for {from, to, first, then} <- [
+          {"T.md", "T.canvas", @board, with_cards(@board, &(&1 ++ [card("new")]))},
+          {"B.canvas", "B.md", @board, with_cards(@board, &(&1 ++ [card("new")]))},
+          {"C.canvas", "C.md", @board, "some text\n"}
+        ] do
+      id = note!(ctx, from, first)
+      rename!(ctx, from, to)
+      note!(ctx, to, then)
+      rename!(ctx, to, from)
+      assert {from, []} == {from, Enum.filter(revisions(ctx, id), &(&1.origin == "drift"))}
+    end
+  end
+
+  test "a board only the text held is there after a rename and an undo", ctx do
+    id = note!(ctx, "L.canvas", "")
+    device = device(ctx, id)
+    type!(device, 0, @board)
+    tail!(ctx, id, device)
+    rename!(ctx, "L.canvas", "L.md")
+    assert card_ids(text(ctx, id)) == ["a", "b"]
+    rename!(ctx, "L.md", "L.canvas")
+    assert card_ids(text(ctx, id)) == ["a", "b"]
+    assert card_ids(CanvasCodec.project(device(ctx, id))) == ["a", "b"]
+  end
+
+  test "a card deleted while the note is a .md stays deleted after the undo", ctx do
+    id = note!(ctx, "D.canvas", @board)
+    device = device(ctx, id)
+    rename!(ctx, "D.canvas", "D.md")
+    board!(device, with_cards(@board, &Enum.take(&1, 1)))
+    tail!(ctx, id, device)
+    checkpoint!(ctx, id, device(ctx, id))
+    rename!(ctx, "D.md", "D.canvas")
+    assert card_ids(text(ctx, id)) == ["a"]
+    assert card_ids(CanvasCodec.project(device(ctx, id))) == ["a"]
+  end
+
+  test "a card in a half from a rename before the mark is not lost without a copy", ctx do
+    id = note!(ctx, "O.md", @board)
+    device = device(ctx, id)
+    board!(device, with_cards("{\"nodes\":[]}", fn _ -> [card("late")] end))
+    tail!(ctx, id, device)
+    checkpoint!(ctx, id, device(ctx, id))
+    rename!(ctx, "O.md", "O.canvas")
+
+    kept = Enum.any?(history(ctx, id), &(match?({:ok, _}, &1) and elem(&1, 1) =~ "late"))
+    assert "late" in card_ids(text(ctx, id)) or kept
+  end
+
+  test "an edit that commits while the rename runs is there after the undo", ctx do
+    id = note!(ctx, "T.md", "some text\n")
+    doc = device(ctx, id)
+    type!(doc, 0, "TYPED ")
+    me = self()
+    fired = :counters.new(1, [])
+
+    :telemetry.attach(
+      "retype-race",
+      [:engram, :repo, :query],
+      fn _, _, %{query: sql}, _ ->
+        if self() == me and sql =~ "SELECT" and sql =~ "crdt_update_log" and
+             :counters.get(fired, 1) == 0 do
+          :counters.add(fired, 1, 1)
+          tail!(ctx, id, doc)
+        end
+      end,
+      nil
+    )
+
+    try do
+      rename!(ctx, "T.md", "T.canvas")
+    after
+      :telemetry.detach("retype-race")
+    end
+
+    assert :counters.get(fired, 1) == 1
+    rename!(ctx, "T.canvas", "T.md")
+    assert text(ctx, id) == "TYPED some text\n"
+  end
 end

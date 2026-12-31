@@ -256,8 +256,13 @@ defmodule Engram.Notes.CanvasCodec do
   Text that is not a mergeable canvas is ignored, as the plugin ignores it.
   """
   @spec project(Yex.Doc.t()) :: String.t()
-  def project(%Yex.Doc{} = doc) do
-    legacy = legacy_text(doc)
+  def project(%Yex.Doc{} = doc), do: project_with(doc, legacy_text(doc))
+
+  @doc "`project/1` of the maps alone, whatever the `content` text holds."
+  @spec project_maps(Yex.Doc.t()) :: String.t()
+  def project_maps(%Yex.Doc{} = doc), do: project_with(doc, @no_text)
+
+  defp project_with(doc, legacy) do
     meta = Map.merge(legacy.meta, doc |> Yex.Doc.get_map(@meta) |> read_map())
     nodes = ordered_elements(doc, @nodes, @nodes_order, legacy.nodes)
     edges = ordered_elements(doc, @edges, @edges_order, legacy.edges)

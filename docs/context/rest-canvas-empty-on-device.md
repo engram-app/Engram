@@ -137,7 +137,9 @@ of the new type before a client can seed it.
   nobody edited takes the other half as it stands, with edits made offline.
 - Known gap: an edit in the old shape that arrives after the conversion (an
   offline device, a client not yet told) stays in the old half. It shows only
-  after a rename back of an unedited note. If the note was edited, it is dropped.
+  after a rename back of an unedited note. If the note was edited, a rename back
+  writes over that half, and its text goes to the note's history first
+  (`Revisions.keep_text/4`, by the hash of the left half in the mark).
 - Notes renamed before this fix are not repaired: a device may have seeded its
   own copy and not sent it yet, and a second insert doubles the text. The guard
   of #3491 (`BodyDrift.only_stored?/5`) keeps their text.

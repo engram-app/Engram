@@ -591,28 +591,56 @@ defmodule Engram.Notes.CrdtBridge do
   which `incoming` lacks and a reconcile would delete. The hash is left out
   when the two halves did not agree (a text only the stored body held).
 
+  The mark also holds the hash of the half that was left. A client that still
+  has the old type goes on writing there; when that half has moved and is about
+  to be written over, its text comes back as `unseen`, for the caller to keep.
+
   Text that is no canvas stays out of the maps (`:opaque`, the stored body is
   its only copy). A board the maps still hold from before is older than that
   text and would be read in its place, so it goes.
   """
   @spec convert_doc(Yex.Doc.t(), String.t(), :canvas | :text, keyword()) ::
-          {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t()}} | {:error, term()}
+          {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t(), unseen: String.t() | nil}}
+          | {:error, term()}
   def convert_doc(%Yex.Doc{} = doc, incoming, from, opts) when is_binary(incoming) do
     {hash, opts} = Keyword.pop!(opts, :hash)
     to = Keyword.fetch!(opts, :shape)
-    agree? = project_shape(doc, from) == incoming
+    # A board only the text holds goes to the maps: the text is written over below.
+    _ = if from == :canvas, do: CanvasCodec.heal_text_seeded(doc)
+    leaving = project_shape(doc, from)
+    # The half alone: the text of a `.md` is no part of the board beside it.
+    other = if to == :canvas, do: CanvasCodec.project_maps(doc), else: project_doc(doc)
+    {mark_shape, mark} = retyped(doc)
 
-    text =
-      if retyped(doc) == {from, hash.(incoming)},
-        do: project_shape(doc, to),
-        else: ingest_converted(doc, incoming, opts)
+    {text, unseen} =
+      if {mark_shape, mark["hash"]} == {from, hash.(incoming)} do
+        {other, nil}
+      else
+        unseen = if unseen?(doc, to, other, incoming, mark["left"], hash), do: other
+        {ingest_converted(doc, incoming, opts), unseen}
+      end
 
-    mark = %{"shape" => Atom.to_string(to), "hash" => if(agree?, do: hash.(text))}
+    mark = %{
+      "shape" => Atom.to_string(to),
+      "hash" => if(leaving == incoming, do: hash.(text)),
+      "left" => hash.(leaving)
+    }
+
     :ok = doc |> Yex.Doc.get_map(@retyped_name) |> Yex.Map.set(@retyped_key, mark)
 
     with {:ok, encoded} <- Yex.encode_state_as_update(doc),
-         do: {:ok, %{state: encoded, text: text, doc: doc}}
+         do: {:ok, %{state: encoded, text: text, doc: doc, unseen: unseen}}
   end
+
+  # Did the half to write over change since the last conversion left it? One left
+  # by a rename from before the mark: does it hold anything `incoming` differs from?
+  defp unseen?(_doc, _to, other, _incoming, left, hash) when is_binary(left),
+    do: hash.(other) != left
+
+  defp unseen?(doc, :canvas, other, incoming, _left, _hash),
+    do: not CanvasCodec.empty?(doc) and other != incoming
+
+  defp unseen?(_doc, :text, other, incoming, _left, _hash), do: other not in ["", incoming]
 
   defp ingest_converted(doc, incoming, opts) do
     {:ok, ingested} = ingest(doc, incoming, opts)
@@ -629,9 +657,9 @@ defmodule Engram.Notes.CrdtBridge do
 
   defp retyped(doc) do
     case doc |> Yex.Doc.get_map(@retyped_name) |> Yex.Map.fetch(@retyped_key) do
-      {:ok, %{"shape" => "canvas"} = mark} -> {:canvas, mark["hash"]}
-      {:ok, %{"shape" => "text"} = mark} -> {:text, mark["hash"]}
-      _ -> {nil, nil}
+      {:ok, %{"shape" => "canvas"} = mark} -> {:canvas, mark}
+      {:ok, %{"shape" => "text"} = mark} -> {:text, mark}
+      _ -> {nil, %{}}
     end
   end
 
