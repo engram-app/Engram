@@ -3666,10 +3666,11 @@ defmodule Engram.Notes do
     text = incoming |> unprojected_as_empty(prior, from_shape) |> LineEndings.for_path(path)
 
     merge_into(prior, user, {prior.id, path}, CrdtBridge.project(doc, from), fn ->
-      with {:ok, key} <- Crypto.dek_content_hash_key(user),
-           opts =
-             [hash: &Crypto.hmac_content_hash(key, &1)] ++ CrdtBridge.merge_opts(path, prior.id),
-           do: CrdtBridge.convert_doc(doc, text, from_shape, opts)
+      with {:ok, key} <- Crypto.dek_content_hash_key(user) do
+        opts = CrdtBridge.merge_opts(path, prior.id)
+        hash = &Crypto.hmac_content_hash(key, &1)
+        CrdtBridge.convert_doc(doc, text, from_shape, [{:hash, hash} | opts])
+      end
     end)
   end
 
