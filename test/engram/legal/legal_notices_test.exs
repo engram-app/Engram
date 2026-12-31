@@ -32,6 +32,14 @@ defmodule Engram.Legal.LegalNoticesTest do
     assert Onboarding.status(user).legal_notices == []
   end
 
+  # The banner, agreement page, plugin and MCP all read this one list.
+  test "the shipped silent 2026-12-31 privacy version is never a notice", %{user: user} do
+    :ok = Engram.Legal.Seeder.seed()
+    LegalFixtures.reset_version_cache()
+
+    refute Enum.any?(Onboarding.legal_notices(user), &(&1.version == "2026-12-31"))
+  end
+
   test "a notice-only privacy change with a future effective date is a notice", %{user: user} do
     publish(
       document: "privacy_policy",
