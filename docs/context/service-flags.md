@@ -69,6 +69,19 @@ kill switch of the history copy a save makes before it replaces text only the
 stored body holds (`Engram.Notes.DriftedBody`). A failed copy refuses the save:
 watch `engram_prom_ex_notes_drifted_body_total{result="failed"}`.
 
+`body_write_stop` (boolean, default OFF, DB row fallback on self-host) makes a
+save store a short stamp instead of the note's text when the CRDT state being
+stored gives exactly that text back (`Engram.Notes.BodyWrite`,
+`Engram.Notes.BodyStamp`). Inert unless `body_from_state` is on.
+
+- Before turning it on: the rollback floor is at the first release that holds
+  `BodyStamp` (an older one answers an error for such a note and its key
+  rotation stops), and the body audit's gates are 0.
+- Watch `engram_prom_ex_notes_body_write_*` (`stored`, `reason`, `kind`).
+- Off: the next save of each note stores its text again. Rows saved meanwhile
+  keep their stamp and still read from the state.
+- The engram-infra `service_flags/schema.json` needs the property first.
+
 `body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
 stored note body not proven equal to what the CRDT state projects into version
 history, encrypted as it is, live and trashed notes alike
@@ -244,7 +257,8 @@ flip PR.
   until the last old node is gone. Read-only, but judge only the last `done`.
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
-  compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +
+  compared) + `tail_only` (no state and no stored body) +
+  `state_only` (saved without a stored body, `body_write_stop`) + `not_projectable` + `empty` +
   `null_state_with_content` + `errors`; the same for `trashed_*`.
 
 `body_audit_leftovers` (boolean, default OFF, flags-only) makes the
