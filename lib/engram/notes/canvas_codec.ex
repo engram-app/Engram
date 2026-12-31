@@ -32,7 +32,9 @@ defmodule Engram.Notes.CanvasCodec do
   the old JSON still sits in the text comes back. That is chosen over the
   alternative: the union is what recovers a board a device edited while it
   showed empty, and a node coming back is recoverable where a lost one is not.
-  Once a room is healed its text is empty and the union is a no-op.
+  Once a room is healed its text is empty and the union is a no-op. A note
+  renamed to a canvas keeps its old text too, marked as not part of the board
+  (`CrdtBridge.convert_doc/4`): that text is never read here.
   """
 
   alias Engram.Logger.Metadata
@@ -288,8 +290,16 @@ defmodule Engram.Notes.CanvasCodec do
         do: {id, Map.fetch!(last, id)}
   end
 
+  @doc """
+  The `content` text of a canvas doc as far as it is part of the board: "" for
+  one left from before a rename to a canvas (`CrdtBridge.converted_to/1`).
+  """
+  @spec board_text(Yex.Doc.t()) :: String.t()
+  def board_text(%Yex.Doc{} = doc),
+    do: if(CrdtBridge.converted_to(doc) == :canvas, do: "", else: CrdtBridge.body_of(doc))
+
   defp legacy_text(doc) do
-    with json when json != "" <- CrdtBridge.body_of(doc),
+    with json when json != "" <- board_text(doc),
          {:ok, parsed} <- parse(json) do
       parsed
     else
@@ -319,14 +329,14 @@ defmodule Engram.Notes.CanvasCodec do
   transaction. Never deletes or overwrites an element the maps already hold, so
   an edit a device made on the "empty" board unions with the server JSON.
 
-  `:noop` when the text is empty, `:unparseable` (doc untouched) when it is not
+  `:noop` when the text is empty or not the board's (`board_text/1`), `:unparseable` (doc untouched) when it is not
   a mergeable canvas. Idempotent: a healed doc has no text.
   """
   @spec heal_text_seeded(Yex.Doc.t()) :: :healed | :noop | :unparseable
   def heal_text_seeded(%Yex.Doc{} = doc) do
     text = Yex.Doc.get_text(doc, CrdtBridge.text_name())
 
-    case Yex.Text.to_string(text) do
+    case board_text(doc) do
       "" ->
         :noop
 

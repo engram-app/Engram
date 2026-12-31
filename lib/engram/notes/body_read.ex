@@ -50,8 +50,8 @@ defmodule Engram.Notes.BodyRead do
     * `:blank_canvas`: a canvas whose doc has no board while `content_ct`
       holds text (`BodyDrift` `:canvas_blank_with_body`): the only copy,
     * `:blank_text`: a text note whose state gives "" while `content_ct`
-      holds text: a canvas renamed to `.md` keeps its board in the state and
-      its text only here (#3490),
+      holds text: a canvas renamed to `.md` before #3492 keeps its board in the
+      state and its text only here (#3490),
     * `:unprojected`: a canvas whose doc has no board and whose `content_ct` is
       "": it was never projected, and its board may sit in the
       `crdt_update_log` tail alone. Callers know such a row by its ""
