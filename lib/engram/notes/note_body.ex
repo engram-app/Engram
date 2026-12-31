@@ -545,9 +545,14 @@ defmodule Engram.Notes.NoteBody do
     end
   end
 
-  # Reads the varlena header only.
   @stamped_bytes BodyStamp.merged_bytes()
-  defp stamped,
+
+  @doc """
+  Whether a row's `content_ct` is a `BodyStamp`, not text, for a query
+  through `join/1`; NULL without a body. Reads the varlena header only.
+  """
+  @spec stamped() :: Ecto.Query.dynamic_expr()
+  def stamped,
     do: dynamic([note_body: b], fragment("octet_length(?) = ?", b.content_ct, ^@stamped_bytes))
 
   @doc """

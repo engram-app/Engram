@@ -8,6 +8,7 @@ defmodule Engram.Notes.BodyWriteTest do
   is an error, never blank or old text.
   """
   use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
 
   import ExUnit.CaptureLog
 
@@ -556,6 +557,30 @@ defmodule Engram.Notes.BodyWriteTest do
     end)
 
     assert raw(u, n.id).crdt_state_ciphertext == ct
+  end
+
+  # Written with compression off, so both of its envelopes are format 0.
+  test "the envelope re-encode takes its state and leaves the stamp alone",
+       %{user: u, vault: v} do
+    on!()
+    Application.put_env(:engram, :envelope_compression, false)
+    on_exit(fn -> Application.put_env(:engram, :envelope_compression, true) end)
+    n = write(u, v, "old-format.md", @text)
+    before = raw(u, n.id)
+    assert BodyStamp.stamped?(before.content_ciphertext)
+    assert byte_size(before.crdt_state_nonce) == 12
+    Application.put_env(:engram, :envelope_compression, true)
+
+    log =
+      capture_log(fn ->
+        assert :ok = perform_job(Engram.Workers.ReencodeEnvelopes, %{user_id: u.id})
+      end)
+
+    refute log =~ "does not decrypt"
+    refute Engram.Workers.ReencodeEnvelopes.legacy_rows?(u.id)
+    assert byte_size(raw(u, n.id).crdt_state_nonce) == 13
+    assert raw(u, n.id).content_ciphertext == before.content_ciphertext
+    assert {:ok, %{content: @text}} = Notes.get_note_by_id(u, v, n.id)
   end
 
   test "content_envelope seals the derived text, or hands the stored one over",

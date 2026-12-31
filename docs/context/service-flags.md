@@ -80,7 +80,8 @@ stored gives exactly that text back (`Engram.Notes.BodyWrite`,
 - Watch `engram_prom_ex_notes_body_write_*` (`stored`, `reason`, `kind`).
 - Off: the next save of each note stores its text again. Rows saved meanwhile
   keep their stamp and still read from the state.
-- The engram-infra `service_flags/schema.json` needs the property first.
+- The engram-infra `service_flags/schema.json` needs the property first. That
+  PR waits for the floor raise, so prod and staging cannot set the switch before it.
 
 `body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
 stored note body not proven equal to what the CRDT state projects into version
@@ -99,7 +100,8 @@ history, encrypted as it is, live and trashed notes alike
   `would_save` and `not_saved` 0.
 - A user who holds a copy cannot rotate their key until #1713.
 - `off` stops and forgets a run at the next tick. Copies already made stay.
-- The engram-infra `service_flags/schema.json` needs the property first.
+- The engram-infra `service_flags/schema.json` needs the property first. That
+  PR waits for the floor raise, so prod and staging cannot set the switch before it.
 
 `tool_folder_cleanup` (`off`, `dry_run` or `on`, default `off`, flags-only)
 soft-deletes the empty folders already stored under `node_modules`-like names
@@ -118,7 +120,8 @@ or file: a folder holding one stays. Always `dry_run` first.
   tried again, three walks at most.
 - Undo, per vault: `Engram.Folders.restore_op(user, vault, op_id)`. Any size,
   5,000 folders a transaction; one cut short is finished by running it again.
-- The engram-infra `service_flags/schema.json` needs the property first.
+- The engram-infra `service_flags/schema.json` needs the property first. That
+  PR waits for the floor raise, so prod and staging cannot set the switch before it.
 
 `new_access_email` (boolean, default OFF, flags-only) emails a user when a
 device is linked or an API key is created (`Engram.Workers.NewAccessEmail`),

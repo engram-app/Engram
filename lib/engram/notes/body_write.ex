@@ -27,7 +27,7 @@ defmodule Engram.Notes.BodyWrite do
 
   Writers that carry an existing envelope rather than new text do not come
   here: DEK rotation skips a stamp, `ReencodeEnvelopes` never selects one
-  (`envelope_legacy` is false), `AadRebind` and the folder-rename cascade
+  (`NoteBody.stamped/0`), `AadRebind` and the folder-rename cascade
   rewrite bodies of pre-AAD rows only, which hold none (a stamp is written
   with the AAD-bound version). Tombstones hold "".
 
