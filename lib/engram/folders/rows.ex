@@ -1901,24 +1901,31 @@ defmodule Engram.Folders.Rows do
     end
   end
 
-  # Folder ids (among `ids`) that a live note or attachment points at. By vault
-  # too: every live index on `folder_ref_id` leads with it.
+  # Folder ids (among `ids`) that a live note or attachment points at. One index
+  # probe a folder (a LATERAL, LIMIT 1): with `= ANY(ids)`, a page of 1,000 ids
+  # can plan as a read of the whole vault. Unnamed: a reused generic plan reads
+  # the whole vault once per folder (docs/context/notes-generic-plan-mis-pick.md).
   defp live_content_folders(vault_id, ids) do
-    notes =
-      from(n in live_note_refs(),
-        where: n.vault_id == ^vault_id and n.folder_ref_id in ^ids,
-        distinct: true,
-        select: n.folder_ref_id
+    for refs <- [live_note_refs(), live_file_refs()],
+        id <- Repo.all(holding(refs, vault_id, ids), prepare: :unnamed),
+        into: MapSet.new(),
+        do: id
+  end
+
+  defp holding(refs, vault_id, ids) do
+    one =
+      from(r in refs,
+        where: r.vault_id == ^vault_id and r.folder_ref_id == parent_as(:folder).id,
+        limit: 1,
+        select: %{one: 1}
       )
 
-    attachments =
-      from(a in live_file_refs(),
-        where: a.vault_id == ^vault_id and a.folder_ref_id in ^ids,
-        distinct: true,
-        select: a.folder_ref_id
-      )
-
-    MapSet.new(Repo.all(notes) ++ Repo.all(attachments))
+    from(f in fragment("SELECT unnest(?::uuid[]) AS id", type(^ids, {:array, Ecto.UUID})),
+      as: :folder,
+      inner_lateral_join: r in subquery(one),
+      on: true,
+      select: type(f.id, Ecto.UUID)
+    )
   end
 
   # A marker the delete's own marker leg did not remove (its path did not

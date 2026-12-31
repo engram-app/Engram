@@ -131,24 +131,6 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
   defp delta({a1, b1, c1}, {a0, b0, c0}), do: {a1 - a0, b1 - b0, c1 - c0}
 
-  # `n` LIVE copies of attachment `att`, spread over `folders` (row ids), each
-  # with a fresh path hash so the live unique index holds: a vault with many
-  # live attachments in many folders, as in prod, so a lookup by folder is not
-  # a tie with walking every live attachment.
-  defp clone_live_attachments!(att, n, folders) do
-    Repo.query!(
-      """
-      INSERT INTO attachments
-      SELECT (jsonb_populate_record(r, jsonb_build_object('id', uuidv7(),
-               'folder_ref_id', ($3::uuid[])[1 + g % cardinality($3::uuid[])],
-               'path_hmac', '\\x' || encode(sha256(convert_to(g::text, 'UTF8')), 'hex')))).*
-      FROM attachments r, generate_series(1, $2) g
-      WHERE r.id = $1
-      """,
-      [dump(att.id), n, Enum.map(folders, &dump/1)]
-    )
-  end
-
   defp folder_rows!(u, v, n),
     do: for(_ <- 1..n, do: FolderRows.insert!(u, v, :crypto.strong_rand_bytes(32)))
 
@@ -383,7 +365,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       :ok = Engram.Fixtures.trash_notes!(trashed.id)
       clone_deleted!("notes", trashed.id, 2_000, %{"folder_ref_id" => row})
       clone_deleted!("attachments", hd(atts).id, 200, %{"folder_ref_id" => row})
-      clone_live_attachments!(hd(atts), 2_000, folder_rows!(u, v, 100))
+      Engram.Fixtures.clone_file!(hd(atts).id, 2_000, folder_rows!(u, v, 100))
       assert FolderRows.ref("notes", hd(others).id) != row
 
       # Statistics and physical layout from this test's rows only (earlier
@@ -530,7 +512,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       atts_live = for i <- 1..5, do: attachment!(u, v, "Elsewhere/a#{i}.png")
       att = attachment!(u, v, "Hist/a.png")
       clone_deleted!("attachments", att.id, 1_000)
-      clone_live_attachments!(hd(atts_live), 2_000, folder_rows!(u, v, 100))
+      Engram.Fixtures.clone_file!(hd(atts_live).id, 2_000, folder_rows!(u, v, 100))
 
       Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = ANY($1::uuid[])", [
         Enum.map(notes, &dump(&1.id))

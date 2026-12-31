@@ -58,6 +58,9 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     on_exit(fn -> :telemetry.detach(id) end)
   end
 
+  # The statement that asks which folders hold a live note or file.
+  @content_check ~r/unnest.*"folder_ref_id" = |"folder_ref_id" = ANY/s
+
   defp op_id, do: Cursor.get("tool_folder_cleanup")["op_id"]
 
   defp plugin_floor(version) do
@@ -90,7 +93,7 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     {:ok, _} = Notes.upsert_note(u, v, note, actor: "api")
 
     # Runs in this process (`on_query/2`).
-    on_query(~r/"folder_ref_id" = ANY/, fn %{params: params} ->
+    on_query(@content_check, fn %{params: params} ->
       ids = params |> Enum.filter(&is_list/1) |> Enum.map(&length/1) |> Enum.max()
       Process.put(:most_ids, max(ids, Process.get(:most_ids, 0)))
     end)
@@ -101,20 +104,44 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     assert run("on", [rows: 5] ++ @floor_raised) =~ "done failed=0 kept=3 removed=22 vaults=1"
   end
 
-  # Red on main: neither statement named the vault, which every index on `folder_ref_id` leads with.
-  test "the check for notes and files seeks by vault", %{user: u, vault: v} do
+  # Red before: `= ANY(ids)`, which can plan as a read of the whole vault for a page of 1,000.
+  test "the check for notes and files is one index probe a folder", %{user: u, vault: v} do
     store(u, v, @tree)
+    note = %{"path" => "Ideas/n.md", "content" => "hi", "mtime" => 1.0}
+    {:ok, note} = Notes.upsert_note(u, v, note, actor: "api")
+    file = %{"path" => "Ideas/f.png", "content_base64" => Base.encode64("x")}
+    {:ok, file} = Engram.Attachments.upsert_attachment(u, v, file)
+    # Spread over folders, as in prod: with all in one, any plan finds a row at once.
+    folders = for _ <- 1..100, do: Engram.FolderRows.insert!(u, v, :crypto.strong_rand_bytes(32))
+    for id <- folders, do: Engram.Fixtures.clone_note!(note.id, 20, %{"folder_ref_id" => id})
+    Engram.Fixtures.clone_file!(file.id, 2_000, folders)
+
     me = self()
-    on_query(~r/"folder_ref_id" = ANY/, fn %{query: sql} -> send(me, {:sql, sql}) end)
+    on_query(@content_check, fn %{query: sql} -> send(me, {:sql, sql}) end)
     run("dry_run")
 
     for table <- ["notes", "attachments"] do
       assert_received {:sql, sql}
       assert sql =~ ~s(FROM "#{table}")
-      opts = [analyze: [table], bitmapscan: false, fresh: true]
-      plan = Engram.QueryPlan.generic_plan(sql, opts)
-      # Which index wins on a table this small is noise; the seek is not.
-      assert plan =~ ~r/Index Cond: \(+vault_id = \$\d+\)/
+      plan = Engram.QueryPlan.generic_plan(sql, analyze: [table], fresh: true, seqscan: true)
+      assert plan =~ ~r/Index Cond: \(+vault_id = \$\d+\) AND .*folder_ref_id = /
+      refute plan =~ "folder_ref_id = ANY"
+    end
+  end
+
+  # A reused plan is costed for an average vault: under row security it reads the
+  # whole vault once per folder (docs/context/notes-generic-plan-mis-pick.md).
+  test "the check for notes and files is planned on every call", %{user: u, vault: v} do
+    store(u, v, @tree)
+    me = self()
+    on_query(@content_check, fn %{query: sql} -> send(me, {:sql, sql}) end)
+    run("dry_run")
+
+    for table <- ["notes", "attachments"] do
+      assert_received {:sql, sql}
+      assert sql =~ ~s(FROM "#{table}")
+      named = "SELECT count(*) FROM pg_prepared_statements WHERE statement = $1"
+      assert Repo.query!(named, [sql]).rows == [[0]], "#{table}: ran as a named statement"
     end
   end
 
