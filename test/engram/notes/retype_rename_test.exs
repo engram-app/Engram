@@ -409,7 +409,7 @@ defmodule Engram.Notes.RetypeRenameTest do
       rename!(ctx, from, to)
       note!(ctx, to, then)
       rename!(ctx, to, from)
-      assert {from, []} == {from, Enum.filter(revisions(ctx, id), &(&1.origin == "drift"))}
+      assert {from, []} == {from, drifts(ctx, id)}
     end
   end
 
@@ -478,5 +478,102 @@ defmodule Engram.Notes.RetypeRenameTest do
     assert :counters.get(fired, 1) == 1
     rename!(ctx, "T.canvas", "T.md")
     assert text(ctx, id) == "TYPED some text\n"
+  end
+
+  defp drifts(ctx, id), do: Enum.filter(revisions(ctx, id), &(&1.origin == "drift"))
+
+  # Runs `fun` once, in this process, right after the first query that matches.
+  defp once_after(match, fun, run) do
+    me = self()
+    n = :counters.new(1, [])
+
+    :telemetry.attach(
+      "delta-once",
+      [:engram, :repo, :query],
+      fn _, _, %{query: q}, _ ->
+        if self() == me and q =~ match and :counters.get(n, 1) == 0 do
+          :counters.add(n, 1, 1)
+          fun.()
+        end
+      end,
+      nil
+    )
+
+    try do
+      run.()
+    after
+      :telemetry.detach("delta-once")
+      assert :counters.get(n, 1) == 1
+    end
+  end
+
+  # B.md whose board half got a card from a device with the old type.
+  defp late!(ctx, name, card) do
+    id = note!(ctx, name <> ".canvas", @board)
+    device = device(ctx, id)
+    rename!(ctx, name <> ".canvas", name <> ".md")
+    board!(device, with_cards(@board, &(&1 ++ [card(card)])))
+    tail!(ctx, id, device)
+    checkpoint!(ctx, id, device(ctx, id))
+    note!(ctx, name <> ".md", with_cards(@board, &(&1 ++ [card("md")])))
+    id
+  end
+
+  test "a lost fence leaves one copy, not two", ctx do
+    id = late!(ctx, "R", "late")
+
+    bump = fn ->
+      Repo.update_all(Ecto.Query.from(n in Notes.Note, where: n.id == ^id), [inc: [seq: 1]],
+        skip_tenant_check: true
+      )
+    end
+
+    once_after("change_seq = ", bump, fn -> rename!(ctx, "R.md", "R.canvas") end)
+    assert length(drifts(ctx, id)) == 1
+  end
+
+  test "a rename that a key rotation overtook makes no copy", ctx do
+    id = late!(ctx, "K", "late")
+
+    lock = fn ->
+      Repo.update_all(
+        Ecto.Query.from(u in Engram.Accounts.User, where: u.id == ^ctx.user.id),
+        [set: [dek_rotation_locked_at: DateTime.utc_now(:microsecond)]],
+        skip_tenant_check: true
+      )
+
+      Engram.Accounts.evict_user(ctx.user.id)
+    end
+
+    assert_raise Crypto.RotationInProgressError, fn ->
+      once_after("crdt_update_log", lock, fn ->
+        Notes.rename_note(ctx.user, ctx.vault, "K.md", "K.canvas")
+      end)
+    end
+
+    Repo.update_all(
+      Ecto.Query.from(u in Engram.Accounts.User, where: u.id == ^ctx.user.id),
+      [set: [dek_rotation_locked_at: nil]],
+      skip_tenant_check: true
+    )
+
+    assert drifts(ctx, id) == []
+  end
+
+  test "a note holds at most max_drift_copies", ctx do
+    id = late!(ctx, "M", "late0")
+    rename!(ctx, "M.md", "M.canvas")
+
+    for i <- 1..21 do
+      dev = device(ctx, id)
+      rename!(ctx, "M.canvas", "M.md")
+      board!(dev, with_cards(@board, &(&1 ++ [card("late#{i}")])))
+      tail!(ctx, id, dev)
+      checkpoint!(ctx, id, device(ctx, id))
+      note!(ctx, "M.md", with_cards(@board, &(&1 ++ [card("md#{i}")])))
+      rename!(ctx, "M.md", "M.canvas")
+    end
+
+    assert length(drifts(ctx, id)) <= Notes.Revisions.max_drift_copies()
   end
 end

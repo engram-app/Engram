@@ -3496,6 +3496,7 @@ defmodule Engram.Notes do
 
     written =
       with :ok <- DriftedBody.keep(crdt.drifted),
+           :ok <- DriftedBody.keep_text(prior, user, crdt.unseen),
            do: fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts)
 
     case written do
@@ -3668,21 +3669,8 @@ defmodule Engram.Notes do
       with {:ok, key} <- Crypto.dek_content_hash_key(user),
            opts =
              [hash: &Crypto.hmac_content_hash(key, &1)] ++ CrdtBridge.merge_opts(path, prior.id),
-           {:ok, merged} <- CrdtBridge.convert_doc(doc, text, from_shape, opts),
-           :ok <- keep_unseen(prior, user, merged.unseen),
-           do: {:ok, merged}
+           do: CrdtBridge.convert_doc(doc, text, from_shape, opts)
     end)
-  end
-
-  # What a conversion is about to write over and nobody saw (`convert_doc/4`)
-  # stays in history, whatever the tier's setting.
-  defp keep_unseen(_prior, _user, nil), do: :ok
-
-  defp keep_unseen(prior, user, text) do
-    case Revisions.keep_text(prior, user, text, %{actor: "maintenance", origin: "drift"}) do
-      {:ok, _} -> :ok
-      :error -> {:error, :drifted_body_not_kept}
-    end
   end
 
   # A canvas nobody projected yet and whose doc is blank: its board may only be
@@ -4815,10 +4803,6 @@ defmodule Engram.Notes do
          do: CrdtBridge.state_server_clock(state, lineage)
   end
 
-  # Every server write's state is stored through here, after the guard
-  # (`CrdtBridge.guard_server_clock/3`) checks it against `stored_clock`:
-  # 0 for a leg that starts a lineage, else `{lineage, clock}` of the row
-  # the write loaded (its generation picks the server id, `CrdtBridge.lineage/1`).
   # `merge` changes the doc of `existing`; the clock it may not go below is read
   # first. `shown`: the doc's text before the merge.
   defp merge_into(existing, user, {note_id, path}, shown, merge) do
@@ -4832,6 +4816,10 @@ defmodule Engram.Notes do
            |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
   end
 
+  # Every server write's state is stored through here, after the guard
+  # (`CrdtBridge.guard_server_clock/3`) checks it against `stored_clock`:
+  # 0 for a leg that starts a lineage, else `{lineage, clock}` of the row
+  # the write loaded (its generation picks the server id, `CrdtBridge.lineage/1`).
   defp crdt_merge_result(merged, user, note_id, path, 0),
     do: crdt_merge_result(merged, user, note_id, path, {note_id, 0})
 
@@ -4854,6 +4842,8 @@ defmodule Engram.Notes do
          merged_text: merged_text,
          # The text the merge started from (`drifted_body/4`).
          shown: Map.get(merged, :shown),
+         # What a conversion writes over and nobody saw (`convert_doc/4`).
+         unseen: Map.get(merged, :unseen),
          content_hash: Crypto.hmac_content_hash(key, merged_text),
          title: title,
          tags: tags

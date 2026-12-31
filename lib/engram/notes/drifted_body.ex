@@ -195,11 +195,23 @@ defmodule Engram.Notes.DriftedBody do
   def keep(verdict),
     do: if(copy(verdict) == :failed, do: {:error, :drifted_body_not_kept}, else: :ok)
 
+  @doc "`keep/1` for a text the row's doc alone holds (nil: none), under the same rules."
+  @spec keep_text(Note.t(), User.t(), String.t() | nil) :: :ok | {:error, :drifted_body_not_kept}
+  def keep_text(_note, _user, nil), do: :ok
+
+  def keep_text(%Note{} = note, %User{} = user, text) do
+    if copied(note, fn -> Revisions.keep_drifted_text(note, user, text) end) == :failed,
+      do: {:error, :drifted_body_not_kept},
+      else: :ok
+  end
+
   @doc "`keep/1` for a caller that must know what became of the copy."
   @spec copy({:keep, Note.t(), String.t() | nil}) :: :kept | :already | :full | :failed
-  def copy({:keep, %Note{} = note, hash}) do
+  def copy({:keep, %Note{} = note, hash}), do: copied(note, fn -> copy_fun().(note, hash) end)
+
+  defp copied(note, make) do
     :ok = hold_off_rotation!(note.user_id)
-    result = copy_fun().(note, hash)
+    result = make.()
     :telemetry.execute(@event, %{count: 1}, %{result: to_string(result), kind: kind(note.path)})
     result
   end
