@@ -706,8 +706,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # A canvas whose board is only in the stored body (`BodyDrift`
   # `:canvas_blank_with_body`): the doc never held it, so its empty projection
   # is not an edit and must not replace the only copy. Nor is the empty text of
-  # a canvas renamed to `.md`: its doc still holds the board, and only the body
-  # holds the text (#3490). One rule, `BodyDrift.only_stored?/5`. The row's own state
+  # a canvas renamed to `.md`: its doc never held the text, only the body does
+  # (#3490). One rule, `BodyDrift.only_stored?/5`. The row's own state
   # tells it from a board the user emptied: that state still held the board
   # at the last checkpoint, or `CanvasHeal` seeded the board and the user
   # emptied it then (`BodyDrift.never_held_board?/2`). "No board" is asked of the

@@ -295,18 +295,19 @@ defmodule Engram.Notes.BodyDrift do
   rebuilt with its tail (`Notes.doc_text/4`) and the checkpoint guard.
 
     * `:canvas`: `board_lost?/2`, for a doc that never held a board.
-    * `:text`: the doc holds a board and never held text. A canvas renamed to
-      a text type keeps its board in the doc (`CrdtBridge.shape/1` goes by
-      path), so its text projects as "" (#3490). Text the user typed and
-      deleted since is in the row's state or its body: that is an edit.
+    * `:text`: the row has a state and it holds no text, so the stored text was
+      never in the doc. A canvas renamed to a text type is such a row, with a
+      board in its doc or none (`CrdtBridge.shape/1` goes by path; #3490). Text
+      the row's state holds and the doc does not was deleted by the user: an
+      edit. A row with no state may have had its text in the tail alone.
   """
   @spec only_stored?(Yex.Doc.t(), binary() | nil, String.t(), String.t(), :text | :canvas) ::
           boolean()
   def only_stored?(doc, row_state, projected, stored, :canvas),
     do: board_lost?(projected, stored) and never_held_board?(doc, row_state)
 
-  def only_stored?(doc, row_state, projected, stored, :text) do
-    projected == "" and stored != "" and not no_board?(CanvasCodec.project(doc)) and
+  def only_stored?(_doc, row_state, projected, stored, :text) do
+    projected == "" and stored != "" and is_binary(row_state) and
       case CrdtBridge.doc_from_state(row_state) do
         {:ok, row_doc} -> CrdtBridge.project_doc(row_doc) == ""
         {:error, _} -> true

@@ -4838,7 +4838,7 @@ defmodule Engram.Notes do
   # the rule of the checkpoint guard). Not when `state`, the
   # row's own, held the board: the user emptied it in the tail, and serving the
   # stored body would let a move or an edit bring the cards back. So does a
-  # canvas renamed to a text type, whose doc holds the board and no text.
+  # canvas renamed to a text type, whose doc never held the text.
   defp doc_text(doc, state, path, stored) do
     text = CrdtBridge.project(doc, path)
 

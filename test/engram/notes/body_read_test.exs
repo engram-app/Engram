@@ -259,6 +259,52 @@ defmodule Engram.Notes.BodyReadTest do
       end
     end
 
+    # The doc holds no board and no text: `content_ct` is the only copy.
+    for {name, seed} <- [
+          {"not canvas JSON", :opaque},
+          {"a board only the body holds", :blank_state},
+          {"cards deleted after the rename", :emptied}
+        ] do
+      test "Bad.canvas to Bad.md keeps its text at a checkpoint: #{name}",
+           %{user: user, vault: vault} do
+        n = only_in_body(user, vault, unquote(seed))
+        {:ok, %{content: before}} = Notes.get_note_by_id(user, vault, n.id)
+        assert before != ""
+        {:ok, _} = Notes.rename_note(user, vault, "T/Bad.canvas", "T/Bad.md")
+
+        checkpoint!(user, vault, n.id, fn doc ->
+          if unquote(seed) == :emptied,
+            do: CrdtBridge.ingest_for(doc, ~s({"nodes":[],"edges":[]}), "T/Bad.canvas")
+
+          doc
+        end)
+
+        assert {:ok, %{content: ^before}} = Notes.get_note_by_id(user, vault, n.id)
+      end
+    end
+
+    defp only_in_body(user, vault, :opaque) do
+      {:ok, n} =
+        Notes.upsert_note(user, vault, %{path: "T/Bad.canvas", content: "not canvas JSON\n"},
+          actor: "sync",
+          keep_opaque_canvas: true
+        )
+
+      n
+    end
+
+    defp only_in_body(user, vault, :emptied), do: note(user, vault, "T/Bad.canvas", @board)
+
+    defp only_in_body(user, vault, :blank_state) do
+      n = note(user, vault, "T/Bad.canvas", @board)
+      blank = Yex.encode_state_as_update!(CrdtBridge.new_doc())
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(blank, user, n.id)
+
+      Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+
+      n
+    end
+
     defp checkpoint!(user, vault, id, edit) do
       raw = Repo.with_tenant!(user.id, fn -> Engram.Fixtures.raw_note!(id) end)
       {:ok, state} = Crypto.decrypt_crdt_state(raw, user)
