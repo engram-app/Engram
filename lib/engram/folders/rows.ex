@@ -1861,7 +1861,7 @@ defmodule Engram.Folders.Rows do
     paths = chain_paths(dek, chain_rows(vault_id, ids), ids)
     matching = Map.filter(paths, fn {_id, path} -> match?.(path) end)
     marked = marked_ids(user, vault_id, dek, matching)
-    {Map.keys(matching), MapSet.union(marked, live_content_folders(ids))}
+    {Map.keys(matching), MapSet.union(marked, live_content_folders(vault_id, ids))}
   end
 
   # Live notes and files that sit in a folder: what keeps a folder listed.
@@ -1885,7 +1885,7 @@ defmodule Engram.Folders.Rows do
 
       {at, rows} ->
         ids = Enum.map(rows, & &1.id)
-        content = live_content_folders(ids)
+        content = live_content_folders(vault_id, ids)
 
         parents = Map.new(rows, &{&1.id, &1.parent_id})
 
@@ -1901,18 +1901,19 @@ defmodule Engram.Folders.Rows do
     end
   end
 
-  # Folder ids (among `ids`) that a live note or attachment points at.
-  defp live_content_folders(ids) do
+  # Folder ids (among `ids`) that a live note or attachment points at. By vault
+  # too: every live index on `folder_ref_id` leads with it.
+  defp live_content_folders(vault_id, ids) do
     notes =
       from(n in live_note_refs(),
-        where: n.folder_ref_id in ^ids,
+        where: n.vault_id == ^vault_id and n.folder_ref_id in ^ids,
         distinct: true,
         select: n.folder_ref_id
       )
 
     attachments =
       from(a in live_file_refs(),
-        where: a.folder_ref_id in ^ids,
+        where: a.vault_id == ^vault_id and a.folder_ref_id in ^ids,
         distinct: true,
         select: a.folder_ref_id
       )
