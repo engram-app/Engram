@@ -4834,17 +4834,17 @@ defmodule Engram.Notes do
 
   # A doc's text for a row whose stored body is `stored`. A canvas doc with
   # no board serves the stored body when that holds one, or text that is not a
-  # canvas (`CrdtBridge` `:opaque`): its only copy (`BodyDrift.board_lost?/2`,
-  # the rule of the body read and the checkpoint guard). Not when `state`, the
+  # canvas (`CrdtBridge` `:opaque`): its only copy (`BodyDrift.only_stored?/5`,
+  # the rule of the checkpoint guard). Not when `state`, the
   # row's own, held the board: the user emptied it in the tail, and serving the
-  # stored body would let a move or an edit bring the cards back.
+  # stored body would let a move or an edit bring the cards back. So does a
+  # canvas renamed to a text type, whose doc never held the text.
   defp doc_text(doc, state, path, stored) do
     text = CrdtBridge.project(doc, path)
 
-    if CrdtBridge.shape(path) == :canvas and BodyDrift.board_lost?(text, stored || "") and
-         BodyDrift.never_held_board?(doc, state),
-       do: stored,
-       else: text
+    if BodyDrift.only_stored?(doc, state, text, stored || "", CrdtBridge.shape(path)),
+      do: stored,
+      else: text
   end
 
   defp rebuilt_note(user, note, tail) do

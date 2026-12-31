@@ -289,6 +289,40 @@ defmodule Engram.Notes.BodyDrift do
   end
 
   @doc """
+  Whether `stored` is the only copy of a note's text, so `projected`, the
+  blank projection of its `doc` (snapshot plus tail), must not replace it.
+  `row_state` is the row's decrypted CRDT state. The one rule for a doc
+  rebuilt with its tail (`Notes.doc_text/4`) and the checkpoint guard.
+
+    * `:canvas`: `board_lost?/2`, for a doc that never held a board.
+    * `:text`: the row has a state and it holds no text, so the stored text was
+      never in the doc. A canvas renamed to a text type is such a row, with a
+      board in its doc or none (`CrdtBridge.shape/1` goes by path; #3490). Text
+      the row's state holds and the doc does not was deleted by the user: an
+      edit. A row with no state may have had its text in the tail alone.
+  """
+  @spec only_stored?(Yex.Doc.t(), binary() | nil, String.t(), String.t(), :text | :canvas) ::
+          boolean()
+  def only_stored?(doc, row_state, projected, stored, :canvas),
+    do: board_lost?(projected, stored) and never_held_board?(doc, row_state)
+
+  def only_stored?(_doc, row_state, projected, stored, :text) do
+    projected == "" and stored != "" and is_binary(row_state) and
+      case CrdtBridge.doc_from_state(row_state) do
+        {:ok, row_doc} -> CrdtBridge.project_doc(row_doc) == ""
+        {:error, _} -> true
+      end
+  end
+
+  @doc """
+  Whether `projected` shows nothing for its `kind`, so `only_stored?/5` is
+  worth asking: no board, or no text. No parse.
+  """
+  @spec blank_projection?(String.t(), :text | :canvas) :: boolean()
+  def blank_projection?(projected, :canvas), do: no_board?(projected)
+  def blank_projection?(projected, :text), do: projected == ""
+
+  @doc """
   Whether a canvas `doc` with no board (snapshot plus tail) never held one,
   given `row_state`, the row's decrypted CRDT state (nil: none): then a stored
   board is the only copy (`board_lost?/2`). If the row's state holds a board,
