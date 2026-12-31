@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.139.1](https://github.com/engram-app/Engram/compare/0.139.0...0.139.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* audit explains a canvas never stored ([#3485](https://github.com/engram-app/Engram/issues/3485)) ([cc21ea3](https://github.com/engram-app/Engram/commit/cc21ea30bcd1f36105d31f4dafac4b7a76af2dff))
+* feed no longer sends unsaved boards as empty ([#3488](https://github.com/engram-app/Engram/issues/3488)) ([6e8ac95](https://github.com/engram-app/Engram/commit/6e8ac95a224aa1019f7d2751744d14adfaebe451))
+
 ## [0.139.0](https://github.com/engram-app/Engram/compare/0.138.0...0.139.0) (2026-12-30)
 
 
