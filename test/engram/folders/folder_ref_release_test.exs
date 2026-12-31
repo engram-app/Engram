@@ -131,10 +131,6 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
   defp delta({a1, b1, c1}, {a0, b0, c0}), do: {a1 - a0, b1 - b0, c1 - c0}
 
-  # `n` LIVE copies of attachment `att`, spread over `folders` (row ids), each
-  # with a fresh path hash so the live unique index holds: a vault with many
-  # live attachments in many folders, as in prod, so a lookup by folder is not
-  # a tie with walking every live attachment.
   defp folder_rows!(u, v, n),
     do: for(_ <- 1..n, do: FolderRows.insert!(u, v, :crypto.strong_rand_bytes(32)))
 

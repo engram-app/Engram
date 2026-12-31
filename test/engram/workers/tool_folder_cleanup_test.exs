@@ -129,6 +129,22 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     end
   end
 
+  # A reused plan is costed for an average vault: under row security it reads the
+  # whole vault once per folder (docs/context/notes-generic-plan-mis-pick.md).
+  test "the check for notes and files is planned on every call", %{user: u, vault: v} do
+    store(u, v, @tree)
+    me = self()
+    on_query(@content_check, fn %{query: sql} -> send(me, {:sql, sql}) end)
+    run("dry_run")
+
+    for table <- ["notes", "attachments"] do
+      assert_received {:sql, sql}
+      assert sql =~ ~s(FROM "#{table}")
+      named = "SELECT count(*) FROM pg_prepared_statements WHERE statement = $1"
+      assert Repo.query!(named, [sql]).rows == [[0]], "#{table}: ran as a named statement"
+    end
+  end
+
   test "a dry run counts the folders above an unreadable name as kept, as on does", ctx do
     %{user: u, vault: v} = ctx
     store(u, v, ["app/node_modules/a/lib", "app/node_modules/b"])

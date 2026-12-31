@@ -1903,10 +1903,11 @@ defmodule Engram.Folders.Rows do
 
   # Folder ids (among `ids`) that a live note or attachment points at. One index
   # probe a folder (a LATERAL, LIMIT 1): with `= ANY(ids)`, a page of 1,000 ids
-  # can plan as a read of the whole vault.
+  # can plan as a read of the whole vault. Unnamed: a reused generic plan reads
+  # the whole vault once per folder (docs/context/notes-generic-plan-mis-pick.md).
   defp live_content_folders(vault_id, ids) do
     for refs <- [live_note_refs(), live_file_refs()],
-        id <- Repo.all(holding(refs, vault_id, ids)),
+        id <- Repo.all(holding(refs, vault_id, ids), prepare: :unnamed),
         into: MapSet.new(),
         do: id
   end

@@ -300,7 +300,9 @@ defmodule Engram.Fixtures do
 
   @doc """
   `n` live copies of attachment `id`, spread over the folder rows `folders`, in
-  one statement. Each has a fresh UUIDv7 and its own `path_hmac`.
+  one statement. Each has a fresh UUIDv7 and its own `path_hmac`, so the live
+  unique index holds. Many files over many folders, as in prod: a lookup by
+  folder is then not a tie with walking every live file.
   """
   def clone_file!(id, n, folders) do
     Repo.query!(
