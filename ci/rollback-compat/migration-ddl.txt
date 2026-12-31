@@ -333,3 +333,7 @@
 20261229120000 CREATE POLICY tenant_isolation_security_events on public.security_events
 20261229120000 CREATE POLICY maintenance_all on public.security_events
 20261229120000 GRANT -
+
+# note_body_stamp_size_expand (body-once B3, Engram#3038): one CREATE OR
+# REPLACE FUNCTION. Not yet confirmed by a run.
+20261230120000 CREATE FUNCTION public.note_body_payload_bytes(bytea)

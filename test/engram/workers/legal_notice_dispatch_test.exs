@@ -43,19 +43,22 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
   end
 
   # Models the real deploy: the 2026-10-12 notice already went out, then the
-  # release carrying 2026-10-14 boots and seeds again. Nobody gets an email.
-  test "deploying the silent 2026-10-14 privacy version emails nobody" do
-    assert :ok = Seeder.seed()
+  # release carrying a silent version boots and seeds again. Nobody gets an email.
+  for version <- ["2026-10-14", "2026-12-31"] do
+    test "deploying the silent #{version} privacy version emails nobody" do
+      version = unquote(version)
+      assert :ok = Seeder.seed()
 
-    # The announced versions are stamped: this test is about 2026-10-14 only,
-    # and the later sends have their own test below.
-    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != "2026-10-14")
-    |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
+      # The announced versions are stamped: this test is about one silent version,
+      # and the later sends have their own test below.
+      from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != ^version)
+      |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
 
-    assert :ok = Seeder.seed()
-    assert :ok = perform_job(LegalNoticeDispatch, %{})
-    assert email_jobs() == []
-    assert Engram.Legal.required_floor("privacy_policy") == nil
+      assert :ok = Seeder.seed()
+      assert :ok = perform_job(LegalNoticeDispatch, %{})
+      assert email_jobs() == []
+      assert Engram.Legal.required_floor("privacy_policy") == nil
+    end
   end
 
   # The shipped notice-only entries: the first dispatch after a deploy before

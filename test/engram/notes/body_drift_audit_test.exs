@@ -6,7 +6,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Notes
-  alias Engram.Notes.{BodyDriftAudit, CanvasCodec, CrdtBridge, CrdtCheckpoint}
+  alias Engram.Notes.{BodyDriftAudit, BodyShadow, CanvasCodec, CrdtBridge, CrdtCheckpoint}
   alias Engram.Notes.{CrdtRegistry, CrdtUpdateLog, HardDelete, Note}
   alias Engram.Test.FakePressure
 
@@ -124,16 +124,15 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     log =
       capture_log(fn ->
         assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
-        assert %{unexplained: 3, canvas_blank_with_body: 1} = result
-        assert %{canvas_format_only: 1} = result.classes
+        assert %{unexplained: 2, canvas_blank_with_body: 1} = result
+        assert %{canvas_format_only: 1, canvas_never_stored: 1} = result.classes
         assert %{canvas_board_only_in_body: 2, canvas_cards_only_in_body: 1} = result
         assert %{canvas_board_beside_keys: 1, canvas_shown_empty: 2, at_risk: 3} = result
         assert %{canvas_board_only_in_body: 0, at_risk: 0} = result.trashed
 
         assert result.reasons == %{
                  "canvas.board_only_in_body.since_2026_12" => 1,
-                 "canvas.cards_only_in_body.since_2026_12" => 1,
-                 "canvas.body_never_written.since_2026_12" => 1
+                 "canvas.cards_only_in_body.since_2026_12" => 1
                }
       end)
 
@@ -144,6 +143,56 @@ defmodule Engram.Notes.BodyDriftAuditTest do
         do: assert(line =~ field)
 
     refute log =~ "SECRET"
+  end
+
+  # An empty stored body is explained only if no save can have put it there.
+  @one_card ~s({"nodes":[{"id":"a","type":"text","text":"x"}],"edges":[]})
+
+  for {name, body} <- [empty: "", blank: " \n"] do
+    test "an accepted #{name} save over a board is not 'never stored'",
+         %{user: user, vault: vault} do
+      note(user, vault, "P/a.canvas", @one_card)
+      n = note(user, vault, "P/a.canvas", unquote(body))
+
+      capture_log(fn ->
+        assert {:ok, %{unexplained: 1}} = BodyDriftAudit.run(user_id: user.id)
+        assert BodyShadow.compare(user, n.id) == :unexplained
+      end)
+    end
+  end
+
+  test "a plugin board no save ever stored is explained", %{user: user, vault: vault} do
+    n = note(user, vault, "P/b.canvas", "")
+    doc = CrdtBridge.new_doc()
+    :ok = CanvasCodec.seed_into(doc, @one_card)
+    put_state!(user, n.id, doc)
+
+    assert {:ok, %{unexplained: 0, canvas_shown_empty: 0, classes: %{canvas_never_stored: 1}}} =
+             BodyDriftAudit.run(user_id: user.id)
+
+    assert BodyShadow.compare(user, n.id) == :canvas_never_stored
+  end
+
+  test "a board held only as old text is counted and logged as shown empty",
+       %{user: user, vault: vault} do
+    n = note(user, vault, "P/c.canvas", "")
+    doc = CrdtBridge.new_doc()
+    Yex.Text.insert(Yex.Doc.get_text(doc, CrdtBridge.text_name()), 0, @one_card)
+    put_state!(user, n.id, doc)
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{canvas_shown_empty: 1}} = BodyDriftAudit.run(user_id: user.id)
+      end)
+
+    assert log =~ "body drift audit canvas shown empty"
+    assert log =~ HMAC.hash_id(n.id)
+  end
+
+  defp put_state!(user, note_id, doc) do
+    {:ok, state} = Yex.encode_state_as_update(doc)
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, note_id)
+    Engram.Fixtures.write_note_body!(note_id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
   end
 
   # What tells a cause apart (Engram#3395): which characters differ, and whose
@@ -217,7 +266,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     old =
       for i <- 1..22 do
         n = note(user, vault, "Q/#{i}.canvas", board)
-        drift!(user, n.id, "")
+        drift!(user, n.id, ~s({"nodes":[],"edges":[]}))
         n.id
       end
 
@@ -245,7 +294,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
         assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
 
         assert result.reasons == %{
-                 "canvas.body_never_written.before_2026_12" => 22,
+                 "canvas.cards_only_in_state.before_2026_12" => 22,
                  "canvas.board_only_in_body.since_2026_12" => 1,
                  "text.text_on_both_sides.since_2026_12" => 21
                }
@@ -254,7 +303,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
       end)
 
     lines = log |> String.split("\n") |> Enum.filter(&(&1 =~ "body drift audit mismatch"))
-    assert Enum.count(lines, &(&1 =~ "drift_reason=body_never_written")) == 20
+    assert Enum.count(lines, &(&1 =~ "drift_reason=cards_only_in_state")) == 20
     assert Enum.count(lines, &(&1 =~ "created=before_2026_12")) == 20
     for n <- [rare, keys | texts], do: assert(log =~ HMAC.hash_id(n.id))
   end

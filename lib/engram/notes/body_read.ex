@@ -14,8 +14,9 @@ defmodule Engram.Notes.BodyRead do
   `:body_from_state` (a reviewed flag in prod and staging, a DB row on
   self-host), default false. Off: the text is `content_ct`, decrypted, as
   before. On: the text is derived from the row's CRDT state
-  (`CrdtText.derive/4`). Writes still store both columns, so turning it off
-  is a safe rollback with no deploy.
+  (`CrdtText.derive/4`). Turning it off is a safe rollback with no deploy: a
+  row that stores its text reads it again, and a row that does not (below)
+  keeps deriving.
 
   On, the derive reads the state alone, never the `crdt_update_log` tail:
   `content_ct` and `crdt_ct` are written together at each checkpoint, so
@@ -25,6 +26,16 @@ defmodule Engram.Notes.BodyRead do
 
   A read that wants a body loads the state too (`fields/1` on its field
   list), the row's path or, on a keyless row, its name gives the kind.
+
+  ## Rows with no stored text (B3)
+
+  `Engram.Notes.BodyWrite` may store a `BodyStamp` in place of the text.
+  Such a row is derived from its state whatever the switch says
+  (`derive_content/2`, reached from `Crypto.decrypt_stored_content/2` too).
+  `NoteBody.fields/1` loads the state with it when the read did not ask for
+  the state. There is no fallback: a state that cannot be read is
+  `{:error, :decrypt_failed}`, logged and counted as `source="unreadable"`,
+  never "" or an old text.
 
   ## Fallback
 
@@ -38,6 +49,12 @@ defmodule Engram.Notes.BodyRead do
     * `:no_kind`: neither path nor name decrypts,
     * `:blank_canvas`: a canvas whose doc has no board while `content_ct`
       holds text (`BodyDrift` `:canvas_blank_with_body`): the only copy,
+    * `:unprojected`: a canvas whose doc has no board and whose `content_ct` is
+      "": it was never projected, and its board may sit in the
+      `crdt_update_log` tail alone. Callers know such a row by its ""
+      (`Notes.unprojected_canvas?/1`): blank board JSON would hide it, and the
+      feed would send an empty board that a plugin writes over the file
+      (Engram#3209),
     * `:state_decrypt`: the state does not decrypt,
     * `:derive_failed`: the derive refused the state (`CrdtText` already
       warns and counts the bad row).
@@ -51,13 +68,14 @@ defmodule Engram.Notes.BodyRead do
   With the flag on, each body read emits `[:engram, :notes, :body_read]`,
   `%{count: 1}`, tagged `source` (`:state`, `:stored`), `reason`
   (`:derived` or a fallback reason above) and `kind` (`:text`, `:canvas`,
-  `:other`), counted by `Engram.PromEx.Notes`. Off emits nothing.
+  `:other`), counted by `Engram.PromEx.Notes`. Off, only a row with no
+  stored text emits.
   """
 
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{BodyDrift, CrdtText, Name, Note}
+  alias Engram.Notes.{BodyDrift, BodyStamp, CrdtText, Name, Note}
   alias Engram.ServiceConfig
 
   require Logger
@@ -92,18 +110,31 @@ defmodule Engram.Notes.BodyRead do
   def put_content(%Note{content_ciphertext: nil} = note, _dek), do: {:ok, note}
 
   def put_content(%Note{} = note, dek) do
-    if on?(), do: from_state(note, dek), else: Crypto.decrypt_stored_content(note, dek)
+    if on?(), do: derive_content(note, dek), else: Crypto.decrypt_stored_content(note, dek)
   end
 
-  defp from_state(note, dek) do
+  @doc """
+  `note` with `content` derived from its state, whatever the switch says;
+  the fallback is `content_ct`, and an error when that holds only a stamp.
+  For a row with no stored text; readers use `put_content/2`.
+  """
+  @spec derive_content(Note.t(), <<_::256>>) :: {:ok, Note.t()} | {:error, :decrypt_failed}
+  def derive_content(note, dek) do
+    stamped? = BodyStamp.stamped?(note.content_ciphertext)
+
     case derive(note, dek) do
-      {:ok, text, :canvas} ->
+      {:ok, text, :canvas} when not stamped? ->
         if BodyDrift.no_board?(text),
           do: blank_canvas(note, text, dek),
           else: derived(note, text, :canvas)
 
       {:ok, text, kind} ->
         derived(note, text, kind)
+
+      {:fallback, reason, kind} when stamped? ->
+        emit(:unreadable, reason, kind)
+        warn(note.id, reason, kind)
+        {:error, :decrypt_failed}
 
       {:fallback, reason, kind} ->
         emit(:stored, reason, kind)
@@ -122,17 +153,39 @@ defmodule Engram.Notes.BodyRead do
   # reads.
   defp blank_canvas(note, text, dek) do
     with {:ok, %{content: stored}} = kept <- Crypto.decrypt_stored_content(note, dek) do
-      if BodyDrift.board_lost?(text, stored || "") do
-        emit(:stored, :blank_canvas, :canvas)
-        kept
-      else
-        derived(note, text, :canvas)
+      cond do
+        stored in [nil, ""] ->
+          emit(:stored, :unprojected, :canvas)
+          kept
+
+        BodyDrift.board_lost?(text, stored) ->
+          emit(:stored, :blank_canvas, :canvas)
+          kept
+
+        true ->
+          derived(note, text, :canvas)
       end
     end
   end
 
-  defp derive(note, dek) do
-    with {:kind, kind} when kind in [:text, :canvas] <- {:kind, kind_of(note, dek)},
+  @doc """
+  `{:ok, text, kind}` derived from `note`'s state alone, or `{:fallback,
+  reason, kind}` (the moduledoc's reasons). The one derive that reads and
+  `Engram.Notes.BodyWrite` share, so a save drops its text only when a read
+  gives it back.
+  """
+  @spec derive(Note.t(), <<_::256>>) ::
+          {:ok, String.t(), :text | :canvas} | {:fallback, atom(), :text | :canvas | :other}
+  def derive(note, dek) do
+    {note, kind} =
+      case BodyStamp.decode(note.content_ciphertext) do
+        # Written with the AAD-bound version, on rows whose select may not
+        # name `dek_version`; its kind needs no path.
+        {:ok, kind, _bytes} -> {%{note | dek_version: Crypto.row_version_aad_bound()}, kind}
+        :error -> {note, kind_of(note, dek)}
+      end
+
+    with {:kind, kind} when kind in [:text, :canvas] <- {:kind, kind},
          {:state, {:ok, state}, _} when is_binary(state) <-
            {:state, Crypto.decrypt_crdt_state_under(note, dek), kind},
          {:derive, {:ok, text, _clients}, _} <-

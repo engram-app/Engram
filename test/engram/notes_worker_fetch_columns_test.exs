@@ -1,6 +1,10 @@
 defmodule Engram.NotesWorkerFetchColumnsTest do
   # Guard: the worker note fetch does not read CRDT state.
   #
+  # The SQL names the state inside a CASE that reads it only for a row whose
+  # text is stored nowhere else (`Engram.Notes.BodyStamp`), so the guard is on
+  # what a row that stores its text loads: nothing.
+  #
   # `fetch_note_for_worker/1,2` feeds EmbedNote, RefreshKeywordVectors
   # and ExtractNoteLinks' legacy (no-tenant) path.
   # None of them reads `crdt_state_*`: embedding and keywords use the decrypted
@@ -13,7 +17,6 @@ defmodule Engram.NotesWorkerFetchColumnsTest do
 
   alias Engram.Notes
   alias Engram.Notes.Note
-  alias Engram.QueryRecorder
 
   setup do
     user = insert(:user)
@@ -27,35 +30,25 @@ defmodule Engram.NotesWorkerFetchColumnsTest do
     %{user: user, note: note}
   end
 
-  defp note_selects(queries) do
-    me = self()
-    for %{sql: sql, pid: ^me} <- queries, sql =~ ~s(FROM "notes"), do: sql
-  end
-
-  test "the tenant fetch selects no crdt_state", %{user: u, note: note} do
-    {{:ok, %Note{} = fetched}, queries} =
-      QueryRecorder.record(fn -> Notes.fetch_note_for_worker(note.id, u.id) end)
-
-    sqls = note_selects(queries)
-    assert sqls != [], QueryRecorder.format(queries)
-    for sql <- sqls, do: refute(sql =~ "crdt_state", sql)
+  test "the tenant fetch loads no crdt_state", %{user: u, note: note} do
+    assert {:ok, %Note{} = fetched} = Notes.fetch_note_for_worker(note.id, u.id)
+    assert Engram.Fixtures.raw_note!(note.id).crdt_state_ciphertext, "precondition: has state"
+    assert is_nil(fetched.crdt_state_ciphertext) and is_nil(fetched.crdt_state_nonce)
 
     assert fetched.id == note.id
     assert fetched.content_hash == note.content_hash
     assert {:ok, %{content: "hello"}} = Engram.Crypto.maybe_decrypt_note_fields(fetched, u)
   end
 
-  test "the legacy fetch selects no crdt_state, and authoritative_content still resolves", %{
+  test "the legacy fetch loads no crdt_state, and authoritative_content still resolves", %{
     user: u,
     note: note
   } do
     stored = Engram.Fixtures.raw_note!(note.id)
     assert stored.crdt_state_ciphertext, "precondition: the note has CRDT state"
 
-    {{:ok, %Note{} = fetched}, queries} =
-      QueryRecorder.record(fn -> Notes.fetch_note_for_worker(note.id) end)
-
-    for sql <- note_selects(queries), do: refute(sql =~ "crdt_state", sql)
+    assert {:ok, %Note{} = fetched} = Notes.fetch_note_for_worker(note.id)
+    assert is_nil(fetched.crdt_state_ciphertext) and is_nil(fetched.crdt_state_nonce)
 
     {:ok, decrypted} = Engram.Crypto.maybe_decrypt_note_fields(fetched, u)
     assert {:ok, "hello"} = Notes.authoritative_content(u, decrypted)

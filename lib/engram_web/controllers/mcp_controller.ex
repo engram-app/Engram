@@ -1250,9 +1250,22 @@ defmodule EngramWeb.McpController do
 
     case invalid do
       [] -> :ok
-      _ -> {:error, tool.name, "Invalid or missing argument(s): #{Enum.join(invalid, ", ")}"}
+      _ -> {:error, tool.name, invalid_argument_message(tool.name, invalid, args)}
     end
   end
+
+  # ChatGPT, not the model, turns a chosen file into an object with a
+  # download link, and sometimes it does not: a bare ID or name arrives. The
+  # model cannot fix that by correcting `files`, so say what can be done.
+  defp invalid_argument_message("import_chat_files", ["files"], %{"files" => files} = args)
+       when is_list(files) do
+    if Enum.any?(files, &is_binary/1),
+      do: Handlers.unlinked_chat_files_message(),
+      else: invalid_argument_message(nil, ["files"], args)
+  end
+
+  defp invalid_argument_message(_name, invalid, _args),
+    do: "Invalid or missing argument(s): #{Enum.join(invalid, ", ")}"
 
   # Coerces a whole-number float (e.g. `2.0`) into a real integer for any
   # property whose schema declares `"type" => "integer"`, so handlers that

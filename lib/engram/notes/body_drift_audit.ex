@@ -47,16 +47,17 @@ defmodule Engram.Notes.BodyDriftAudit do
       value of: the first less the second is gone for good with the next save.
       `properties_unreadable`: notes whose properties differ and cannot be read
       whole on both sides, so they are in none of these.
-    * `canvas_shown_empty`: canvases with a card in the stored body that a
-      device shows with none: the state lacks them, or holds them only as the
-      text the old REST path wrote. Counted whatever the class, or
-      `:canvas_format_only` would hide the second kind. While the count is
+    * `canvas_shown_empty`: canvases with a card in either copy that a device
+      shows with none: the state lacks them, or holds them only as the text the
+      old REST path wrote. Counted whatever the class, or `:canvas_format_only`
+      and `:canvas_never_stored` would hide the second kind. While the count is
       under #{200}, one that fails no gate logs `body drift audit canvas shown
       empty` with its `note_hmac`.
     * `at_risk`: every note a save may drop something of
       (`Engram.Notes.DriftReason`). At risk, not lost: what a user deleted
       before the body caught up looks the same.
-    * None of these is a gate: each such note already fails one.
+    * None of these is a gate: each such note already fails one, but for a
+      board only `canvas_shown_empty` counts.
     * `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
       `frontmatter_lost_number_text`, `frontmatter_lost_other_text`: notes,
       tail or not, whose YAML comment, other value of a repeated key, number
@@ -69,8 +70,11 @@ defmodule Engram.Notes.BodyDriftAudit do
       before the read switch (item 6).
     * `not_projectable` / `empty`: live notes with nothing to compare (kept in
       `content_ct`, or no state and no body).
+    * `state_only`: notes saved with no stored text (B3, `BodyStamp`), whose
+      state was read: one copy, nothing to compare. One whose state gives no
+      text is in `errors`.
     * `live`: every live note at the end of the walk (0 before). Each scanned
-      note is in exactly one of `compared`, `tail`, `tail_only`,
+      note is in exactly one of `compared`, `tail`, `tail_only`, `state_only`,
       `not_projectable`, `empty`, `null_state_with_content` and `errors`.
     * `errors`: reason => count (`:decrypt`, `:unsafe`, `:undecodable`,
       `:owner_missing`, `:no_path` when neither path nor name gives one, so
@@ -157,7 +161,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   alias Engram.Crypto.HMAC
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{BodyDrift, BodyShadow, CanvasCodec, CrdtBridge, CrdtPersistence, CrdtText}
+  alias Engram.Notes.{BodyDrift, BodyShadow, BodyStamp, CanvasCodec, CrdtBridge}
+  alias Engram.Notes.{CrdtPersistence, CrdtText}
   alias Engram.Notes.{CrdtUpdateLog, DriftedBody, DriftReason, LeftoverProperties}
   alias Engram.Notes.{Location, Note, NoteScan}
   alias Engram.Repo
@@ -327,6 +332,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       frontmatter_lost_repeated_key: 0,
       frontmatter_lost_number_text: 0,
       frontmatter_lost_other_text: 0,
+      state_only: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{}
@@ -527,7 +533,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     with {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)),
          plain = Location.with_keyless_path(user, plain),
-         {:ok, outcome} <- compare_note(plain, state, tail?, note.id),
+         {:ok, outcome} <- compare_note(plain, state, tail?),
          {:ok, outcome} <- cause_facts(outcome, plain, user) do
       # The text stops here: what is tallied runs outside `NoteScan.safe/1`,
       # and an error there is stored with its arguments.
@@ -608,9 +614,11 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp leftovers(acc, _outcome, _note), do: acc
 
   # No path, no kind: a markdown note would pass as "not projectable".
-  defp compare_note(%Note{path: nil}, _state, _tail?, _note_id), do: {:error, :no_path}
+  defp compare_note(%Note{path: nil}, _state, _tail?), do: {:error, :no_path}
 
-  defp compare_note(%Note{} = plain, state, tail?, note_id) do
+  defp compare_note(%Note{} = plain, state, tail?) do
+    # B3: `content` came from the state too, so it would count as a match.
+    state_only? = BodyStamp.stamped?(plain.content_ciphertext)
     content = plain.content || ""
     kind = CrdtText.kind(plain.path)
 
@@ -621,7 +629,9 @@ defmodule Engram.Notes.BodyDriftAudit do
       bucket: size_bucket(byte_size(content))
     }
 
-    compare(base, kind, state, tail?, content, note_id)
+    if state_only?,
+      do: {:ok, Map.put(base, :class, :state_only)},
+      else: compare(base, kind, state, tail?, plain)
   end
 
   defp age(created) do
@@ -632,18 +642,20 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp decrypt({:ok, value}), do: {:ok, value}
   defp decrypt(_), do: {:error, :decrypt}
 
-  defp compare(base, kind, state, tail?, content, note_id) do
-    case BodyDrift.uncompared(kind, state, tail?, content) do
-      nil -> derive_compare(base, kind, state, tail?, content, note_id)
+  defp compare(base, kind, state, tail?, plain) do
+    case BodyDrift.uncompared(kind, state, tail?, plain.content || "") do
+      nil -> derive_compare(base, kind, state, tail?, plain)
       class -> {:ok, Map.put(base, :class, class)}
     end
   end
 
-  defp derive_compare(base, kind, state, tail?, content, note_id) do
+  defp derive_compare(base, kind, state, tail?, plain) do
+    content = plain.content || ""
     Process.delete({__MODULE__, :peak})
     t0 = System.monotonic_time(:microsecond)
 
-    with {:ok, class, text, clients} <- BodyDrift.derive_classify(kind, state, content, note_id) do
+    with {:ok, class, text, clients} <-
+           BodyDrift.derive_classify(kind, state, content, plain.id, plain.version) do
       us = System.monotonic_time(:microsecond) - t0
       peak = Process.get({__MODULE__, :peak}, 0)
 
@@ -699,6 +711,9 @@ defmodule Engram.Notes.BodyDriftAudit do
 
       :tail_only ->
         %{acc | tail_only: acc.tail_only + 1}
+
+      :state_only ->
+        bump(acc, :state_only)
 
       :null_state_with_content ->
         gate(acc, :null_state_with_content, o, note_id)
@@ -772,8 +787,10 @@ defmodule Engram.Notes.BodyDriftAudit do
     )
   end
 
-  defp shown_empty?(why),
-    do: Map.get(why, :device_empty, false) and why.nodes_body + why.edges_body > 0
+  defp shown_empty?(why) do
+    Map.get(why, :device_empty, false) and
+      why.nodes_body + why.edges_body + why.nodes_state + why.edges_state > 0
+  end
 
   # No gate names these boards, so a repaired one could not be traced. A note
   # that fails a gate says `device_empty` on that line.
@@ -1007,7 +1024,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   defp snapshot_tally(acc, more) do
     acc
-    |> Map.take(@counters ++ more)
+    |> Map.take([:state_only | @counters] ++ more)
     |> Map.new(fn {key, n} -> {to_string(key), n} end)
     |> Map.merge(%{
       "tail" => by_label(acc.tail),
@@ -1053,6 +1070,9 @@ defmodule Engram.Notes.BodyDriftAudit do
     acc
     |> Map.merge(Map.new(@counters ++ more, &{&1, Map.fetch!(snapshot, to_string(&1))}))
     |> Map.merge(%{
+      # Not in `@counters`: a run from before the count met no such note, so
+      # it is not dropped as an older build's (`complete?/1`).
+      state_only: Map.get(snapshot, "state_only", 0),
       tail: Map.new(@tail, &{&1, Map.fetch!(snapshot["tail"], to_string(&1))}),
       # Labels stay strings: `by_label/1` merges them with this hop's atoms.
       classes: snapshot["classes"],
@@ -1114,7 +1134,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   @trashed_keys Map.new(
                   ~w(scanned compared matched mismatched unexplained tail_matched
-                     tail_mismatched tail_unexplained tail_only not_projectable empty null_state
+                     tail_mismatched tail_unexplained tail_only state_only not_projectable empty null_state
                      canvas_blank_with_body frontmatter_lost_comment
                      frontmatter_lost_repeated_key frontmatter_lost_number_text
                      frontmatter_lost_other_text unreadable classes drift_reasons
@@ -1136,6 +1156,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       tail_mismatched: snapshot["tail"]["mismatched"],
       tail_unexplained: tail_unexplained(snapshot),
       tail_only: snapshot["tail_only"],
+      state_only: Map.get(snapshot, "state_only", 0),
       not_projectable: snapshot["not_projectable"],
       empty: snapshot["empty"],
       null_state: snapshot["null_state_with_content"],

@@ -69,6 +69,20 @@ kill switch of the history copy a save makes before it replaces text only the
 stored body holds (`Engram.Notes.DriftedBody`). A failed copy refuses the save:
 watch `engram_prom_ex_notes_drifted_body_total{result="failed"}`.
 
+`body_write_stop` (boolean, default OFF, DB row fallback on self-host) makes a
+save store a short stamp instead of the note's text when the CRDT state being
+stored gives exactly that text back (`Engram.Notes.BodyWrite`,
+`Engram.Notes.BodyStamp`). Inert unless `body_from_state` is on.
+
+- Before turning it on: the rollback floor is at the first release that holds
+  `BodyStamp` (an older one answers an error for such a note and its key
+  rotation stops), and the body audit's gates are 0.
+- Watch `engram_prom_ex_notes_body_write_*` (`stored`, `reason`, `kind`).
+- Off: the next save of each note stores its text again. Rows saved meanwhile
+  keep their stamp and still read from the state.
+- The engram-infra `service_flags/schema.json` needs the property first. That
+  PR waits for the floor raise, so prod and staging cannot set the switch before it.
+
 `body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
 stored note body not proven equal to what the CRDT state projects into version
 history, encrypted as it is, live and trashed notes alike
@@ -201,8 +215,14 @@ flip PR.
   number. Before 0.122.0 we wrote it so. A result stored before this class
   existed reads 0 here and counts such notes as `unexplained`.
 - A canvas with the same data in other JSON is `canvas_format_only`, no gate.
-  `canvas_shown_empty`: canvases with cards that a device shows with none.
-  With `canvas_shape_heal` off it is the only count of a board the state holds
+- A canvas whose stored copy is empty while the CRDT copy has a board, or
+  top-level keys such as `metadata`, is `canvas_never_stored`, no gate, if the
+  row is at its first version: an old plugin checkpoint never wrote the stored
+  copy, and the CRDT copy holds all there is. Saved since, the empty copy may be
+  a save's, so it stays `unexplained` (`body_never_written`). A result stored by
+  a build before this class counts both as `unexplained`.
+- `canvas_shown_empty`: canvases with cards, in either copy, that a device shows
+  with none. With `canvas_shape_heal` off it is the only count of a board the state holds
   just as old text.
 - The parsed frontmatter is equal in all four `frontmatter_lost_*`, but the
   stored YAML holds text the CRDT does not. `comment`: a `#` comment.
@@ -240,7 +260,8 @@ flip PR.
   until the last old node is gone. Read-only, but judge only the last `done`.
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
-  compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +
+  compared) + `tail_only` (no state and no stored body) +
+  `state_only` (saved without a stored body, `body_write_stop`) + `not_projectable` + `empty` +
   `null_state_with_content` + `errors`; the same for `trashed_*`.
 
 `body_audit_leftovers` (boolean, default OFF, flags-only) makes the

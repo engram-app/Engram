@@ -56,7 +56,7 @@ defmodule Engram.Notes.BodyShadow do
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Notes
-  alias Engram.Notes.{BodyDrift, CrdtPersistence, CrdtText, Location, Note}
+  alias Engram.Notes.{BodyDrift, BodyStamp, CrdtPersistence, CrdtText, Location, Note}
   alias Engram.ServiceConfig
 
   require Logger
@@ -136,7 +136,14 @@ defmodule Engram.Notes.BodyShadow do
          {:ok, state} <- Crypto.decrypt_crdt_state(raw, user) do
       plain = Location.with_keyless_path(user, plain)
       kind = CrdtText.kind(plain.path)
-      class = classify(kind, state, tail?, plain.content || "", note_id)
+
+      # A row that stores no text has nothing to compare: `plain` came from
+      # the state too, and would count as a match.
+      class =
+        if BodyStamp.stamped?(raw.content_ciphertext),
+          do: :state_only,
+          else: classify(kind, state, tail?, plain)
+
       if kind && state && tail?, do: derive_tail(user, note_id, state, tail, kind)
       {class, kind || :other, tail?}
     else
@@ -145,15 +152,15 @@ defmodule Engram.Notes.BodyShadow do
   end
 
   # The audit's rules (`BodyDrift.uncompared/4`): no state is not a compare.
-  defp classify(kind, state, tail?, content, note_id) do
-    case BodyDrift.uncompared(kind, state, tail?, content) do
-      nil -> derive_classify(kind, state, content, note_id)
+  defp classify(kind, state, tail?, plain) do
+    case BodyDrift.uncompared(kind, state, tail?, plain.content || "") do
+      nil -> derive_classify(kind, state, plain)
       class -> class
     end
   end
 
-  defp derive_classify(kind, state, content, note_id) do
-    case BodyDrift.derive_classify(kind, state, content, note_id) do
+  defp derive_classify(kind, state, %Note{} = plain) do
+    case BodyDrift.derive_classify(kind, state, plain.content || "", plain.id, plain.version) do
       {:ok, class, _text, _clients} -> class
       {:error, reason} -> reason
     end

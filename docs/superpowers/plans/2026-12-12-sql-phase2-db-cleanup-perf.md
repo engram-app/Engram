@@ -126,6 +126,11 @@ item 4), so B4 cannot drop the column outright while any exist: it NULLs
 the projectable rows and the repack reclaims them, or the column stays
 until those kinds are projectable.
 
+**Audit gate for both B3 (T4c, #3038) and B4 (T5b, #3039), added 2026-12-21:**
+`tail_only` in the prod drift audit is 0, or every such note is explained. A
+note with update-log rows and no CRDT state counts there, and its only copy can
+be in `content_ct` while every other audit count reads 0.
+
 If the B0 bench or any B gate fails, T3d, T4c and T5 drop out and the rest
 of the train ships unchanged (spec section 3 lists the alternatives).
 

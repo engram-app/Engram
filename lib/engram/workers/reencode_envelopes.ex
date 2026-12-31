@@ -403,11 +403,17 @@ defmodule Engram.Workers.ReencodeEnvelopes do
           ^NoteBody.byte_length(body) > 16 and ^in_step
       )
 
+    legacy = if body == :content, do: dynamic(^legacy and ^not_stamped()), else: legacy
+
     Note
     |> NoteBody.join()
     |> where(^legacy)
     |> body_with_bound_aad(name)
   end
+
+  # A `BodyStamp` is no envelope. The row's flag is no help when its CRDT state
+  # is the format 0 one, and `byte_length/1` is the size the text had.
+  defp not_stamped, do: dynamic(not coalesce(^NoteBody.stamped(), false))
 
   defp body_with_bound_aad(query, :notes_content),
     do: where(query, [n], n.dek_version >= ^Crypto.row_version_aad_bound())
@@ -514,7 +520,7 @@ defmodule Engram.Workers.ReencodeEnvelopes do
   defp envelope_select(%{schema: Note}, key, aad_id, ct, nonce) do
     Map.merge(
       %{id: dynamic([r], field(r, ^key)), aad_id: dynamic([r], field(r, ^aad_id))},
-      Map.new(NoteBody.fields([ct, nonce]), fn
+      Map.new(NoteBody.fields([ct, nonce]) |> Map.take([ct, nonce]), fn
         {^ct, expr} -> {:ct, expr}
         {^nonce, expr} -> {:nonce, expr}
       end)

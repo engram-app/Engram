@@ -3801,6 +3801,19 @@ defmodule Engram.MCP.Handlers do
       else: "Call upload_attachment with source \"agent\" for the other way to upload."
   end
 
+  @doc """
+  What to do when `import_chat_files` got file IDs or names in place of file
+  objects: the server cannot turn either into a download.
+  """
+  @spec unlinked_chat_files_message() :: String.t()
+  def unlinked_chat_files_message do
+    "files: these are file IDs or names without download links, so Engram cannot fetch them. " <>
+      "Sending the same values again will not help. Only ChatGPT fills `files` from a chat: there, " <>
+      "ask the user to attach the files to a message in this chat, then import them from there. " <>
+      "If that fails too, or in any other app: " <>
+      upload_link_pointer()
+  end
+
   # Polls the import's results until every file ended or the wait is over
   # (`:remote_import_wait_ms`, default 20 s), once a second.
   defp await_import(user, vault, link, files) do

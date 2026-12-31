@@ -52,6 +52,7 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Jobs
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
+  alias Engram.Notes.BodyStamp
   alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Rebuild
@@ -873,7 +874,9 @@ defmodule Engram.Workers.EmbedNote do
   # The need a park records when the pass priced nothing: the one already
   # recorded, else the whole note (an upper bound).
   defp park_need(%Note{} = note),
-    do: note.embed_budget_need || UsageMeters.estimate_tokens(note.content_ciphertext || "")
+    do:
+      note.embed_budget_need ||
+        UsageMeters.estimate_tokens(BodyStamp.stored_bytes(note.content_ciphertext))
 
   # Logged once, when a note joins the queue, not on every pass that finds it
   # still waiting.
