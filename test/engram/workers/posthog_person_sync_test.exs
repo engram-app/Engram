@@ -189,8 +189,10 @@ defmodule Engram.Workers.PostHogPersonSyncTest do
     u = insert(:user, email: "sizes@example.com")
     many = insert(:vault, user: u)
     heavy = insert(:vault, user: u)
-    for _ <- 1..3, do: insert(:note, user: u, vault: many, content_ciphertext: "ab")
-    insert(:note, user: u, vault: heavy, content_ciphertext: "abcdef")
+    # A real ciphertext is its text plus a 16-byte tag, never shorter.
+    ct = &String.duplicate("x", 16 + &1)
+    for _ <- 1..3, do: insert(:note, user: u, vault: many, content_ciphertext: ct.(2))
+    insert(:note, user: u, vault: heavy, content_ciphertext: ct.(6))
     insert(:attachment, user: u, vault: heavy, size_bytes: 100)
 
     assert :ok = perform_job(PostHogPersonSync, %{})
@@ -198,9 +200,9 @@ defmodule Engram.Workers.PostHogPersonSyncTest do
 
     set = person(batch, "sizes@example.com")["properties"]["$set"]
     assert set["total_notes"] == 4
-    assert set["total_note_bytes"] == 12
+    assert set["total_note_bytes"] == 3 * 18 + 22
     assert set["largest_vault_notes"] == 3
-    assert set["largest_vault_bytes"] == 106
+    assert set["largest_vault_bytes"] == 122
   end
 
   test "a lapsed paid subscription reads as free" do

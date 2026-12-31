@@ -46,6 +46,7 @@ defmodule Engram.Notes.DriftedBody do
   alias Engram.Notes.{
     BodyDrift,
     BodyRead,
+    BodyStamp,
     CrdtText,
     LineEndings,
     Location,
@@ -83,10 +84,18 @@ defmodule Engram.Notes.DriftedBody do
 
   defp on?, do: ServiceConfig.get(:drifted_body_copy, true) != false
 
-  @doc "The verdict for a row whose state or key could not be read: keep its body."
+  @doc """
+  The verdict for a row whose state or key could not be read: keep its body.
+  One whose text is only in its state (`BodyStamp`) has none to keep.
+  """
   @spec unjudged(Note.t()) :: verdict()
-  def unjudged(%Note{} = note),
-    do: if(on?(), do: {:keep, with_stored_body(note), note.content_hash}, else: :clean)
+  def unjudged(%Note{} = note) do
+    note = if on?(), do: with_stored_body(note)
+
+    if note == nil or BodyStamp.stamped?(note.content_ciphertext),
+      do: :clean,
+      else: {:keep, note, note.content_hash}
+  end
 
   defp kind(nil), do: :unknown
   defp kind(path), do: CrdtText.kind(path)
@@ -140,6 +149,10 @@ defmodule Engram.Notes.DriftedBody do
   defp compare_stored(%Note{content_ciphertext: ct} = note, text, kind, user, key)
        when is_binary(ct) do
     cond do
+      # The text is only in the state, which the save merges into.
+      BodyStamp.stamped?(ct) ->
+        :clean
+
       # The bare tag: an empty body, nothing to keep.
       byte_size(ct) <= Envelope.tag_bytes() ->
         :clean
@@ -228,6 +241,8 @@ defmodule Engram.Notes.DriftedBody do
     kind = kind(note.path)
 
     cond do
+      # No stored text (`BodyStamp`): `stored` is what the state just gave.
+      BodyStamp.stamped?(note.content_ciphertext) -> :equal
       kind == :unknown -> :no_path
       kind == nil -> :other_file
       is_nil(note.crdt_state_ciphertext) -> :no_state

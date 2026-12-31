@@ -31,6 +31,9 @@ defmodule Engram.Notes.NoteBody do
   its nonce (no app writer does; a restore or a hand edit could) goes
   unseen. Reading the bytes would de-TOAST every body on every check.
 
+  `content_ct` holds a short stamp instead of the text once a note is
+  stored once (body-once B3): `Engram.Notes.BodyStamp`.
+
   `content_ct` / `crdt_ct` hold `nonce || ciphertext`
   (`Engram.Crypto.Envelope.split_merged/1`). The read splits them back in
   SQL, so a loaded `%Note{}` carries the same `{ciphertext, nonce}` pair the
@@ -71,7 +74,7 @@ defmodule Engram.Notes.NoteBody do
 
   import Ecto.Query
 
-  alias Engram.Notes.Note
+  alias Engram.Notes.{BodyStamp, Note}
   alias Engram.Repo
 
   @primary_key {:note_id, :binary_id, autogenerate: false}
@@ -517,9 +520,40 @@ defmodule Engram.Notes.NoteBody do
   @doc """
   `%{field => expression}` for body `fields`, for a `select_merge` on a
   query that went through `join/1`.
+
+  A list with the content but not the CRDT state also selects the state of
+  a row whose text is only there (`Engram.Notes.BodyStamp`), and NULL for
+  every other row (its state is not read), so no read of a body can load a
+  stamp without what it stands for.
   """
   @spec fields([atom()]) :: %{atom() => Ecto.Query.dynamic_expr()}
-  def fields(fields), do: Map.new(fields, &{&1, field_expr(&1)})
+  def fields(fields) do
+    exprs = Map.new(fields, &{&1, field_expr(&1)})
+
+    if :content_ciphertext in fields and :crdt_state_ciphertext not in fields,
+      do: Map.merge(stamped_state(), exprs),
+      else: exprs
+  end
+
+  defp stamped_state do
+    for f <- [:crdt_state_ciphertext, :crdt_state_nonce], into: %{} do
+      {f,
+       dynamic(
+         [note_body: b],
+         type(fragment("CASE WHEN ? THEN ? END", ^stamped(), ^field_expr(f)), :binary)
+       )}
+    end
+  end
+
+  @stamped_bytes BodyStamp.merged_bytes()
+
+  @doc """
+  Whether a row's `content_ct` is a `BodyStamp`, not text, for a query
+  through `join/1`; NULL without a body. Reads the varlena header only.
+  """
+  @spec stamped() :: Ecto.Query.dynamic_expr()
+  def stamped,
+    do: dynamic([note_body: b], fragment("octet_length(?) = ?", b.content_ct, ^@stamped_bytes))
 
   @doc """
   `crdt_head` as `fields([:crdt_head])` reads it, for a whole-vault read
@@ -647,24 +681,52 @@ defmodule Engram.Notes.NoteBody do
   @doc """
   The byte length of a note's content (`:content`) or CRDT state (`:crdt`)
   ciphertext, from its body row (less the merged nonce field), 0 when it
-  has none. `octet_length` reads the varlena header, so nothing is
-  de-TOASTed. For byte budgets and size metrics on a query through `join/1`.
+  has none. The content's comes from the stored size column
+  (`content_bytes`, plus the 16-byte tag it leaves out), which holds for a
+  row whose text is only in its state (`Engram.Notes.BodyStamp`); a row
+  `NoteSizes` has not filled yet is measured. `octet_length` reads the
+  varlena header, so nothing is de-TOASTed. For byte budgets and size
+  metrics on a query through `join/1`.
   """
   @spec byte_length(:content | :crdt) :: Ecto.Query.dynamic_expr()
-  def byte_length(:content), do: length_expr(:content_ct)
+  def byte_length(:content) do
+    dynamic(
+      [note_body: b],
+      fragment("coalesce(? + 16, octet_length(?) - 13, 0)", b.content_bytes, b.content_ct)
+    )
+  end
+
   def byte_length(:crdt), do: length_expr(:crdt_ct)
 
   @doc """
-  The stored bytes a read selecting `fields` loads for its body: the
-  content ciphertext, plus the CRDT state when `fields` selects it (the B2
-  body read, `Engram.Notes.BodyRead.fields/1`). For page byte budgets, so
-  the budget measures what the page reads.
+  What one note counts against a page byte budget when a read selects
+  `fields`: the larger of its stored text size (`byte_length/1`, the size
+  column) and the CRDT state the read loads (the B2 body read, or a row
+  whose text is only in its state). Not their sum: that halved every page
+  while B2 is on (#3098 review). Until its next save stamps it, a row that
+  stores both can load up to twice what it counts.
   """
   @spec read_length([atom()]) :: Ecto.Query.dynamic_expr()
-  def read_length(fields) do
+  def read_length(fields),
+    do: dynamic(fragment("greatest(?, ?)", ^byte_length(:content), ^loaded_state(fields)))
+
+  @doc """
+  The body bytes a read selecting the content and `fields` really loads for
+  one note: the ciphertext as stored, plus the CRDT state when `fields`
+  selects it or the row's text is only there. For a pass that must bound the
+  bytes it holds (a DEK rotation); page budgets use `read_length/1`.
+  """
+  @spec loaded_length([atom()]) :: Ecto.Query.dynamic_expr()
+  def loaded_length(fields),
+    do: dynamic(^length_expr(:content_ct) + coalesce(^loaded_state(fields), 0))
+
+  # The state's bytes when a read of `fields` loads it, else NULL.
+  defp loaded_state(fields) do
+    state = byte_length(:crdt)
+
     if :crdt_state_ciphertext in fields,
-      do: dynamic(^length_expr(:content_ct) + ^length_expr(:crdt_ct)),
-      else: length_expr(:content_ct)
+      do: state,
+      else: dynamic(fragment("CASE WHEN ? THEN ? END", ^stamped(), ^state))
   end
 
   defp length_expr(body),

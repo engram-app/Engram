@@ -72,7 +72,13 @@ defmodule Engram.PromEx.Notes do
     * `[:engram, :notes, :body_read]`: `%{count: 1}`, metadata `%{source,
       reason, kind}`. One body read while the B2 switch is on
       (`Engram.Notes.BodyRead`): `source="state"` derived from the CRDT
-      state, `source="stored"` fell back to `content_ct`, by reason.
+      state, `source="stored"` fell back to `content_ct`, by reason,
+      `source="unreadable"` had no stored text to fall back to (alert on it).
+
+    * `[:engram, :notes, :body_write]`: `%{count: 1}`, metadata `%{stored,
+      reason, kind}`. One save of note text while the B3 write stop is on
+      (`Engram.Notes.BodyWrite`): `stored="state"` once, `stored="both"`
+      kept `content_ct`, by reason.
 
     * `[:engram, :notes, :body_audit]`: the flag-run full body audit's
       cumulative counts and `completed` (0 or 1), no metadata
@@ -121,6 +127,7 @@ defmodule Engram.PromEx.Notes do
       `BodyKeepRun.measurements/0`: no tags, valid as those are.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
+    * `engram_prom_ex_notes_body_write_total`: tags `[:stored, :reason, :kind]`.
 
   Also declared in `EngramWeb.Telemetry.metrics/0`, but that list feeds
   LiveDashboard only — this plugin is what puts it on the scraped `/metrics`
@@ -151,6 +158,7 @@ defmodule Engram.PromEx.Notes do
   @body_audit_leftovers_event [:engram, :notes, :body_audit_leftovers]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
   @body_read_event [:engram, :notes, :body_read]
+  @body_write_event [:engram, :notes, :body_write]
 
   @impl true
   def event_metrics(opts) do
@@ -255,6 +263,13 @@ defmodule Engram.PromEx.Notes do
           measurement: :count,
           description: "Flag-run body audit: unexplained notes by reason, cumulative.",
           tags: [:scope, :kind, :reason, :age]
+        ),
+        counter(
+          metric_prefix ++ [:body_write, :total],
+          event_name: @body_write_event,
+          description:
+            "B3 note text saves: stored only in the CRDT state, or in both columns by reason.",
+          tags: [:stored, :reason, :kind]
         ),
         sum(
           metric_prefix ++ [:crdt_derive_bad_rows, :total],

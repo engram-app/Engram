@@ -12,7 +12,7 @@ defmodule Engram.Notes.BodyDriftAuditCountsTest do
   alias Engram.Notes.{BodyDriftAudit, CrdtBridge, CrdtRegistry, CrdtUpdateLog}
 
   @zeros ~w(live gone total met_total total_end counted_under_pressure
-            mismatched unexplained tail_only null_state_with_content not_projectable empty
+            mismatched unexplained tail_only state_only null_state_with_content not_projectable empty
             canvas_blank_with_body frontmatter_lost_comment frontmatter_lost_repeated_key
             frontmatter_lost_number_text frontmatter_lost_other_text at_risk canvas_shown_empty
             canvas_board_only_in_body canvas_board_beside_keys canvas_cards_only_in_body

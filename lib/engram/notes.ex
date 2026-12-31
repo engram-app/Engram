@@ -28,6 +28,7 @@ defmodule Engram.Notes do
   alias Engram.Notes.{
     BodyDrift,
     BodyRead,
+    BodyWrite,
     BulkRename,
     CanvasCodec,
     ChunkPoint,
@@ -1727,8 +1728,7 @@ defmodule Engram.Notes do
           :live
         )
         |> inject_frontmatter_fields(user, note_id, crdt.merged_text)
-        |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
-        |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
+        |> put_crdt_state(crdt, user, note_id, sanitized_path)
 
       changeset = Note.changeset(%Note{id: note_id}, phase_b)
 
@@ -3419,8 +3419,7 @@ defmodule Engram.Notes do
             crdt.tags
           )
           |> inject_frontmatter_fields(user, prior.id, crdt.merged_text)
-          |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
-          |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
+          |> put_crdt_state(crdt, user, prior.id, sanitized_path)
 
         # R6 outbox. A revived tombstone: the delete dropped its index
         # (embed hashes nulled, points gone), so it needs its jobs even when
@@ -4314,8 +4313,7 @@ defmodule Engram.Notes do
           existing
         )
         |> inject_frontmatter_fields(user, existing.id, crdt.merged_text)
-        |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
-        |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
+        |> put_crdt_state(crdt, user, existing.id, sanitized_path)
 
       {:ok,
        {Map.put(crdt, :drifted, drifted_body(existing, sanitized_path, crdt, user)), phase_b}}
@@ -4343,6 +4341,15 @@ defmodule Engram.Notes do
       # The merge read both a moment ago: refuse nothing, keep the body.
       _ -> DriftedBody.unjudged(existing)
     end
+  end
+
+  # The merged state onto the attrs, and with it the one decision whether
+  # the text is stored as well (`BodyWrite`). Create, move and rewrite.
+  defp put_crdt_state(attrs, crdt, user, note_id, path) do
+    attrs
+    |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
+    |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
+    |> BodyWrite.store(user, %{id: note_id, path: path, text: crdt.merged_text})
   end
 
   # Pin the write to the row pre-image the merge was computed against.
@@ -6540,6 +6547,7 @@ defmodule Engram.Notes do
   defp do_rename_note_inner({note, old_path}, user, new_path, new_folder, now, refs) do
     decrypted_note = decrypt_at(note, user, old_path)
     new_title = Helpers.extract_title(decrypted_note.content || "", new_path)
+    body = stored_body!(note, user)
 
     # T3.6 — rename converges the row to AAD-bound. We have content
     # and tags decrypted in memory already; re-encrypt them with the
@@ -6553,12 +6561,21 @@ defmodule Engram.Notes do
       full_aad_bound_kw(
         user,
         note.id,
-        stored_body!(note, user),
+        body,
         new_title,
         new_path,
         new_folder,
         decrypted_note.tags || []
       )
+      # The state is not rewritten: the row's own, which `rename_fence/1` pins.
+      # `body`, never the derived text: that always agrees with the state, and
+      # what only the stored body holds would be dropped.
+      |> BodyWrite.store(user, %{
+        id: note.id,
+        path: new_path,
+        text: body,
+        row: note
+      })
 
     seq = Engram.Vaults.next_seq!(note.vault_id)
     folder_ref = folder_ref_for(refs, user, note.vault_id, new_folder)
@@ -7900,9 +7917,8 @@ defmodule Engram.Notes do
     # never returned, so its body is never de-TOASTed. (This was a separate
     # probe transaction, 4 round trips per page.)
     #
-    # The page reads no CRDT state (`note_fields_without_crdt/0`) unless the B2
-    # body read is on, and the budget counts the state then
-    # (`NoteBody.read_length/1`), so it measures what is read.
+    # The budget counts the stored text size, or the CRDT state's when the page
+    # loads one that is larger (`NoteBody.read_length/1`).
     #
     # The budget bounds the STORED ciphertext read only. Stored size is NOT
     # the plaintext size (format 1 rows are zstd-compressed, so a few KB can

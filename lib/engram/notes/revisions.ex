@@ -9,9 +9,11 @@ defmodule Engram.Notes.Revisions do
   the note's first save after history shipped.
 
   When it does, the version being closed gets a copy of the note's OLD content
-  ciphertext (the outbox). Nothing is decrypted, and nothing touches storage:
-  it is bytes moving between two rows. `Engram.Workers.FinalizeRevision` moves
-  the copy to storage after commit.
+  ciphertext (the outbox). Nothing touches storage, and nothing is decrypted
+  unless the old text is only in the CRDT state (`Engram.Notes.BodyStamp`):
+  then it is derived and sealed here, and the outbox holds the same kind of
+  copy either way. `Engram.Workers.FinalizeRevision` moves the copy to
+  storage after commit.
 
   ## Why after the write, not before
 
@@ -43,12 +45,13 @@ defmodule Engram.Notes.Revisions do
   """
   import Ecto.Query
 
+  alias Engram.Accounts
   alias Engram.Accounts.User
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.Crypto.{Envelope, HMAC}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Helpers, Note, Revision}
+  alias Engram.Notes.{BodyStamp, Helpers, Note, Revision}
   alias Engram.{Repo, Storage}
 
   require Logger
@@ -481,18 +484,33 @@ defmodule Engram.Notes.Revisions do
 
   # The outbox copy: the note's own ciphertext, still bound to the notes AAD of
   # note_id, plus the AAD-format marker needed to decrypt it later.
+  # A row that stores no text gets its derived text sealed under that AAD.
   defp copy_of(existing) do
+    {ct, nonce} = old_envelope(existing)
+
     %{
-      pending_ciphertext: existing.content_ciphertext,
-      pending_nonce: existing.content_nonce,
+      pending_ciphertext: ct,
+      pending_nonce: nonce,
       pending_dek_version: existing.dek_version,
       content_hash: existing.content_hash
     }
   end
 
-  # An empty note encrypts to the bare AEAD tag. There is nothing to go back to.
+  # Only a version that closes pays the owner read and the derive. A text
+  # that cannot be derived raises: `record_write/4` logs it and keeps the save.
+  defp old_envelope(%Note{content_ciphertext: ct} = existing) do
+    if BodyStamp.stamped?(ct) do
+      {:ok, envelope} = Crypto.content_envelope(existing, Accounts.get_user!(existing.user_id))
+      envelope
+    else
+      {ct, existing.content_nonce}
+    end
+  end
+
+  # An empty note encrypts to the bare AEAD tag. There is nothing to go back
+  # to. (`BodyWrite` never stamps an empty text.)
   defp has_content?(%Note{content_ciphertext: ct}) when is_binary(ct),
-    do: byte_size(ct) > Envelope.tag_bytes()
+    do: BodyStamp.stored_bytes(ct) > Envelope.tag_bytes()
 
   defp has_content?(_), do: false
 
