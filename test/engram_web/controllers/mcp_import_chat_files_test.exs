@@ -346,6 +346,36 @@ defmodule EngramWeb.McpImportChatFilesTest do
     end
   end
 
+  test "file IDs sent without links get a way out, not a bare argument error", %{conn: conn} do
+    [linked] = files(1)
+
+    for sent <- [["file-SECRET"], [linked, "file-SECRET"]] do
+      conn_out =
+        conn
+        |> recycle()
+        |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => sent})
+
+      assert json_response(conn_out, 200)["result"]["isError"]
+      text = tool_text(conn_out)
+      assert text =~ "without download links"
+      assert text =~ "attach the files"
+      assert text =~ "upload_attachment"
+      refute text =~ "Invalid or missing argument"
+      refute text =~ "SECRET"
+    end
+
+    # Another bad argument keeps the error that names it.
+    text =
+      conn
+      |> recycle()
+      |> call_tool("import_chat_files", %{"files" => ["file-SECRET"]})
+      |> tool_text()
+
+    assert text =~ "Invalid or missing argument(s)"
+    assert text =~ "folder"
+    assert Repo.all(UploadLink, skip_tenant_check: true) == []
+  end
+
   test "the recorded shape never carries a caller's value or an unbounded name" do
     for item <- [
           %{"https://files.example/raw?sig=SECRET" => 1},
