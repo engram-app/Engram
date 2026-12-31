@@ -5,8 +5,10 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
   (Engram#3209). A doc with no board, and every row the feed sent as
   something else, stay as they were.
 
-  Every test runs with the B2 body read (`body_from_state`) off and on: the
-  switch must not change what the feed sends.
+  Every test runs with the B2 body read (`body_from_state`) off and on. The
+  switch may change two rows, both with a board in the state, "" stored and an
+  edit still in the tail: the board emptied there, or a card added there. On,
+  the feed sends those as of the last checkpoint.
   """
   use Engram.DataCase,
     async: false,
@@ -166,8 +168,9 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
       {:ok, update} = Yex.encode_state_as_update(doc, before)
       tail!(ctx, id, update)
 
-      # The one difference: on, the row reads as its state, so the feed is a
-      # checkpoint behind here, as it is for any stored board.
+      # On, the row reads as its state, so the feed is a checkpoint behind, as
+      # it is for any stored board. A card added in the tail is the other such
+      # case (below).
       if ctx.body_from_state,
         do: assert(node_ids(served(ctx, id)) == ["n1"]),
         else: assert(served(ctx, id) == "")
@@ -192,6 +195,24 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
         )
 
       assert node_ids(served(ctx, note.id)) == []
+    end
+  end
+
+  describe "a board the user added to" do
+    # On, the row reads as its state, so a card still in the tail is missing
+    # until the next checkpoint, as it is for any stored board.
+    test "a card added in the tail of a body that was never projected", ctx do
+      id = genesis!(ctx, "New.canvas")
+      doc = doc!([@board])
+      state!(ctx, id, encode!(doc))
+      before = Yex.encode_state_vector!(doc)
+      two = Jason.encode!(%{nodes: [%{id: "n1"}, %{id: "n2"}], edges: []})
+      :ok = CrdtBridge.ingest_for(doc, two, "New.canvas")
+      {:ok, update} = Yex.encode_state_as_update(doc, before)
+      tail!(ctx, id, update)
+
+      expected = if ctx.body_from_state, do: ["n1"], else: ["n1", "n2"]
+      assert node_ids(served(ctx, id)) == expected
     end
   end
 
