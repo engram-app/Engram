@@ -16,11 +16,11 @@ defmodule Engram.OAuth do
   alias Engram.Accounts
   alias Engram.Analytics.McpClient
   alias Engram.Crypto.OneTimeToken
-  alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Prune
   alias Engram.OAuth.{AuthorizationCode, Cimd, Client, RefreshToken, ReuseFacts}
   alias Engram.Repo
+  alias Engram.SecurityEvents
 
   require Logger
 
@@ -657,7 +657,17 @@ defmodule Engram.OAuth do
          :ok <- check_pkce_verifier(code_row, params["code_verifier"]),
          :ok <- check_unconsumed(code_row, opts[:user_agent]),
          {:ok, response} <- redeem_code(code_row, ip) do
-      announce_connection(code_row.user_id, code_row)
+      # The code and its tokens are committed, so nothing here may fail the
+      # exchange: a 500 makes the client retry the consumed code, and that
+      # replay revokes the family just minted. The code id is the family id.
+      SecurityEvents.app_connected(
+        code_row.user_id,
+        code_row.client_id,
+        code_row.id,
+        code_row.label,
+        code_row.redirect_uri
+      )
+
       {:ok, response}
     end
   end
@@ -708,23 +718,6 @@ defmodule Engram.OAuth do
         inserted
     end
   end
-
-  # The exchange is when a connection exists: the consent tab hands straight
-  # back to the client, so this is how the user hears about it. Everything it
-  # announces runs in `Engram.Workers.ConnectionCreated`; this only queues it.
-  # The code is consumed and the tokens minted by now, so nothing here may
-  # fail the exchange: a 500 makes the client retry the consumed code, and
-  # that replay revokes the family just minted. A failure is logged and the
-  # token is still returned. The code id is the token family id.
-  defp announce_connection(user_id, code_row) do
-    Jobs.never_fail("oauth_connection_announce_failed", fn ->
-      announcer().enqueue(user_id, code_row.client_id, code_row.id)
-    end)
-  end
-
-  # Test seam: a raising announcer proves the exchange survives one.
-  defp announcer,
-    do: Application.get_env(:engram, :connection_announcer, Engram.Workers.ConnectionCreated)
 
   @prior_connection_days 30
 
@@ -1063,8 +1056,9 @@ defmodule Engram.OAuth do
 
   `cause:` is required: why the grant ends (`revoke_cause()`). Each grant
   (family) this ends emits one `mcp_oauth_grant_revoked` after commit
-  (`track_ended/2`), once however many of the queries hit it; nothing when
-  no row was live.
+  (`track_ended/2`), and one line in the user's own access list
+  (`Engram.SecurityEvents`), once however many of the queries hit it; nothing
+  when no row was live.
 
   Returns the count and `{family_id, user_id}` per revoked row. The caller
   passes that list to `grants_changed/1`, once, after its other writes.
@@ -1105,7 +1099,9 @@ defmodule Engram.OAuth do
 
             {m, more} =
               Repo.update_all(
-                from(t in live, select: {t.family_id, t.user_id, t.client_id}),
+                from(t in live,
+                  select: {t.family_id, t.user_id, t.client_id, t.label, t.redirect_uri}
+                ),
                 [set: [revoked_at: DateTime.utc_now(:second)]],
                 opts
               )
@@ -1113,11 +1109,13 @@ defmodule Engram.OAuth do
             {n + m, rows ++ more}
           end)
 
-        :ok = track_ended(elem(result, 1), cause)
+        ended = result |> elem(1) |> Enum.uniq_by(&elem(&1, 0))
+        :ok = track_ended(ended, cause)
+        :ok = SecurityEvents.apps_revoked(ended)
         result
       end)
 
-    {n, Enum.map(revoked, fn {family_id, user_id, _client_id} -> {family_id, user_id} end)}
+    {n, Enum.map(revoked, fn {family_id, user_id, _, _, _} -> {family_id, user_id} end)}
   end
 
   # Reuse kills are reported where they are already counted
@@ -1126,15 +1124,14 @@ defmodule Engram.OAuth do
   defp track_ended(_revoked, cause) when cause in @kill_reasons, do: :ok
   defp track_ended([], _cause), do: :ok
 
-  defp track_ended(revoked, cause) do
-    grants = Enum.uniq_by(revoked, &elem(&1, 0))
+  defp track_ended(grants, cause) do
     families = length(grants)
 
     Repo.after_commit(fn ->
       labels =
         grants |> Enum.map(&elem(&1, 2)) |> Enum.uniq() |> Map.new(&{&1, client_family(&1)})
 
-      for {family_id, user_id, client_id} <- grants do
+      for {family_id, user_id, client_id, _label, _uri} <- grants do
         track_grant_revoked(user_id, family_id, cause, %{
           client: labels[client_id],
           families: families

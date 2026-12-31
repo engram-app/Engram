@@ -1312,6 +1312,19 @@ export default {
 	"this key": "이 키",
 	"This API key will stop working immediately and cannot be restored.":
 		"이 API 키는 즉시 작동을 멈추며 복구할 수 없습니다.",
+	"Recent access": "최근 사용 기록",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"지난 90일 동안 추가 또는 삭제된 항목입니다. 잘 모르겠다면 권한을 취소하세요.",
+	"Nothing yet.": "아직 없습니다.",
+	"Couldn't load recent access.": "최근 사용 기록을 불러오지 못했습니다.",
+	"Show more": "더 보기",
+	"App connected": "앱 연결됨",
+	"Device linked": "기기 연결됨",
+	"API key created": "API 키 생성됨",
+	"API key revoked": "API 키 취소됨",
+	"Device removed": "기기 삭제됨",
+	"App disconnected": "앱 연결 해제됨",
+	"Access changed": "접근 권한 변경됨",
 	"Close settings": "설정 닫기",
 	"Open settings sections": "설정 섹션 열기",
 	"Settings sections": "설정 섹션",
@@ -1386,7 +1399,6 @@ export default {
 		"휴지통을 비우는 중입니다. 이 작업은 몇 분 정도 걸릴 수 있습니다.",
 	"There are no deleted items.": "삭제된 항목이 없습니다.",
 	"Couldn't load the deleted items.": "삭제된 항목을 불러오지 못했습니다.",
-	"Show more": "더 보기",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"해당 폴더에 이미 같은 이름의 항목이 있습니다. 먼저 이름을 바꾸거나 이동하세요.",
 	"It was in the trash too long and can't be restored.":

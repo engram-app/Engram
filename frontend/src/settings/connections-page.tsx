@@ -28,6 +28,8 @@ import { notify } from "@/lib/notify";
 import { serverErrorMessage } from "@/lib/server-error";
 import { cn } from "@/lib/utils";
 import { SettingsSectionCard } from "@/settings/account/section-card";
+import { EmptyState } from "@/settings/empty-state";
+import { RecentAccess } from "@/settings/recent-access";
 import {
 	type Connection,
 	type CreatedApiKey,
@@ -375,16 +377,6 @@ function ConnectionCard({
 				)}
 			</dl>
 		</article>
-	);
-}
-
-// ── EmptyState ────────────────────────────────────────────────
-
-function EmptyState({ text }: { text: string }) {
-	return (
-		<section className="rounded-lg border-2 border-input border-dashed p-8 text-center">
-			<p className="text-muted-foreground text-sm">{text}</p>
-		</section>
 	);
 }
 
@@ -1129,6 +1121,8 @@ export default function ConnectionsPage() {
 					})
 				}
 			/>
+
+			<RecentAccess />
 
 			{editing ? (
 				<EditAccessModal

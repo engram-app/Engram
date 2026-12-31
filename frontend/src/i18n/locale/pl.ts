@@ -1422,6 +1422,19 @@ export default {
 	"this key": "ten klucz",
 	"This API key will stop working immediately and cannot be restored.":
 		"Ten klucz API przestanie działać natychmiast i nie można go odzyskać.",
+	"Recent access": "Ostatnie użycie",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Dodano lub usunięto w ciągu ostatnich 90 dni. Cofnij wszystko, czego nie rozpoznajesz.",
+	"Nothing yet.": "Jeszcze nic.",
+	"Couldn't load recent access.": "Nie można załadować ostatnich użyć.",
+	"Show more": "Pokaż więcej",
+	"App connected": "Aplikacja połączona",
+	"Device linked": "Urządzenie połączone",
+	"API key created": "Klucz API utworzony",
+	"API key revoked": "Klucz API unieważniony",
+	"Device removed": "Urządzenie usunięte",
+	"App disconnected": "Aplikacja odłączona",
+	"Access changed": "Uprawnienia zmienione",
 	"Close settings": "Zamknij ustawienia",
 	"Open settings sections": "Otwórz sekcje ustawień",
 	"Settings sections": "Sekcje ustawień",
@@ -1502,7 +1515,6 @@ export default {
 		"Opróżnianie kosza. Może to potrwać kilka minut.",
 	"There are no deleted items.": "Nie ma usuniętych elementów.",
 	"Couldn't load the deleted items.": "Nie można załadować usuniętych elementów.",
-	"Show more": "Pokaż więcej",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Jego stary folder już zawiera element o tej nazwie. Najpierw zmień nazwę lub przenieś ten element.",
 	"It was in the trash too long and can't be restored.":

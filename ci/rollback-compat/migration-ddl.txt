@@ -321,6 +321,19 @@
 20261228140000 CREATE INDEX public.notes_trashed_vault_page
 20261228140000 CREATE INDEX public.attachments_trashed_vault_page
 
+# create_security_events_expand: a new table, its primary key, user foreign key
+# and two indexes, RLS on and forced, two policies and the grant.
+20261229120000 CREATE TABLE public.security_events
+20261229120000 CREATE INDEX public.security_events_pkey
+20261229120000 ALTER TABLE public.security_events
+20261229120000 CREATE INDEX public.security_events_user_page
+20261229120000 CREATE INDEX public.security_events_inserted_at
+20261229120000 ALTER TABLE public.security_events
+20261229120000 ALTER TABLE public.security_events
+20261229120000 CREATE POLICY tenant_isolation_security_events on public.security_events
+20261229120000 CREATE POLICY maintenance_all on public.security_events
+20261229120000 GRANT -
+
 # note_body_stamp_size_expand (body-once B3, Engram#3038): one CREATE OR
 # REPLACE FUNCTION. Not yet confirmed by a run.
 20261230120000 CREATE FUNCTION public.note_body_payload_bytes(bytea)

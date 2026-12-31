@@ -1271,6 +1271,19 @@ export default {
 	"this key": "此金鑰",
 	"This API key will stop working immediately and cannot be restored.":
 		"此 API 金鑰將立即停止運作，且無法恢復。",
+	"Recent access": "最近存取",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"過去 90 天內新增或移除的項目。取消你無法辨識的任何項目。",
+	"Nothing yet.": "尚未有任何項目。",
+	"Couldn't load recent access.": "無法載入最近存取的紀錄。",
+	"Show more": "顯示更多",
+	"App connected": "應用程式已連線",
+	"Device linked": "裝置已連線",
+	"API key created": "API 金鑰已建立",
+	"API key revoked": "API 金鑰已撤銷",
+	"Device removed": "裝置已移除",
+	"App disconnected": "應用程式已斷線",
+	"Access changed": "存取權已變更",
 	"Close settings": "關閉設定",
 	"Open settings sections": "開啟設定項目",
 	"Settings sections": "設定項目",
@@ -1339,7 +1352,6 @@ export default {
 	"Emptying the trash. This can take a few minutes.": "正在清空垃圾桶。這可能需要幾分鐘。",
 	"There are no deleted items.": "沒有已刪除的項目。",
 	"Couldn't load the deleted items.": "無法載入已刪除項目。",
-	"Show more": "顯示更多",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"其舊資料夾已存在同名項目。請先重新命名或移動該項目。",
 	"It was in the trash too long and can't be restored.": "已在垃圾桶中太久，無法恢復。",

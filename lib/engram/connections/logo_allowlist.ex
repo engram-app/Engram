@@ -218,6 +218,20 @@ defmodule Engram.Connections.LogoAllowlist do
     %{identity | verified: by_cimd != @empty or by_host != @empty}
   end
 
+  @doc """
+  What a user sees an app connection called, in every list. Their own label
+  wins: `identity.display_name` (`resolve/4`) is the client's name, identical
+  across two grants of one client, which a label exists to tell apart.
+  """
+  def app_name(label, identity, client_name),
+    do: label || identity.display_name || client_name
+
+  @doc """
+  The same for a device. The Obsidian plugin is the only device-flow client
+  today, so an unlabelled one goes by the plugin's name.
+  """
+  def device_name(label), do: label || lookup("engram-vault-sync").display_name
+
   # A CIMD vendor we have no `@redirect_host` entry for still deserves its
   # checklist row, and the name-derived slug is exactly the mechanism loopback
   # clients already use. Safe for the same reason it is safe there: a slug ticks a

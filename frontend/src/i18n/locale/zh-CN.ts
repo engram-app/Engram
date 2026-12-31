@@ -1268,6 +1268,19 @@ export default {
 	"this key": "此密钥",
 	"This API key will stop working immediately and cannot be restored.":
 		"此 API 密钥将立即停止工作，且无法恢复。",
+	"Recent access": "最近访问",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"最近90天内添加或删除的。撤销你不认识的任何内容。",
+	"Nothing yet.": "暂无。",
+	"Couldn't load recent access.": "无法加载最近访问。",
+	"Show more": "显示更多",
+	"App connected": "应用已连接",
+	"Device linked": "设备已关联",
+	"API key created": "API 密钥已创建",
+	"API key revoked": "API 密钥已撤销",
+	"Device removed": "设备已移除",
+	"App disconnected": "应用已断开连接",
+	"Access changed": "访问已更改",
 	"Close settings": "关闭设置",
 	"Open settings sections": "打开设置选项",
 	"Settings sections": "设置选项",
@@ -1336,7 +1349,6 @@ export default {
 	"Emptying the trash. This can take a few minutes.": "正在清空回收站。这可能需要几分钟。",
 	"There are no deleted items.": "没有已删除的项。",
 	"Couldn't load the deleted items.": "无法加载已删除的项。",
-	"Show more": "显示更多",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"其旧文件夹已存在同名项。请先重命名或移动该项。",
 	"It was in the trash too long and can't be restored.": "已在回收站停留太久，无法恢复。",

@@ -50,6 +50,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # Holds a client-sent plugin version and logs it: scanned, so it stays the
     # bounded `PluginVersion.loggable/1` value.
     "lib/engram/plugin_refusals",
+    # Holds app, API key and device names, which are user text.
+    "lib/engram/security_events",
     # Carries user-written free text (survey detail, cancel note, feedback
     # message), which can hold anything a note can.
     "lib/engram/feedback.ex",

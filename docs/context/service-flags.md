@@ -129,6 +129,8 @@ cap per user limits the device and key emails (`@per_day` in the worker); access
 beyond it shares one email up to an hour later. Off,
 nothing is queued, and a job already queued sends nothing. The engram-infra
 `service_flags/schema.json` needs the property first.
+The "Recent access" list in settings does not depend on it: `Engram.SecurityEvents`
+records every new and ended access, and is the one place that queues this email.
 
 `plugin_update_email` (boolean, default OFF, flags-only) sends the "update your
 plugin" email to a user still refused three days after the first refusal, once

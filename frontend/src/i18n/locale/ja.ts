@@ -1334,6 +1334,19 @@ export default {
 	"this key": "このキー",
 	"This API key will stop working immediately and cannot be restored.":
 		"このAPIキーはすぐに機能しなくなり、復元できません。",
+	"Recent access": "最近のアクセス",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"過去90日間に変更されたもの。不明なものは削除してください。",
+	"Nothing yet.": "まだ何もありません。",
+	"Couldn't load recent access.": "最近のアクセスを読み込めませんでした。",
+	"Show more": "もっと表示",
+	"App connected": "アプリが接続されています",
+	"Device linked": "デバイスが連携されています",
+	"API key created": "APIキーが作成されました",
+	"API key revoked": "APIキーを取り消しました",
+	"Device removed": "デバイスを削除しました",
+	"App disconnected": "アプリが切断されました",
+	"Access changed": "アクセスが変更されました",
 	"Close settings": "設定を閉じる",
 	"Open settings sections": "設定を開く",
 	"Settings sections": "設定項目",
@@ -1408,7 +1421,6 @@ export default {
 		"ゴミ箱を空いています。数分かかる場合があります。",
 	"There are no deleted items.": "削除された項目はありません。",
 	"Couldn't load the deleted items.": "削除された項目を読み込めませんでした。",
-	"Show more": "もっと表示",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"そのフォルダにはすでに同じ名前の項目があります。まず、そちらの名前を変更するか移動してください。",
 	"It was in the trash too long and can't be restored.":

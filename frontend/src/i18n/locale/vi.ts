@@ -1339,6 +1339,19 @@ export default {
 	"this key": "khóa này",
 	"This API key will stop working immediately and cannot be restored.":
 		"Khóa API này sẽ ngừng hoạt động ngay lập tức và không thể khôi phục.",
+	"Recent access": "Truy cập gần đây",
+	"Added or removed in the last 90 days. Revoke anything above that you don't recognize.":
+		"Đã thêm hoặc xóa trong 90 ngày qua. Hủy bỏ những mục bạn không nhận ra.",
+	"Nothing yet.": "Chưa có gì.",
+	"Couldn't load recent access.": "Không thể tải truy cập gần đây.",
+	"Show more": "Xem thêm",
+	"App connected": "Ứng dụng đã kết nối",
+	"Device linked": "Thiết bị đã liên kết",
+	"API key created": "Đã tạo khóa API",
+	"API key revoked": "Đã thu hồi khóa API",
+	"Device removed": "Đã xóa thiết bị",
+	"App disconnected": "Ứng dụng đã ngắt kết nối",
+	"Access changed": "Quyền truy cập đã thay đổi",
 	"Close settings": "Đóng cài đặt",
 	"Open settings sections": "Mở các phần cài đặt",
 	"Settings sections": "Các phần cài đặt",
@@ -1412,7 +1425,6 @@ export default {
 		"Đang xóa thùng rác. Quá trình này có thể mất vài phút.",
 	"There are no deleted items.": "Không có mục nào bị xóa.",
 	"Couldn't load the deleted items.": "Không tải được các mục đã xóa.",
-	"Show more": "Xem thêm",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Thư mục cũ của nó đã có một mục với tên này. Đổi tên hoặc di chuyển mục đó trước.",
 	"It was in the trash too long and can't be restored.": "Đã bị xóa quá lâu không thể khôi phục.",

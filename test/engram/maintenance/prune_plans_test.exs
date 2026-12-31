@@ -39,6 +39,16 @@ defmodule Engram.Maintenance.PrunePlansTest do
     refute sql =~ ~r/LIMIT \$\d/i, sql
   end
 
+  test "security_events: the batch LIMIT is a literal" do
+    [sql | _] =
+      deletes(
+        fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+        "security_events"
+      )
+
+    refute sql =~ ~r/LIMIT \$\d/i, sql
+  end
+
   # Prod's mix (scale audit F1: 27% mcp_tool_called, 15% token issued) on
   # both sides of the 90-day cutoff, seq scans allowed. A bitmap scan reads
   # every entry past the cutoff before the LIMIT applies, so each batch would
