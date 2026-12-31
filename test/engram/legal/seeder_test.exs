@@ -53,6 +53,18 @@ defmodule Engram.Legal.SeederTest do
     assert Legal.required_floor("privacy_policy") == nil
   end
 
+  test "privacy 2026-12-31 is a silent, non-material version" do
+    assert :ok = Seeder.seed()
+
+    assert Legal.hash_for("privacy_policy", "2026-12-31") ==
+             "2e496852e065ff7af8be0ba0b3009a764f8dfbe32723cd1c076c9d12da8f0d7e"
+
+    assert %{material: false, effective_date: nil} =
+             Seeder.version_meta()["privacy_policy"]["2026-12-31"]
+
+    assert Legal.required_floor("privacy_policy") == nil
+  end
+
   test "seed/0 is idempotent" do
     assert :ok = Seeder.seed()
     assert :ok = Seeder.seed()

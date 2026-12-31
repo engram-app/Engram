@@ -87,6 +87,14 @@ defmodule Engram.Legal.Seeder do
         effective_date: ~D[2027-01-07],
         changelog:
           "Our Privacy Policy now says more clearly what we collect, who receives it and how long we keep it. Deleted notes are now erased after 28 days instead of 30, and you can export all your notes and files yourself."
+      },
+      # Silent (owner decision, 2026-12-31): no email, no banner. Lists linked
+      # devices and API keys, the 90-day access history, and erasing trash early.
+      "2026-12-31" => %{
+        material: false,
+        effective_date: nil,
+        changelog:
+          "Added what we keep about your linked devices, API keys and access history, and that you can erase trash before its time ends."
       }
     }
   }
