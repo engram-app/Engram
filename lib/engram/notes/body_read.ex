@@ -38,6 +38,12 @@ defmodule Engram.Notes.BodyRead do
     * `:no_kind`: neither path nor name decrypts,
     * `:blank_canvas`: a canvas whose doc has no board while `content_ct`
       holds text (`BodyDrift` `:canvas_blank_with_body`): the only copy,
+    * `:unprojected`: a canvas whose doc has no board and whose `content_ct` is
+      "": it was never projected, and its board may sit in the
+      `crdt_update_log` tail alone. Callers know such a row by its ""
+      (`Notes.unprojected_canvas?/1`): blank board JSON would hide it, and the
+      feed would send an empty board that a plugin writes over the file
+      (Engram#3209),
     * `:state_decrypt`: the state does not decrypt,
     * `:derive_failed`: the derive refused the state (`CrdtText` already
       warns and counts the bad row).
@@ -122,11 +128,17 @@ defmodule Engram.Notes.BodyRead do
   # reads.
   defp blank_canvas(note, text, dek) do
     with {:ok, %{content: stored}} = kept <- Crypto.decrypt_stored_content(note, dek) do
-      if BodyDrift.board_lost?(text, stored || "") do
-        emit(:stored, :blank_canvas, :canvas)
-        kept
-      else
-        derived(note, text, :canvas)
+      cond do
+        stored in [nil, ""] ->
+          emit(:stored, :unprojected, :canvas)
+          kept
+
+        BodyDrift.board_lost?(text, stored) ->
+          emit(:stored, :blank_canvas, :canvas)
+          kept
+
+        true ->
+          derived(note, text, :canvas)
       end
     end
   end
