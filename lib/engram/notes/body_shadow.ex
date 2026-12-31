@@ -136,7 +136,7 @@ defmodule Engram.Notes.BodyShadow do
          {:ok, state} <- Crypto.decrypt_crdt_state(raw, user) do
       plain = Location.with_keyless_path(user, plain)
       kind = CrdtText.kind(plain.path)
-      class = classify(kind, state, tail?, plain.content || "", note_id)
+      class = classify(kind, state, tail?, plain)
       if kind && state && tail?, do: derive_tail(user, note_id, state, tail, kind)
       {class, kind || :other, tail?}
     else
@@ -145,15 +145,15 @@ defmodule Engram.Notes.BodyShadow do
   end
 
   # The audit's rules (`BodyDrift.uncompared/4`): no state is not a compare.
-  defp classify(kind, state, tail?, content, note_id) do
-    case BodyDrift.uncompared(kind, state, tail?, content) do
-      nil -> derive_classify(kind, state, content, note_id)
+  defp classify(kind, state, tail?, plain) do
+    case BodyDrift.uncompared(kind, state, tail?, plain.content || "") do
+      nil -> derive_classify(kind, state, plain)
       class -> class
     end
   end
 
-  defp derive_classify(kind, state, content, note_id) do
-    case BodyDrift.derive_classify(kind, state, content, note_id) do
+  defp derive_classify(kind, state, %Note{} = plain) do
+    case BodyDrift.derive_classify(kind, state, plain.content || "", plain.id, plain.version) do
       {:ok, class, _text, _clients} -> class
       {:error, reason} -> reason
     end

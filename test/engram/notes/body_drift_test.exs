@@ -252,14 +252,34 @@ defmodule Engram.Notes.BodyDriftTest do
             ~s({"k":1,"nodes":[{"id":"a","x":1,"x":200,"u":[1]},{"id":"b"}],"edges":[]}),
             ~s({"k":1,"nodes":[{"id":"a","x":200,"u":[1]},{"id":"b"}],"edges":[{"id":"e"}]}),
             "[]",
-            "{",
-            ""
+            "{"
           ],
           do: assert({other, class.(other)} == {other, :unexplained})
 
       # The state holds a rounded number: the text alone has the digits.
       long = ~s({"nodes":[{"id":"a","x":9007199254740993}],"edges":[]})
       assert class(canvas_text(long), long, :canvas) == :unexplained
+    end
+
+    # Engram#3395: the state has it all, the stored body has nothing to lose.
+    test "an empty stored body beside a board or top-level keys was never stored" do
+      for json <- [
+            ~s({"nodes":[{"id":"a"}],"edges":[]}),
+            ~s({"metadata":{"version":"1.0-1.0","frontmatter":{}},"nodes":[],"edges":[]})
+          ] do
+        assert class(canvas_text(json), "", :canvas) == :canvas_never_stored
+        refute BodyDrift.board_lost?(canvas_text(json), "")
+        # Only a save can have stored a space.
+        assert class(canvas_text(json), " \n", :canvas) == :unexplained
+      end
+
+      refute :canvas_never_stored in BodyDrift.only_stored()
+
+      # An empty board that was stored is a copy that differs.
+      board = canvas_text(~s({"nodes":[{"id":"a"}],"edges":[]}))
+      assert class(board, BodyDrift.blank_canvas(), :canvas) == :unexplained
+      # Only a canvas: an old checkpoint never left a markdown body empty.
+      assert class("text\n", "", :text) == :unexplained
     end
 
     defp canvas_text(json) do
@@ -368,6 +388,7 @@ defmodule Engram.Notes.BodyDriftTest do
                :frontmatter_quotes_only,
                :canvas_blank,
                :canvas_format_only,
+               :canvas_never_stored,
                :frontmatter_lost_comment,
                :frontmatter_lost_repeated_key,
                :frontmatter_lost_number_text,
@@ -381,7 +402,8 @@ defmodule Engram.Notes.BodyDriftTest do
                  :frontmatter_format_only,
                  :frontmatter_quotes_only,
                  :canvas_blank,
-                 :canvas_format_only
+                 :canvas_format_only,
+                 :canvas_never_stored
                ]
 
     assert :unexplained in BodyDrift.classes()

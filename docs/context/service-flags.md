@@ -199,8 +199,14 @@ flip PR.
   number. Before 0.122.0 we wrote it so. A result stored before this class
   existed reads 0 here and counts such notes as `unexplained`.
 - A canvas with the same data in other JSON is `canvas_format_only`, no gate.
-  `canvas_shown_empty`: canvases with cards that a device shows with none.
-  With `canvas_shape_heal` off it is the only count of a board the state holds
+- A canvas whose stored copy is empty while the CRDT copy has a board, or
+  top-level keys such as `metadata`, is `canvas_never_stored`, no gate, if the
+  row is at its first version: an old plugin checkpoint never wrote the stored
+  copy, and the CRDT copy holds all there is. Saved since, the empty copy may be
+  a save's, so it stays `unexplained` (`body_never_written`). A result stored by
+  a build before this class counts both as `unexplained`.
+- `canvas_shown_empty`: canvases with cards, in either copy, that a device shows
+  with none. With `canvas_shape_heal` off it is the only count of a board the state holds
   just as old text.
 - The parsed frontmatter is equal in all four `frontmatter_lost_*`, but the
   stored YAML holds text the CRDT does not. `comment`: a `#` comment.
