@@ -266,10 +266,11 @@ defmodule Engram.Notes.BodyDriftTest do
       for json <- [
             ~s({"nodes":[{"id":"a"}],"edges":[]}),
             ~s({"metadata":{"version":"1.0-1.0","frontmatter":{}},"nodes":[],"edges":[]})
-          ],
-          stored <- ["", " \n"] do
-        assert class(canvas_text(json), stored, :canvas) == :canvas_never_stored
-        refute BodyDrift.board_lost?(canvas_text(json), stored)
+          ] do
+        assert class(canvas_text(json), "", :canvas) == :canvas_never_stored
+        refute BodyDrift.board_lost?(canvas_text(json), "")
+        # Only a save can have stored a space.
+        assert class(canvas_text(json), " \n", :canvas) == :unexplained
       end
 
       refute :canvas_never_stored in BodyDrift.only_stored()

@@ -47,16 +47,17 @@ defmodule Engram.Notes.BodyDriftAudit do
       value of: the first less the second is gone for good with the next save.
       `properties_unreadable`: notes whose properties differ and cannot be read
       whole on both sides, so they are in none of these.
-    * `canvas_shown_empty`: canvases with a card in the stored body that a
-      device shows with none: the state lacks them, or holds them only as the
-      text the old REST path wrote. Counted whatever the class, or
-      `:canvas_format_only` would hide the second kind. While the count is
+    * `canvas_shown_empty`: canvases with a card in either copy that a device
+      shows with none: the state lacks them, or holds them only as the text the
+      old REST path wrote. Counted whatever the class, or `:canvas_format_only`
+      and `:canvas_never_stored` would hide the second kind. While the count is
       under #{200}, one that fails no gate logs `body drift audit canvas shown
       empty` with its `note_hmac`.
     * `at_risk`: every note a save may drop something of
       (`Engram.Notes.DriftReason`). At risk, not lost: what a user deleted
       before the body caught up looks the same.
-    * None of these is a gate: each such note already fails one.
+    * None of these is a gate: each such note already fails one, but for a
+      board only `canvas_shown_empty` counts.
     * `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
       `frontmatter_lost_number_text`, `frontmatter_lost_other_text`: notes,
       tail or not, whose YAML comment, other value of a repeated key, number
@@ -527,7 +528,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     with {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)),
          plain = Location.with_keyless_path(user, plain),
-         {:ok, outcome} <- compare_note(plain, state, tail?, note.id),
+         {:ok, outcome} <- compare_note(plain, state, tail?),
          {:ok, outcome} <- cause_facts(outcome, plain, user) do
       # The text stops here: what is tallied runs outside `NoteScan.safe/1`,
       # and an error there is stored with its arguments.
@@ -608,9 +609,9 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp leftovers(acc, _outcome, _note), do: acc
 
   # No path, no kind: a markdown note would pass as "not projectable".
-  defp compare_note(%Note{path: nil}, _state, _tail?, _note_id), do: {:error, :no_path}
+  defp compare_note(%Note{path: nil}, _state, _tail?), do: {:error, :no_path}
 
-  defp compare_note(%Note{} = plain, state, tail?, note_id) do
+  defp compare_note(%Note{} = plain, state, tail?) do
     content = plain.content || ""
     kind = CrdtText.kind(plain.path)
 
@@ -621,7 +622,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       bucket: size_bucket(byte_size(content))
     }
 
-    compare(base, kind, state, tail?, content, note_id)
+    compare(base, kind, state, tail?, plain)
   end
 
   defp age(created) do
@@ -632,18 +633,20 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp decrypt({:ok, value}), do: {:ok, value}
   defp decrypt(_), do: {:error, :decrypt}
 
-  defp compare(base, kind, state, tail?, content, note_id) do
-    case BodyDrift.uncompared(kind, state, tail?, content) do
-      nil -> derive_compare(base, kind, state, tail?, content, note_id)
+  defp compare(base, kind, state, tail?, plain) do
+    case BodyDrift.uncompared(kind, state, tail?, plain.content || "") do
+      nil -> derive_compare(base, kind, state, tail?, plain)
       class -> {:ok, Map.put(base, :class, class)}
     end
   end
 
-  defp derive_compare(base, kind, state, tail?, content, note_id) do
+  defp derive_compare(base, kind, state, tail?, plain) do
+    content = plain.content || ""
     Process.delete({__MODULE__, :peak})
     t0 = System.monotonic_time(:microsecond)
 
-    with {:ok, class, text, clients} <- BodyDrift.derive_classify(kind, state, content, note_id) do
+    with {:ok, class, text, clients} <-
+           BodyDrift.derive_classify(kind, state, content, plain.id, plain.version) do
       us = System.monotonic_time(:microsecond) - t0
       peak = Process.get({__MODULE__, :peak}, 0)
 
@@ -772,8 +775,10 @@ defmodule Engram.Notes.BodyDriftAudit do
     )
   end
 
-  defp shown_empty?(why),
-    do: Map.get(why, :device_empty, false) and why.nodes_body + why.edges_body > 0
+  defp shown_empty?(why) do
+    Map.get(why, :device_empty, false) and
+      why.nodes_body + why.edges_body + why.nodes_state + why.edges_state > 0
+  end
 
   # No gate names these boards, so a repaired one could not be traced. A note
   # that fails a gate says `device_empty` on that line.

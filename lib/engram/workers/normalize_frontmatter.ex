@@ -253,7 +253,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
          true <- CrdtText.kind(plain.path) == :text || :not_markdown,
          true <- is_binary(state) || :no_state,
          {:ok, :frontmatter_format_only, text, _clients} <-
-           BodyDrift.derive_classify(:text, state, plain.content || "", note_id),
+           BodyDrift.derive_classify(:text, state, plain.content || "", note_id, note.version),
          true <- BodyDrift.same_yaml?(plain.content || "", text) || props_differ(note_id),
          {:ok, key} <- ok_or(Crypto.dek_content_hash_key(user), :decrypt) do
       write(user, vault, note, state, Crypto.hmac_content_hash(key, text))

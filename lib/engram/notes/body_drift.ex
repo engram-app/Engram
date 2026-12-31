@@ -40,12 +40,14 @@ defmodule Engram.Notes.BodyDrift do
       Another order of cards, any other field, a key written twice and an
       integer the state had to round all stay `:unexplained`. A decimal too
       long for a double does not: Obsidian rounds it on load too.
-    * `:canvas_never_stored` (canvas): the stored body is empty and the doc
-      has more than the blank canvas: a board an old plugin checkpoint never
-      wrote back (#2737), or top-level keys alone. The state holds all there
-      is, so nothing is lost with the stored body (Engram#3395). It is no
-      proof a reader saw the board: until `body_from_state` is on, a read of
-      such a row that takes the stored body is empty.
+    * `:canvas_never_stored` (canvas): the stored body is "", the doc has
+      more than the blank canvas, and the row is at its first `version`: a
+      board an old plugin checkpoint never wrote back (#2737), or top-level
+      keys alone. The state holds all there is, so nothing is lost with the
+      stored body (Engram#3395). A save bumps the version, so past the first
+      one the "" may be what a save stored over the board: `derive_classify/5`
+      calls that `:unexplained`. It is no proof a reader saw the board: until
+      `body_from_state` is on, a read that takes the stored body is empty.
     * `:canvas_blank_with_body` (canvas): the doc has no board while the
       row holds a real one; today's read keeps the stored body there
       (`Notes.doc_text/4`), so it is a known shape, not drift.
@@ -126,15 +128,24 @@ defmodule Engram.Notes.BodyDrift do
   the audit, the shadow and the normalization pass
   (`Engram.Workers.NormalizeFrontmatter`). Returns the derived text, so a
   caller that writes it needs no second derive, and the doc's client count.
+  `version` is the row's: `:canvas_never_stored` needs it as evidence.
   """
-  @spec derive_classify(:text | :canvas, binary(), String.t(), Ecto.UUID.t()) ::
+  @spec derive_classify(:text | :canvas, binary(), String.t(), Ecto.UUID.t(), pos_integer()) ::
           {:ok, class(), String.t(), non_neg_integer()} | {:error, term()}
-  def derive_classify(kind, state, stored, note_id) do
+  def derive_classify(kind, state, stored, note_id, version) do
     case CrdtText.derive(state, [], kind, note_id: note_id) do
-      {:ok, text, clients} -> {:ok, classify(text, stored, kind), text, clients}
-      {:error, _} = err -> err
+      {:ok, text, clients} ->
+        {:ok, text |> classify(stored, kind) |> proven(version), text, clients}
+
+      {:error, _} = err ->
+        err
     end
   end
+
+  # A save bumps the version. So do others (a move, a checkpoint that wrote the
+  # body too), and the row cannot say which it was: all stay unexplained.
+  defp proven(:canvas_never_stored, version) when version > 1, do: :unexplained
+  defp proven(class, _version), do: class
 
   @doc """
   Whether two note texts carry exactly the same frontmatter properties: the
@@ -177,7 +188,10 @@ defmodule Engram.Notes.BodyDrift do
     end
   end
 
-  @doc "The class of `derived` (from the state) against `stored` (`content_ct`)."
+  @doc """
+  The class of `derived` (from the state) against `stored` (`content_ct`), by
+  the texts alone: `derive_classify/5` also asks the row's version.
+  """
   @spec classify(String.t(), String.t(), :text | :canvas) :: class()
   def classify(text, text, _kind), do: :match
 
@@ -186,7 +200,8 @@ defmodule Engram.Notes.BodyDrift do
       derived == blank_canvas() ->
         if blank_board?(stored), do: :canvas_blank, else: :canvas_blank_with_body
 
-      String.trim(stored) == "" ->
+      # Not blank text: only a save can have stored a space.
+      stored == "" ->
         :canvas_never_stored
 
       same_data?(derived, stored) ->
