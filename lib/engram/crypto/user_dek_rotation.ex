@@ -397,7 +397,7 @@ defmodule Engram.Crypto.UserDekRotation do
       user_id,
       Engram.Notes.Note,
       fn window_ids ->
-        size = NoteBody.read_length([:crdt_state_ciphertext])
+        size = NoteBody.loaded_length([:crdt_state_ciphertext])
 
         each_byte_chunk(user_id, window_ids, size, fn batch_ids ->
           Repo.with_tenant!(user_id, fn ->
@@ -1610,7 +1610,7 @@ defmodule Engram.Crypto.UserDekRotation do
 
         note_ids = Map.keys(rows_by_note)
 
-        each_byte_chunk(user_id, note_ids, NoteBody.byte_length(:content), fn ids ->
+        each_byte_chunk(user_id, note_ids, NoteBody.loaded_length([]), fn ids ->
           rows = Map.take(rows_by_note, ids)
           texts = stored_texts(rows, user_id, old_ck, new_dek)
 
@@ -2609,6 +2609,10 @@ defmodule Engram.Crypto.UserDekRotation do
   # unions two unrelated Yjs lineages. A snapshot that decrypts under neither DEK
   # was already unreadable before the rotation touched it; leaving it is the only
   # option here that makes nothing worse.
+  #
+  # Except on a row that stores no text (`BodyStamp`): its state is the only
+  # copy, so it is treated as the text is and RAISES. Going on would retire the
+  # last key it might still open with.
   defp rewrap_crdt_state(%Engram.Notes.Note{crdt_state_ciphertext: nil}, _old_dek, _new_dek),
     do: []
 
@@ -2622,7 +2626,7 @@ defmodule Engram.Crypto.UserDekRotation do
            phase: :sweep_notes,
            log: "T3.7 sweep_notes: crdt_state decrypt failed under both old and new DEK",
            log_meta: [user_id: note.user_id, row_id: note.id, column: :crdt_state],
-           on_both_failed: {:error, :both_deks_failed}
+           on_both_failed: on_state_unreadable(note)
          ) do
       {:ok, plaintext} ->
         {ct, nonce} = Envelope.encrypt(plaintext, new_dek, aad)
@@ -2634,6 +2638,15 @@ defmodule Engram.Crypto.UserDekRotation do
       {:error, _reason} ->
         []
     end
+  end
+
+  defp on_state_unreadable(note) do
+    if BodyStamp.stamped?(note.content_ciphertext),
+      do:
+        {:raise,
+         "T3.7 sweep_notes: decrypt failed under both old and new DEK " <>
+           "for note id=#{note.id} column=crdt_state, which holds its only text"},
+      else: {:error, :both_deks_failed}
   end
 
   defp rewrap_tags(

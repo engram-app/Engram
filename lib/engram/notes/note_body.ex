@@ -702,15 +702,26 @@ defmodule Engram.Notes.NoteBody do
   stores both can load up to twice what it counts.
   """
   @spec read_length([atom()]) :: Ecto.Query.dynamic_expr()
-  def read_length(fields) do
+  def read_length(fields),
+    do: dynamic(fragment("greatest(?, ?)", ^byte_length(:content), ^loaded_state(fields)))
+
+  @doc """
+  The body bytes a read selecting the content and `fields` really loads for
+  one note: the ciphertext as stored, plus the CRDT state when `fields`
+  selects it or the row's text is only there. For a pass that must bound the
+  bytes it holds (a DEK rotation); page budgets use `read_length/1`.
+  """
+  @spec loaded_length([atom()]) :: Ecto.Query.dynamic_expr()
+  def loaded_length(fields),
+    do: dynamic(^length_expr(:content_ct) + coalesce(^loaded_state(fields), 0))
+
+  # The state's bytes when a read of `fields` loads it, else NULL.
+  defp loaded_state(fields) do
     state = byte_length(:crdt)
 
-    state =
-      if :crdt_state_ciphertext in fields,
-        do: state,
-        else: dynamic(fragment("CASE WHEN ? THEN ? END", ^stamped(), ^state))
-
-    dynamic(fragment("greatest(?, ?)", ^byte_length(:content), ^state))
+    if :crdt_state_ciphertext in fields,
+      do: state,
+      else: dynamic(fragment("CASE WHEN ? THEN ? END", ^stamped(), ^state))
   end
 
   defp length_expr(body),

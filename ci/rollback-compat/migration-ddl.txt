@@ -320,6 +320,7 @@
 # CONCURRENTLY (BoundedIndexBuildV2), nothing to drop on a fresh build.
 20261228140000 CREATE INDEX public.notes_trashed_vault_page
 20261228140000 CREATE INDEX public.attachments_trashed_vault_page
+
 # note_body_stamp_size_expand (body-once B3, Engram#3038): one CREATE OR
 # REPLACE FUNCTION. Not yet confirmed by a run.
-20261221180000 CREATE FUNCTION public.note_body_payload_bytes(bytea)
+20261230120000 CREATE FUNCTION public.note_body_payload_bytes(bytea)

@@ -9,7 +9,7 @@ defmodule Engram.Notes.BodyStamp do
   `kind` is the derive kind (1 markdown, 2 canvas), so a read needs no path.
   `bytes` is the payload the ciphertext would have stored, which the
   `note_bodies_sizes` trigger copies to `content_bytes`
-  (`note_body_payload_bytes/1`, migration 20261221180000), so page budgets
+  (`note_body_payload_bytes/1`, migration 20261230120000), so page budgets
   and size metrics keep working. `salt` is the tail of the row's fresh
   content nonce: two stamps are never equal, so an Ecto changeset always
   sees the new one as a change.
@@ -66,7 +66,7 @@ defmodule Engram.Notes.BodyStamp do
   `octet_length(content_ct)` of a stamped row, below the 29 bytes of the
   shortest real envelope (a 13-byte nonce field and the 16-byte tag, for
   empty text), so no note body can be read as a stamp. This module defines
-  the stamp for all Elixir code; only migration 20261221180000 repeats the
+  the stamp for all Elixir code; only migration 20261230120000 repeats the
   length, and a test holds the two together.
   """
   # No @spec: literal body, as `Envelope.tag_bytes/0`.

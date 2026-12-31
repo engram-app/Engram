@@ -97,7 +97,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
 
   # `trashed_<name>`: the same count over the trashed notes.
   @trashed Map.new(
-             ~w(frontmatter_quotes_only scanned total no_body unexplained tail_unexplained canvas_blank_with_body
+             ~w(frontmatter_quotes_only scanned total no_body state_only unexplained tail_unexplained canvas_blank_with_body
                 frontmatter_lost_comment frontmatter_lost_repeated_key
                 frontmatter_lost_number_text frontmatter_lost_other_text
                 null_state_with_content errors)a ++ BodyDriftAudit.at_risk_counts(),
@@ -109,7 +109,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   def measurements,
     do:
       ~w(total total_end met unmet counted_under_pressure gone live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
-         not_projectable empty canvas_blank_with_body
+         state_only not_projectable empty canvas_blank_with_body
          frontmatter_quotes_only
          frontmatter_lost_comment
          frontmatter_lost_repeated_key frontmatter_lost_number_text
@@ -300,6 +300,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   # class existed must stay complete, or the next deploy starts a new run.
   defp count(snapshot, :frontmatter_quotes_only),
     do: Map.get(snapshot["classes"], "frontmatter_quotes_only", 0)
+
+  # The same for a result from before notes could be saved with no stored text.
+  defp count(snapshot, :state_only), do: Map.get(snapshot, "state_only", 0)
 
   defp count(snapshot, :errors), do: BodyDriftAudit.errors(snapshot)
   defp count(snapshot, :tail), do: BodyDriftAudit.tail(snapshot)

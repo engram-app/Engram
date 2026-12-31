@@ -6547,6 +6547,7 @@ defmodule Engram.Notes do
   defp do_rename_note_inner({note, old_path}, user, new_path, new_folder, now, refs) do
     decrypted_note = decrypt_at(note, user, old_path)
     new_title = Helpers.extract_title(decrypted_note.content || "", new_path)
+    body = stored_body!(note, user)
 
     # T3.6 — rename converges the row to AAD-bound. We have content
     # and tags decrypted in memory already; re-encrypt them with the
@@ -6560,17 +6561,19 @@ defmodule Engram.Notes do
       full_aad_bound_kw(
         user,
         note.id,
-        stored_body!(note, user),
+        body,
         new_title,
         new_path,
         new_folder,
         decrypted_note.tags || []
       )
       # The state is not rewritten: the row's own, which `rename_fence/1` pins.
+      # `body`, never the derived text: that always agrees with the state, and
+      # what only the stored body holds would be dropped.
       |> BodyWrite.store(user, %{
         id: note.id,
         path: new_path,
-        text: decrypted_note.content,
+        text: body,
         row: note
       })
 

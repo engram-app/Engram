@@ -51,7 +51,7 @@ defmodule Engram.Notes.Revisions do
   alias Engram.Crypto
   alias Engram.Crypto.{Envelope, HMAC}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Helpers, Note, Revision}
+  alias Engram.Notes.{BodyStamp, Helpers, Note, Revision}
   alias Engram.{Repo, Storage}
 
   require Logger

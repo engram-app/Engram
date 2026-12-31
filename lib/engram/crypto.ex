@@ -934,7 +934,7 @@ defmodule Engram.Crypto do
   The row's text as a `{ciphertext, nonce}` envelope under the notes content
   AAD: the stored one byte for byte, or, for a row whose text is only in its
   CRDT state (`Engram.Notes.BodyStamp`), the derived text sealed now. For
-  code that keeps a copy of the envelope (version history, export).
+  code that keeps a copy of the envelope (version history).
   """
   @spec content_envelope(Engram.Notes.Note.t(), User.t()) ::
           {:ok, {binary() | nil, binary() | nil}} | {:error, term()}

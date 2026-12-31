@@ -11,6 +11,7 @@ defmodule Engram.Notes.BodyWriteTest do
 
   import ExUnit.CaptureLog
 
+  alias Engram.Accounts.Export.Contents
   alias Engram.{Crypto, Notes, Repo, ServiceConfig}
   alias Engram.Crypto.{Envelope, HMAC, UserDekRotation}
 
@@ -22,7 +23,9 @@ defmodule Engram.Notes.BodyWriteTest do
     CrdtBridge,
     CrdtCheckpoint,
     CrdtRegistry,
+    DriftedBody,
     Note,
+    NoteBody,
     Revision,
     Revisions
   }
@@ -149,7 +152,7 @@ defmodule Engram.Notes.BodyWriteTest do
         write(u, v, "w.md", text)
         assert stamped?(u, id)
         # The body row and the notes row name the same write.
-        assert Engram.Notes.NoteBody.drift_ids(Repo, [id]) == []
+        assert NoteBody.drift_ids(Repo, [id]) == []
         assert_reads(u, v, id, "w.md", text)
       end
     end
@@ -299,6 +302,107 @@ defmodule Engram.Notes.BodyWriteTest do
     end
   end
 
+  # A stored body the state does not give back (an old release left it). A
+  # rename edits no text: what only the stored body holds must stay there.
+  test "a rename of a note whose stored body holds more keeps that body",
+       %{user: u, vault: v} do
+    n = write(u, v, "drift.md", @text)
+    more = @text <> "only the stored body has this\n"
+    {:ok, enc} = Crypto.encrypt_note_fields(%{content: more}, u, n.id)
+
+    Engram.Fixtures.write_note_body!(
+      n.id,
+      Map.take(enc, [:content_ciphertext, :content_nonce])
+    )
+
+    on!()
+    {:ok, _} = Notes.rename_note(u, v, "drift.md", "drift2.md")
+
+    refute stamped?(u, n.id)
+    assert {:ok, %{content: ^more}} = Crypto.decrypt_note_fields_stored(raw(u, n.id), u)
+  end
+
+  describe "the copy a save makes of a drifted body (DriftedBody)" do
+    setup %{user: u, vault: v} do
+      on!()
+      n = write(u, v, "keep.md", @text)
+      assert stamped?(u, n.id)
+      {:ok, key} = Crypto.dek_content_hash_key(u)
+      %{note: raw(u, n.id), key: key}
+    end
+
+    test "has nothing to copy from a row with no stored text", %{user: u, note: note, key: key} do
+      {:ok, state} = Crypto.decrypt_crdt_state(note, u)
+
+      # Even when the hash no longer names what the state gives.
+      other = %{note | path: "keep.md", content_hash: "another hash"}
+      assert DriftedBody.check(other, state, u, key) == :clean
+      assert DriftedBody.unjudged(note) == :clean
+      assert DriftedBody.judge(note, u, key) == :equal
+      # Its kind is in the stamp, so a row whose path is lost is judged too.
+      nameless = %{
+        note
+        | path_ciphertext: nil,
+          path_nonce: nil,
+          folder_ref_id: nil,
+          name_ciphertext: nil,
+          name_nonce: nil
+      }
+
+      assert DriftedBody.judge(nameless, u, key) == :equal
+    end
+
+    test "still reports one whose state gives no text", %{user: u, note: note, key: key} do
+      {:ok, {ct, nonce}} =
+        Crypto.encrypt_crdt_state(<<0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>, u, note.id)
+
+      bad = %{note | crdt_state_ciphertext: ct, crdt_state_nonce: nonce}
+      capture_log(fn -> assert DriftedBody.judge(bad, u, key) == {:error, :unreadable} end)
+    end
+
+    test "a later save keeps no copy and loses no text", %{user: u, vault: v, note: note} do
+      write(u, v, "keep.md", "a new text\n")
+      checkpoint!(u, v, note.id, "typed after\n")
+      {:ok, %{content: text}} = Notes.get_note_by_id(u, v, note.id)
+      assert text =~ "typed after"
+
+      revs = Repo.with_tenant!(u.id, fn -> Repo.all(Revision) end)
+      refute Enum.any?(revs, &(&1.note_id == note.id and &1.origin == "drift"))
+    end
+  end
+
+  describe "export and restore of a note with no stored text" do
+    setup %{user: u, vault: v} do
+      on!()
+      n = write(u, v, "out.md", @text)
+      assert stamped?(u, n.id)
+      %{id: n.id}
+    end
+
+    for read <- [true, false] do
+      test "the export holds its text (body_from_state #{read})", %{user: u, vault: v} do
+        read!(unquote(read))
+        contents = Contents.open(u.id, v.id)
+        assert Contents.count(contents) == 1
+        entries = contents |> Contents.entries() |> Enum.to_list()
+        assert Contents.warning_count(contents) == 0
+        Contents.close(contents)
+        assert inspect(entries, limit: :infinity, printable_limit: :infinity) =~ "stored once"
+      end
+    end
+
+    test "trash and restore give its text back", %{user: u, vault: v, id: id} do
+      :ok = Notes.delete_note(u, v, "out.md")
+      trashed = raw(u, id)
+      assert trashed.deleted_at
+      assert {:ok, %{content: @text}} = Crypto.decrypt_note_fields_stored(trashed, u)
+
+      assert {:ok, _} = Engram.Folders.restore_item(u, v, :note, id)
+      assert is_nil(raw(u, id).deleted_at)
+      assert_reads(u, v, id, "out.md", @text)
+    end
+  end
+
   describe "turning the switches off again" do
     test "body_from_state off: rows saved without text still read right, the next save stores it",
          %{user: u, vault: v} do
@@ -377,6 +481,33 @@ defmodule Engram.Notes.BodyWriteTest do
     end
   end
 
+  # The bytes a pass over many notes holds at once (`UserDekRotation`).
+  test "loaded_length counts what is loaded: the state of a row with no text too",
+       %{user: u, vault: v} do
+    both = write(u, v, "both.md", @text)
+    on!()
+    once = write(u, v, "once.md", @text)
+
+    size = fn id, fields ->
+      Repo.with_tenant!(u.id, fn ->
+        import Ecto.Query, only: [where: 3]
+
+        Note
+        |> where([n], n.id == ^id)
+        |> NoteBody.select_map([:id], %{size: NoteBody.loaded_length(fields)})
+        |> Repo.one!()
+      end).size
+    end
+
+    for {id, always?} <- [{both.id, false}, {once.id, true}] do
+      row = raw(u, id)
+      content = byte_size(row.content_ciphertext)
+      state = byte_size(row.crdt_state_ciphertext)
+      assert size.(id, [:crdt_state_ciphertext]) == content + state
+      assert size.(id, []) == if(always?, do: content + state, else: content)
+    end
+  end
+
   describe "version history" do
     test "a write over a note with no stored text records the replaced text",
          %{user: u, vault: v} do
@@ -409,6 +540,24 @@ defmodule Engram.Notes.BodyWriteTest do
     assert {:ok, %{content: @text}} = Notes.get_note_by_id(u, v, n.id)
   end
 
+  # The rotation retires the old key: skipped, the only copy of the text would
+  # be lost for good. A stored text that does not open stops it as well.
+  test "a DEK rotation stops at a note whose only copy does not open",
+       %{user: u, vault: v} do
+    on!()
+    n = write(u, v, "stop.md", @text)
+    {ct, nonce} = Envelope.encrypt("x", :crypto.strong_rand_bytes(32), "another key")
+    Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+
+    capture_log(fn ->
+      assert_raise RuntimeError, ~r/column=crdt_state/, fn ->
+        UserDekRotation.rotate_user(u.id)
+      end
+    end)
+
+    assert raw(u, n.id).crdt_state_ciphertext == ct
+  end
+
   test "content_envelope seals the derived text, or hands the stored one over",
        %{user: u, vault: v} do
     kept = raw(u, write(u, v, "kept.md", @text).id)
@@ -432,6 +581,28 @@ defmodule Engram.Notes.BodyWriteTest do
     assert %{state_only: 1, compared: 0, unexplained: 0} = result
   end
 
+  test "the audit's count survives a stop, and a run stored before it goes on",
+       %{user: u, vault: v} do
+    on!()
+    write(u, v, "a.md", @text)
+    write(u, v, "b.md", @text)
+
+    one = [user_id: u.id, pause_ms: 0, batch: 1]
+    hop = [stop?: fn -> true end] ++ one
+    {:stopped, held} = BodyDriftAudit.advance(BodyDriftAudit.new(), hop)
+    assert held["state_only"] == 1
+    assert BodyDriftAudit.complete?(held)
+    assert {:walked, %{"state_only" => 2}} = BodyDriftAudit.advance(held, one)
+
+    old =
+      BodyDriftAudit.new()
+      |> Map.delete("state_only")
+      |> Map.update!("trashed", &Map.delete(&1, "state_only"))
+
+    assert BodyDriftAudit.complete?(old)
+    assert {:walked, %{"state_only" => 2}} = BodyDriftAudit.advance(old, one)
+  end
+
   describe "the stamp" do
     test "round-trips, and the SQL size function agrees with it" do
       nonce = <<1>> <> :crypto.strong_rand_bytes(12)
@@ -442,7 +613,7 @@ defmodule Engram.Notes.BodyWriteTest do
       assert BodyStamp.stored_bytes(stamp) == byte_size(ct)
       merged = Envelope.merge(nonce, stamp)
       assert byte_size(merged) == BodyStamp.merged_bytes()
-      # Migration 20261221180000 names it as 26.
+      # Migration 20261230120000 names it as 26.
       assert BodyStamp.merged_bytes() == 26
 
       assert %{rows: [[70_000, 0, 1]]} =
