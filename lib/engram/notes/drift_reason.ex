@@ -13,6 +13,8 @@ defmodule Engram.Notes.DriftReason do
     * `:body_not_a_canvas`: the stored text is no canvas we can read.
     * `:no_cards`: no card or edge on either side.
     * `:body_never_written`: the stored body is empty, the state has the board.
+      Never of an unexplained note since Engram#3395 (`BodyDrift`
+      `:canvas_never_stored`); a saved run from before may still count it.
     * `:board_only_in_body`: cards only in the stored body, none in the state.
     * `:cards_only_in_body`: the state has cards, but not all the body has.
     * `:cards_only_in_state`: the body lacks some, the state lacks none.

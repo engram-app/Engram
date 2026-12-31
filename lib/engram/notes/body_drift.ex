@@ -40,6 +40,12 @@ defmodule Engram.Notes.BodyDrift do
       Another order of cards, any other field, a key written twice and an
       integer the state had to round all stay `:unexplained`. A decimal too
       long for a double does not: Obsidian rounds it on load too.
+    * `:canvas_never_stored` (canvas): the stored body is empty and the doc
+      has more than the blank canvas: a board an old plugin checkpoint never
+      wrote back (#2737), or top-level keys alone. The state holds all there
+      is, so nothing is lost with the stored body (Engram#3395). It is no
+      proof a reader saw the board: until `body_from_state` is on, a read of
+      such a row that takes the stored body is empty.
     * `:canvas_blank_with_body` (canvas): the doc has no board while the
       row holds a real one; today's read keeps the stored body there
       (`Notes.doc_text/4`), so it is a known shape, not drift.
@@ -62,6 +68,7 @@ defmodule Engram.Notes.BodyDrift do
           | :frontmatter_lost_other_text
           | :canvas_blank
           | :canvas_format_only
+          | :canvas_never_stored
           | :canvas_blank_with_body
           | :unexplained
 
@@ -76,7 +83,8 @@ defmodule Engram.Notes.BodyDrift do
     :frontmatter_format_only,
     :frontmatter_quotes_only,
     :canvas_blank,
-    :canvas_format_only | @only_stored
+    :canvas_format_only,
+    :canvas_never_stored | @only_stored
   ]
   @blank_key {__MODULE__, :blank_canvas}
 
@@ -175,14 +183,17 @@ defmodule Engram.Notes.BodyDrift do
 
   def classify(derived, stored, :canvas) do
     cond do
-      derived != blank_canvas() ->
-        if same_data?(derived, stored), do: :canvas_format_only, else: :unexplained
+      derived == blank_canvas() ->
+        if blank_board?(stored), do: :canvas_blank, else: :canvas_blank_with_body
 
-      blank_board?(stored) ->
-        :canvas_blank
+      String.trim(stored) == "" ->
+        :canvas_never_stored
+
+      same_data?(derived, stored) ->
+        :canvas_format_only
 
       true ->
-        :canvas_blank_with_body
+        :unexplained
     end
   end
 
@@ -249,8 +260,8 @@ defmodule Engram.Notes.BodyDrift do
   (`Engram.Notes.BodyRead`), a doc rebuilt with its tail (`Notes.doc_text/4`)
   and the checkpoint guard (`Engram.Notes.CrdtCheckpoint`). `stored` text that is not a canvas counts:
   a write of it keeps its bytes only there (`Notes.doc_text/4`). A projection
-  of top-level keys alone is `:unexplained` to `classify/3`, so there the
-  stored board decides.
+  of top-level keys alone beside a stored text is `:unexplained` to
+  `classify/3`, so there the stored board decides.
   """
   @spec board_lost?(String.t(), String.t()) :: boolean()
   def board_lost?(projected, stored) do
