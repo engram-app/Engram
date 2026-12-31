@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.140.0](https://github.com/engram-app/Engram/compare/0.139.1...0.140.0) (2026-12-31)
+
+
+### Features
+
+* show users what got access to their notes ([#3484](https://github.com/engram-app/Engram/issues/3484)) ([46645a0](https://github.com/engram-app/Engram/commit/46645a061ed8053cdc59d3d46e616e87023434c0))
+* stop storing note text twice (off) ([#3489](https://github.com/engram-app/Engram/issues/3489)) ([bd33067](https://github.com/engram-app/Engram/commit/bd33067d847b555ee1ed08a3069336d3a0fd51db))
+
+
+### Bug Fixes
+
+* check folder contents by vault ([#3496](https://github.com/engram-app/Engram/issues/3496)) ([ea0db21](https://github.com/engram-app/Engram/commit/ea0db212a3d21f7995d420a11c0ad53ffe17f1c6))
+* keep text of a canvas renamed to .md ([#3491](https://github.com/engram-app/Engram/issues/3491)) ([76f93de](https://github.com/engram-app/Engram/commit/76f93deed8144da88d2685110973dfb946b75eb0))
+* **mcp:** explain chat files sent without links ([#3494](https://github.com/engram-app/Engram/issues/3494)) ([c1771d2](https://github.com/engram-app/Engram/commit/c1771d28cc1ab2778367217c94515004093d1dce))
+* probe each folder once for its contents ([#3499](https://github.com/engram-app/Engram/issues/3499)) ([6a92919](https://github.com/engram-app/Engram/commit/6a92919b87f0d3a66448964c6f187237417d96a8))
+* refund the daily job's embed charges ([#3493](https://github.com/engram-app/Engram/issues/3493)) ([1bd1284](https://github.com/engram-app/Engram/commit/1bd1284caa3442d77eb12b8de9c6a9e0aceea4b5))
+
 ## [0.139.1](https://github.com/engram-app/Engram/compare/0.139.0...0.139.1) (2026-12-31)
 
 
