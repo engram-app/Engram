@@ -4,8 +4,13 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
   must not send "", which a plugin with no CRDT channel writes over its file
   (Engram#3209). A doc with no board, and every row the feed sent as
   something else, stay as they were.
+
+  Every test runs with the B2 body read (`body_from_state`) off and on: the
+  switch must not change what the feed sends.
   """
-  use Engram.DataCase, async: false
+  use Engram.DataCase,
+    async: false,
+    parameterize: [%{body_from_state: false}, %{body_from_state: true}]
 
   alias Engram.{Crypto, Fixtures, KeylessNotes, Notes, QueryRecorder, Repo, ServiceConfig, Vaults}
   alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtUpdateLog}
@@ -13,7 +18,8 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
   @board ~s({"nodes":[{"id":"n1","type":"text","text":"one","x":0,"y":0}],"edges":[]})
   @emptied ~s({"nodes":[],"edges":[]})
 
-  setup do
+  setup %{body_from_state: on?} do
+    :ok = ServiceConfig.put_override(:body_from_state, on?)
     {:ok, user} = Fixtures.user_with_dek_fixture()
     {:ok, vault, _} = Vaults.register_vault(user, "Canvas", Ecto.UUID.generate())
     %{user: user, vault: vault}
@@ -160,7 +166,11 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
       {:ok, update} = Yex.encode_state_as_update(doc, before)
       tail!(ctx, id, update)
 
-      assert served(ctx, id) == ""
+      # The one difference: on, the row reads as its state, so the feed is a
+      # checkpoint behind here, as it is for any stored board.
+      if ctx.body_from_state,
+        do: assert(node_ids(served(ctx, id)) == ["n1"]),
+        else: assert(served(ctx, id) == "")
     end
 
     test "only top-level keys left", ctx do
