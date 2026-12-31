@@ -3807,9 +3807,10 @@ defmodule Engram.MCP.Handlers do
   """
   @spec unlinked_chat_files_message() :: String.t()
   def unlinked_chat_files_message do
-    "files: ChatGPT sent file IDs or names without download links, so Engram cannot fetch " <>
-      "the files. Sending the same values again will not help. Ask the user to attach the files " <>
-      "to a message in this chat, then import them from there. If that fails too: " <>
+    "files: these are file IDs or names without download links, so Engram cannot fetch them. " <>
+      "Sending the same values again will not help. Only ChatGPT fills `files` from a chat: there, " <>
+      "ask the user to attach the files to a message in this chat, then import them from there. " <>
+      "If that fails too, or in any other app: " <>
       upload_link_pointer()
   end
 

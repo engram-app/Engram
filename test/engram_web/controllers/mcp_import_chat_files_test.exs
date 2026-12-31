@@ -360,6 +360,8 @@ defmodule EngramWeb.McpImportChatFilesTest do
       assert text =~ "without download links"
       assert text =~ "attach the files"
       assert text =~ "upload_attachment"
+      assert text =~ "or in any other app"
+      refute text =~ "ChatGPT sent"
       refute text =~ "Invalid or missing argument"
       refute text =~ "SECRET"
     end
