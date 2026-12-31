@@ -101,6 +101,22 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     assert run("on", [rows: 5] ++ @floor_raised) =~ "done failed=0 kept=3 removed=22 vaults=1"
   end
 
+  # Red on main: neither statement named the vault, which every index on `folder_ref_id` leads with.
+  test "the check for notes and files seeks by vault", %{user: u, vault: v} do
+    store(u, v, @tree)
+    me = self()
+    on_query(~r/"folder_ref_id" = ANY/, fn %{query: sql} -> send(me, {:sql, sql}) end)
+    run("dry_run")
+
+    for table <- ["notes", "attachments"] do
+      assert_received {:sql, sql}
+      assert sql =~ ~s(FROM "#{table}")
+      plan = Engram.QueryPlan.generic_plan(sql, analyze: [table], bitmapscan: false)
+      # Which index wins on a table this small is noise; the seek is not.
+      assert plan =~ ~r/Index Cond: \(+vault_id = \$\d+\)/
+    end
+  end
+
   test "a dry run counts the folders above an unreadable name as kept, as on does", ctx do
     %{user: u, vault: v} = ctx
     store(u, v, ["app/node_modules/a/lib", "app/node_modules/b"])
