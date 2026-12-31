@@ -298,6 +298,26 @@ defmodule Engram.Fixtures do
     rows |> Enum.map(fn [id] -> Ecto.UUID.load!(id) end) |> Enum.sort()
   end
 
+  @doc """
+  `n` live copies of attachment `id`, spread over the folder rows `folders`, in
+  one statement. Each has a fresh UUIDv7 and its own `path_hmac`.
+  """
+  def clone_file!(id, n, folders) do
+    Repo.query!(
+      """
+      INSERT INTO attachments
+      SELECT (jsonb_populate_record(r, jsonb_build_object('id', uuidv7(),
+               'folder_ref_id', ($3::uuid[])[1 + g % cardinality($3::uuid[])],
+               'path_hmac', '\\x' || encode(sha256(convert_to(g::text, 'UTF8')), 'hex')))).*
+      FROM attachments r, generate_series(1, $2) g
+      WHERE r.id = $1
+      """,
+      [Ecto.UUID.dump!(id), n, Enum.map(folders, &Ecto.UUID.dump!/1)]
+    )
+
+    :ok
+  end
+
   defp with_dek(%{encrypted_dek: nil} = user) do
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
     user
