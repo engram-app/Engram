@@ -337,3 +337,6 @@
 # note_body_stamp_size_expand (body-once B3, Engram#3038): one CREATE OR
 # REPLACE FUNCTION. Not yet confirmed by a run.
 20261230120000 CREATE FUNCTION public.note_body_payload_bytes(bytea)
+
+# refund_reverify_embed_bucket (Engram#3493): one UPDATE, no DDL.
+20261231090000 -

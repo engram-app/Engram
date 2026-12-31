@@ -127,6 +127,62 @@ defmodule Engram.UsageMetersBucketTest do
     end
   end
 
+  describe "the refund of the 2026-12-26 re-verify" do
+    defp daily(user, date, used, pct \\ 50.0) do
+      Engram.Repo.insert!(
+        %Engram.Insights.UserDailyMetric{
+          user_id: user.id,
+          date: date,
+          embed_tokens_used: used,
+          embed_budget_pct: pct
+        },
+        skip_tenant_check: true
+      )
+    end
+
+    defp spent_on_the_day(user, before, used, pct \\ 50.0) do
+      daily(user, ~D[2026-12-25], before, pct)
+      daily(user, ~D[2026-12-26], before + used, pct)
+    end
+
+    test "gives each account back what it spent that day, and nobody else anything" do
+      migration = Engram.MigrationFile.load!("20261231090000_refund_reverify_embed_bucket.exs")
+      left = &UsageMeters.bucket_available(&1.id, @cap, now: @t0)
+
+      [emptied, quiet, no_before, unlimited, topped_up] = for _ <- 1..5, do: insert(:user)
+      never_took = insert(:user)
+
+      for u <- [emptied, quiet, no_before, unlimited],
+          do: {:ok, 0} = UsageMeters.bucket_take(u.id, @cap, @cap, now: @t0)
+
+      {:ok, _} = UsageMeters.bucket_take(topped_up.id, 1_000, @cap, now: @t0)
+
+      spent_on_the_day(emptied, 700_000, 5_300_000)
+      spent_on_the_day(quiet, 700_000, 0)
+      daily(no_before, ~D[2026-12-26], 5_000_000)
+      spent_on_the_day(unlimited, 700_000, 5_300_000, nil)
+      spent_on_the_day(topped_up, 0, 2_000_000)
+      spent_on_the_day(never_took, 0, 2_000_000)
+
+      # Accounts and tokens, as the log prints them.
+      assert %{rows: [[2, 7_300_000]]} = Engram.Repo.query!(migration.sql())
+
+      assert left.(emptied) == 5_300_000
+      assert left.(quiet) == 0
+      assert left.(no_before) == 0
+      assert left.(unlimited) == 0
+      # Never above the capacity, whatever the refund.
+      assert left.(topped_up) == @cap
+
+      assert {:error, :bucket_empty} =
+               UsageMeters.bucket_take(topped_up.id, @cap + 1, @cap, now: @t0)
+
+      assert left.(never_took) == @cap
+      # The analytics meter still says what was sent.
+      assert UsageMeters.lifetime_embed_tokens(emptied.id) == @cap
+    end
+  end
+
   describe "release_embed_tokens/2" do
     test "gives a failed embed's tokens back to the bucket" do
       user = insert(:user)
