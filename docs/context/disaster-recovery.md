@@ -1,6 +1,6 @@
 # Context Doc: Disaster Recovery & Backup Readiness
 
-_Last verified: 2026-09-05 (live AWS + Qdrant Cloud read, baseline). Qdrant section updated 2026-10-25 from TF._
+_Last verified: 2026-09-05 (live AWS + Qdrant Cloud read, baseline). Qdrant parts updated 2027-01-01 from TF and code; nothing there was drilled._
 
 > **Why this exists:** "A backup that's never been restored isn't a backup." This is the baseline DR runbook for engram prod (AWS account `751667630925`, region `us-east-1`). One paragraph per failure scenario; it **links** to the existing rotation runbooks rather than restating them. Tracks issue #255.
 
@@ -10,7 +10,7 @@ _Last verified: 2026-09-05 (live AWS + Qdrant Cloud read, baseline). Qdrant sect
 |-------|----------|------------------|------------------------------|
 | **RDS Postgres** | `engram-prod` (PG 18.3, db.t4g.small, 20 GB, single-AZ) | Daily automated snapshots + PITR, 7-day retention, window 08:00–09:00 UTC | ✅ retention = 7d; **restore drill PASSED — RTO 7m34s, PITR RPO ~4 min, schema byte-identical** |
 | **S3 attachments** | `engram-saas-prod-attachments-751667630925` | Bucket versioning, noncurrent versions expire at 55 days | ✅ versioning **Enabled**; delete→restore proof **PASSED** (see below) |
-| **Qdrant Cloud** | `engram-saas-prod-v3` (serves `QDRANT_URL`; mx1, 1 node, v1.19.2), plus `engram-saas-prod` and `-v2` | Cloud backups (volume snapshots), daily 15:00 UTC, 14-day retention, every prod cluster | ✅ schedules in TF with `delete_backups_on_destroy = false` (engram-infra `main/envs/prod/qdrant.tf`, checked 2026-10-25); **restore not drilled**. Re-embed from Postgres is the fallback (see below) |
+| **Qdrant Cloud** | `engram-saas-prod-v3` (the only cluster; serves `QDRANT_URL`; mx1, 1 node, v1.19.2) | Cloud backups (volume snapshots), daily 15:00 UTC, 7-day retention | ✅ schedule in TF with `delete_backups_on_destroy = false` (engram-infra `main/envs/prod/qdrant.tf`, checked 2027-01-01); **restore not drilled**. Re-embed from Postgres is the fallback (see below) |
 
 Single-AZ is intentional today (RPO/RTO accepted at current customer count; multi-AZ is the next step when traffic/SLO justify it — explicitly out of scope here).
 
@@ -87,10 +87,13 @@ Engram.Workers.ReconcileAttachmentBlobs.enqueue(user_id, vault_id)
 
 ### Qdrant Cloud: daily Cloud backups; re-embed is the fallback
 
-Read 2026-10-25 from engram-infra `origin/main:main/envs/prod/qdrant.tf` (TF config, not a live API read):
+Qdrant holds only the meaning vectors (`dense4_512`, 512 numbers at 4 bits). Keyword search is a separate service (kwsearch), so losing Qdrant costs search by meaning, not by words.
 
-- Every prod cluster (`engram`, `engram_v2`, `engram_v3`; v3 is the one behind `QDRANT_URL`) has a `qdrant-cloud_accounts_backup_schedule`: `cron_expression = "0 15 * * *"` (daily 15:00 UTC), `retention_period = "336h"` (14 days).
-- `delete_backups_on_destroy = false` on each cluster AND each schedule, so destroying either keeps the restore points.
+Read 2027-01-01 from engram-infra `origin/main:main/envs/prod/qdrant.tf` (TF config, not a live API read):
+
+- `engram_v3` is the only cluster (v1 and v2 are destroyed). Its `qdrant-cloud_accounts_backup_schedule`: `cron_expression = "0 15 * * *"` (daily 15:00 UTC), `retention_period = "168h"` (7 days; backups taken before the cut from 14 in December 2026 keep their 14).
+- `delete_backups_on_destroy = false` on the cluster AND the schedule, so destroying either keeps the restore points.
+- **A backup from before 2026-12-31 also holds the 16-bit vector** (before 2026-12-24 the keyword one too). After restoring one, leave the `dense4_*` and `keyword_*` flags as they are: they make the app read the 4-bit vector and kwsearch. One from before the 4-bit copy was verified needs `dense4_read: false` first (`qdrant-4bit-vectors.md`, "Why no vector is stale or missing").
 - Cloud backups are CSI volume snapshots taken by the cloud layer, not the Qdrant snapshot API, so they use no cluster-local disk ([Qdrant docs: migration and recovery options](https://qdrant.tech/documentation/migration-recovery-options/)). RPO is up to 24 h.
 - **No restore has been drilled.** Until one is, treat the RTO as unknown.
 
@@ -107,22 +110,23 @@ If no backup is usable, fall back to the full rebuild below. That fallback is ac
 ## Qdrant rebuild procedure (total collection loss)
 
 1. **Clear the per-node collection memo on every running node.** `Engram.Vector.Qdrant.ensure_collection/2` memoises "this collection is ready" in `:persistent_term`. After an out-of-band drop, a running node keeps skipping the create and every upsert fails against a collection that no longer exists. Either run `Engram.Vector.Qdrant.forget_collection_memo()` on each node or force a new deployment/task replacement. **Skipping this step makes the rebuild silently fail.** The collection and its payload indexes are then recreated automatically on the first index call.
-2. **Null the index hashes so the existing sweeper sees every note as stale:**
+   **Before the collection is made again, set the flag `dense4_create: true`** (not set on prod today). Without it the new collection gets the 16-bit vector, 2,048 bytes a point, and with the other `dense4_*` flags on the 4-bit one is added and filled next to it. A new collection also gets an empty `keyword` vector; `keyword_sparse_write: false` keeps it empty, but while it exists `empty_point_skip` does nothing, so points without a vector are written again.
+2. **Have every note whose points are gone rebuilt:** run `OrphanSweep` with `force`, again and again, until it logs `orphan_sweep probed chunk points` with `missing: 0` for a whole walk.
 
-   ```sql
-   UPDATE notes
-      SET embed_hash = NULL, dense_indexed_hash = NULL
-    WHERE kind = 'note' AND deleted_at IS NULL;
+   ```elixir
+   Oban.insert!(Engram.Workers.OrphanSweep.new(%{"force" => true}))
    ```
 
-   Same shape the former index-cap downgrade sweep used (`IndexCap.evict_over_cap/1`, removed with the cap on 2026-10-17), so this is a proven mechanism, not a new one.
-3. **Wait, or kick.** `Engram.Workers.ReconcileEmbeddings` runs every 5 minutes (`2-59/5`) and queues every stale note in one sweep, no per-tick cap. `ReconcileEmbeddings.kick()` from a remote console starts a sweep now.
+   It clears each note's reuse marks and `embed_hash` together (`Indexing.flag_notes_for_rebuild/2`). One run stops at about 50,000 missing points and the next goes on from there, so about 1.3M points take some 26 runs (from the code, not drilled).
 
-**RTO for a full rebuild ≈ the embed queue's drain time**, not a cron cadence: the sweep queues the whole corpus at once, and `embed` concurrency at backfill priority sets the rate. Measured on the 0.42.0 rebuild: a 500-note batch drained in ~2 min, so ~1,574 live notes is roughly 6-10 min plus Voyage 429 snoozes. Search is degraded (keyword-only) for that window; note reads and writes are unaffected throughout. A full rebuild re-bills Voyage for the whole corpus; budget for it before starting.
+   **Do not null the hashes with SQL**, as this page used to say. `chunk_points` still names the lost points, so each pass would "reuse" points that do not exist, write nothing, and mark the note as indexed: search by meaning stays empty with no error. Nulling `dense_indexed_hash` also makes the rebuild count against users' embedding allowance.
+3. **Wait, or kick.** `Engram.Workers.ReconcileEmbeddings` runs every 3 hours (`2 */3 * * *`) and queues the stale notes. `ReconcileEmbeddings.kick()` from a remote console starts a sweep now.
 
-> Count **notes, not chunks**. An earlier revision of this doc read the Qdrant point count (76,352, taken before an unrelated purge of 8 test vaults) as a note count and put the RTO at 38 hours. Measured 2026-09-05: ~10,400 chunk rows over ~1,574 live notes, about 7 chunks per note. Re-derive from `select count(*) from notes where kind = 'note' and deleted_at is null` rather than from the collection size.
+**RTO for a full rebuild ≈ the embed queue's drain time.** Prod had about 370,000 notes in December 2026. At the only rate measured (500 notes in about 2 minutes, on 0.42.0) that is about 25 hours, plus Voyage 429 snoozes. Treat it as an order of magnitude: today's queue settings were not timed. Search works by words only for that window; note reads and writes are unaffected throughout. A full rebuild re-bills Voyage for the whole corpus; budget for it before starting. So try a backup first.
 
-**This whole procedure is for TOTAL collection loss only.** For partial divergence — the far likelier case, and what a Postgres restore produces — do not null every hash. `Engram.Workers.OrphanSweep` reconciles both directions against Qdrant's real point ids on its 11:00 UTC daily tick and flags only the notes that actually lost their points (#1576). Enqueue it on demand instead of waiting.
+> Count **notes, not chunks or points**: `select count(*) from notes where kind = 'note' and deleted_at is null`.
+
+**This whole procedure is for TOTAL collection loss only.** For partial divergence (the far likelier case, and what a Postgres restore produces) run the sweep once, without `force`. `Engram.Workers.OrphanSweep` reconciles both directions against Qdrant's real point ids on its 11:00 UTC daily tick and flags only the notes that actually lost their points (#1576). Enqueue it on demand instead of waiting.
 
 ## DR scenarios
 
@@ -150,7 +154,7 @@ Without that flag, the sweep aborts every tick and the notes are never repaired 
 
 **S3 attachment loss / accidental delete.** Versioning is on — remove the delete marker (or restore the prior version) for the affected key; proven above. Bulk loss: re-list versions and restore. Recoverable for 55 days only; no cross-region replication at launch.
 
-**Qdrant Cloud cluster lost or account compromised.** Rotate the Qdrant API key (`engram-infra/docs/context/qdrant-prod-cluster.md`), then restore the newest good Cloud backup into a new cluster and re-point TF (the restore route above). Fall back to the full rebuild only when no backup is usable. Search is keyword-only until the rebuild completes; reads and writes of note content are unaffected (Postgres is ground truth).
+**Qdrant Cloud cluster lost or account compromised.** Rotate the Qdrant API key (`engram-infra/docs/context/qdrant-prod-cluster.md`), then restore the newest good Cloud backup into a new cluster and re-point TF (the restore route above). Fall back to the full rebuild only when no backup is usable. Search is keyword-only (kwsearch) until the rebuild completes; reads and writes of note content are unaffected (Postgres is ground truth).
 
 **Voyage AI key leaked.** Rotate via SOPS — see `engram-infra/docs/context/sops-pattern.md` (atomic env rotation). Embedding pauses until the new key propagates; existing vectors are unaffected.
 

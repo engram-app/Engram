@@ -1,11 +1,28 @@
 # Context Doc: stop writing, then drop, Qdrant's keyword vectors
 
-_Last verified: 2026-12-22 (code and Qdrant v1.19.2 source; `QdrantKeywordVectorDropTest` checks it on CI's real Qdrant; not yet run on staging or prod)_
+_Last verified: 2027-01-01 (code and Qdrant v1.19.2 source; `QdrantKeywordVectorDropTest` checks it on CI's real Qdrant)_
+
+## Status: done on prod and staging
+
+Both steps ran. **Prod's stored `keyword` vectors were deleted on 2026-12-24.**
+Every keyword search runs on kwsearch (Tantivy), and there is no Qdrant fallback:
+when kwsearch is down, hybrid search answers by meaning only.
+
+- Prod keeps `keyword_read: "tantivy"` and `keyword_sparse_write: false`, and its
+  env has `KEYWORD_READ=tantivy`. Leave all three: they also matter if the
+  collection is ever made again, because a new one gets an empty `keyword` vector
+  (`disaster-recovery.md`).
+- Both drop flags are removed, and `done` is final: they cannot run it again.
+- The rollback floor (`release-v0.131.2`) is past every release that needs the
+  vector.
+
+The rest is the runbook as it was run, for a self-host and for "Undo after the
+drop". Its numbers are from before the delete.
 
 ## What this is
 
 Once searches read keywords from kwsearch, the sparse `keyword` vector on every
-Qdrant point is dead weight: about half of the collection's disk
+Qdrant point is dead weight: about half of the collection's disk in November 2026
 (`qdrant-disk-breakdown-2026-11-24.md`). Two steps remove it:
 
 1. **Stop** (reversible): the `keyword_sparse_write: false` flag.
@@ -22,8 +39,7 @@ unless `KeywordStore.read/0` is `:tantivy`, so the store that searches read is
 always written. Self-host (no kwsearch feed) is never affected.
 
 **Before setting it on prod: set `KEYWORD_READ=tantivy` in the prod env**
-(engram-infra `main/envs/prod/kwsearch.tf`; unset on 2026-12-22, own yes, it
-restarts the tasks) and check that every task runs with it. A node that has not
+(engram-infra `main/envs/prod/kwsearch.tf`; set since, it restarts the tasks) and check that every task runs with it. A node that has not
 loaded its flags yet reads the env default. Unset means `sparse`: such a node
 searches Qdrant and silently misses every note written since the stop.
 
