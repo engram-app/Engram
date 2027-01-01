@@ -24,7 +24,9 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
   use Mix.Task
 
   alias Engram.Billing.LimitKeys
+  alias Engram.Json
   alias Engram.MCP.Page
+  alias Engram.MCP.Tools
 
   @default_path "mcp-tools.json"
   @plan_limits ~w(interactions_per_day ai_searches_per_day mcp_tool_calls_per_min
@@ -35,7 +37,7 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
     Mix.Task.run("compile")
     Application.put_env(:engram, :mcp_vault_index, true)
     path = List.first(argv) || "evals/skills/tools.json"
-    File.write!(path, Engram.Json.encode!(eval_tools(), pretty: true) <> "\n")
+    File.write!(path, Json.encode!(eval_tools(), pretty: true) <> "\n")
     Mix.shell().info("wrote #{path}")
   end
 
@@ -44,9 +46,9 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
     path = List.first(argv) || @default_path
 
     json =
-      Engram.Json.encode!(
+      Json.encode!(
         %{
-          "tools" => Engram.MCP.Tools.wire_list(&(not Engram.MCP.Tools.dark?(&1))),
+          "tools" => Tools.wire_list(&(not Tools.dark?(&1))),
           "prompts" => Engram.MCP.Prompts.wire_list(),
           "resources" => [Engram.MCP.Resources.template()],
           "docs" => string_keys(%{errors: Engram.MCP.ToolError.docs(), limits: limits()})
@@ -61,13 +63,13 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
   @doc "What a model reads of each tool, as listed right now."
   @spec eval_tools() :: [map()]
   def eval_tools do
-    for tool <- Engram.MCP.Tools.wire_list(),
+    for tool <- Tools.wire_list(),
         do: Map.take(tool, ~w(name title description inputSchema annotations))
   end
 
   # Atom keys come out in another order on another VM, which fails CI's check
   # that the committed file is fresh. String keys are sorted.
-  defp string_keys(docs), do: docs |> Engram.Json.encode!() |> Engram.Json.decode!()
+  defp string_keys(docs), do: docs |> Json.encode!() |> Json.decode!()
 
   # `null` = no limit.
   defp limits do
