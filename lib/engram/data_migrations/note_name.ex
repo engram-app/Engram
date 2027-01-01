@@ -26,8 +26,7 @@ defmodule Engram.DataMigrations.NoteName do
   (`Engram.Backfill.WalkMemo`, shared with `NameTerms`), so a stuck user costs
   one walk a day, never one an hour; the 7-day stuck alert asks a human.
   Every node that can run (at or above the rollback floor) writes names
-  (`Engram.Notes.Name.writer_level/0` is 1 since 0.82.0), so no older node
-  can add unnamed rows behind a closing walk.
+  (since 0.82.0), so no older node can add unnamed rows behind a closing walk.
 
   Not re-verified: once done, a previous-release write (a rollback) leaves a
   stamp mismatch that S3's readers distrust (they decrypt the path instead).

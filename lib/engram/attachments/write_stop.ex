@@ -22,8 +22,6 @@ defmodule Engram.Attachments.WriteStop do
   No fleet check: every node that can run (at or above the rollback floor,
   which is above release D, 0.90.0) reads such attachments and serves them
   to plugins older than S4 through the moved-folder feed's attachment leg.
-  `Engram.Attachments.Location.s6_reads/0` stays: releases up to this one
-  still ask peers for it over `:erpc`.
 
   The op itself also falls back to the cascade when any attachment under
   the folder has no `name_key` (the trigger keys it only while its name and

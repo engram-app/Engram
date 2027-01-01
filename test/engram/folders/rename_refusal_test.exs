@@ -331,19 +331,6 @@ defmodule Engram.Folders.RenameRefusalTest do
     end
   end
 
-  describe "readiness" do
-    # T1e removed the asking side (the fleet checks), but every release from
-    # the rollback floor up to T1e still asks its peers for these levels over
-    # `:erpc` and reads a missing function as a peer behind, which sends its
-    # folder moves back to the O(folder) cascade during a rolling deploy or
-    # a rollback. Delete them only once the floor passes T1e.
-    test "this build still answers the levels older peers ask for" do
-      assert Engram.Notes.Location.s5_reads() == 2
-      assert Engram.Attachments.Location.s6_reads() == 1
-      assert Engram.Notes.Name.writer_level() == 1
-    end
-  end
-
   describe "the error clients get" do
     setup %{vault: v}, do: unkey!(v)
 

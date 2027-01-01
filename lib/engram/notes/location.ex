@@ -98,20 +98,6 @@ defmodule Engram.Notes.Location do
   require WalkSql
 
   @doc """
-  The S5 readers' capability level (Engram#2523): a node answering 1 reads,
-  writes next to, deletes and restores notes under a folder moved without
-  a cascade correctly; 2 also serves such a move to plugins older than S4
-  (the moved-folder feed, `Engram.Notes.list_moved_changes/4`, the manifest's
-  moved seq, shown-path announces). This build no longer asks peers for it,
-  but every release from the rollback floor up to T1e does (over `:erpc`,
-  `Engram.Cluster.Readiness.peers_report/4`, which counts a missing function
-  as behind and falls back to the cascade), so it stays until the floor
-  passes the first release without the asking side.
-  """
-  @spec s5_reads() :: 2
-  def s5_reads, do: 2
-
-  @doc """
   The columns `paths/2` reads from a row, beside `id`, `vault_id`,
   `deleted_at` and the path ciphertext: the name address, and the stored
   path key a derived path is checked against (release M, `shown/3`).
