@@ -8,17 +8,16 @@ defmodule Engram.Indexing.TrashedVectorsPlanTest do
   alias Engram.{Fixtures, Notes, QueryPlan, QueryRecorder, Repo, ServiceConfig}
   alias Engram.Indexing.TrashedVectors
 
-  # Many times the vault's own trash, so a walk through either cannot look
-  # bounded: the owner's trash elsewhere, and the vault's live notes (without
-  # them any index on the vault reads the same 21 rows).
-  @elsewhere 3_000
-  @live 3_000
+  # Many times the 21 rows the search wants, so a walk through either pile cannot
+  # look bounded: the owner's trash elsewhere, and the vault's trash past its
+  # wait (without it any index on the vault reads the same 21 rows).
+  @pile 3_000
 
-  defp trash!(user, vault, copies, hours) do
+  defp trash!(user, vault, path, copies, hours) do
     at = DateTime.add(DateTime.utc_now(:second), -hours, :hour)
-    attrs = %{"path" => "n.md", "content" => "x"}
+    attrs = %{"path" => path, "content" => "x"}
     {:ok, note} = Notes.upsert_note(user, vault, attrs, actor: "api")
-    :ok = Notes.delete_note(user, vault, "n.md")
+    :ok = Notes.delete_note(user, vault, path)
     sql = "UPDATE notes SET deleted_at = $2 WHERE id = $1"
     %{num_rows: 1} = Repo.query!(sql, [Ecto.UUID.dump!(note.id), at])
     Fixtures.clone_note!(note.id, copies, %{"deleted_at" => at})
@@ -27,11 +26,9 @@ defmodule Engram.Indexing.TrashedVectorsPlanTest do
   test "a newer pile in the owner's other vault is not read" do
     {:ok, user} = Fixtures.user_with_dek_fixture()
     [vault, other] = for _ <- 1..2, do: insert(:vault, user: user)
-    attrs = %{"path" => "live.md", "content" => "x"}
-    {:ok, live} = Notes.upsert_note(user, vault, attrs, actor: "api")
-    Fixtures.clone_note!(live.id, @live)
-    trash!(user, vault, 20, 5)
-    trash!(user, other, @elsewhere, 1)
+    trash!(user, vault, "old.md", @pile, 48)
+    trash!(user, vault, "n.md", 20, 5)
+    trash!(user, other, "x.md", @pile, 1)
     QueryPlan.fresh!("notes")
     ServiceConfig.put_override(:trashed_vectors_keep_hours, 24)
 

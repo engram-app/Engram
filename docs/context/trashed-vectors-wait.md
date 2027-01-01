@@ -66,9 +66,10 @@ point cap counts live notes only, so size the wait against free disk first.
 
 **Turning it off or down:** set 0, or fewer hours. New deletes follow it at once.
 What was waiting is not freed at once: the next daily `OrphanSweep` starts every
-job that is now set too late (`PurgeTrashedVectors.pull_forward/0`), so it goes
-within about a day. Until then search no longer leaves those notes out of the
-Qdrant query: they never show, but a page on the same topic can come up short.
+job that is now set too late (`PurgeTrashedVectors.pull_forward/0`). At 0
+everything goes within about a day. At fewer hours, notes past the new wait go
+then, and the rest when they reach it. Until a note goes, search may no longer
+leave it out of the Qdrant query: they never show, but a page on the same topic can come up short.
 
 **Rolling back the release** with jobs queued: set the flag to 0 first if you
 can. The old release has no such worker, so the jobs fail and are discarded, and
