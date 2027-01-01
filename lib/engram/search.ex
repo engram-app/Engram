@@ -982,15 +982,16 @@ defmodule Engram.Search do
   # Trashed notes that keep their vectors for now
   # (`Engram.Indexing.TrashedVectors`) are dropped after Qdrant answers
   # (`postgres_hits/2`), so a folder just deleted could fill a whole page with
-  # nothing. Up to one id block of them goes into the Qdrant filter. With more,
-  # or no `n` index, the page is oversampled and cut to live notes instead, as
-  # for a `:too_wide` filter. A filter that names its notes, or is post-filtered
+  # nothing. Up to `NoteFilter.post_filter_ids/0` of them go into the Qdrant
+  # filter (thousands of ids on `n` are slow, #2727). With more, or no `n`
+  # index, the page is oversampled and cut to live notes instead, as for a
+  # `:too_wide` filter. A filter that names its notes, or is post-filtered
   # already, holds live notes only. Wait off: no query, nothing changes.
   defp hide_trashed({_kw, {:scope, {:ids, _ids}}} = filter, _user, _vault, _opts), do: filter
   defp hide_trashed({_kw, {_vaults, _filter, _n}} = filter, _user, _vault, _opts), do: filter
 
   defp hide_trashed({filter_kw, within} = filter, user, vault, opts) do
-    cap = Qdrant.max_ids()
+    cap = min(NoteFilter.post_filter_ids(), Qdrant.max_ids())
 
     vault_ids =
       case vault_scope(vault, opts) do

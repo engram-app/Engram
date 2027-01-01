@@ -12,8 +12,9 @@ defmodule Engram.Search.TrashedVectorsTest do
 
   alias Engram.QdrantStub
   alias Engram.Search
+  alias Engram.Search.NoteFilter
   alias Engram.ServiceConfig
-  alias Engram.Vector.{FilterId, Qdrant}
+  alias Engram.Vector.FilterId
 
   setup :verify_on_exit!
 
@@ -91,7 +92,7 @@ defmodule Engram.Search.TrashedVectorsTest do
   test "too many to name: the query asks for more and names none", ctx do
     plain = dense_query(ctx)
     ServiceConfig.put_override(:trashed_vectors_keep_hours, 24)
-    trash!(ctx, Qdrant.max_ids() + 1)
+    trash!(ctx, NoteFilter.post_filter_ids() + 1)
 
     wide = dense_query(ctx)
 

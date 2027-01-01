@@ -125,14 +125,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
         do: assert(key in Overrides.flags_only())
   end
 
-  test "the trashed vectors' wait is a flag key in whole hours, default 0, at most 30 days" do
+  test "the trashed vectors' wait is a flag key in whole hours, default 0, at most 27 days" do
     assert {:ok, :trashed_vectors_keep_hours} = Overrides.flag_key("trashed_vectors_keep_hours")
     refute :trashed_vectors_keep_hours in Overrides.flags_only()
 
-    for hours <- [0, 1, 720],
+    for hours <- [0, 1, 648],
         do: assert(:ok = Overrides.validate(:trashed_vectors_keep_hours, hours))
 
-    for bad <- [-1, 721, 1.5, true],
+    for bad <- [-1, 649, 1.5, true],
         do: assert({:error, _} = Overrides.validate(:trashed_vectors_keep_hours, bad))
 
     assert Engram.Indexing.TrashedVectors.keep_hours() == 0

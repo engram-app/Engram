@@ -7,7 +7,9 @@ defmodule Engram.Workers.PurgeTrashedVectors do
   `DeleteNoteIndex` schedules it (`arm/1`) for each note it leaves the vectors
   of. The job names no note: it reads what is due when it runs. So a note
   restored meanwhile is not there, one deleted again waits from its LAST
-  delete, and after the flag goes to 0 a waiting job removes what is left.
+  delete, and after the flag goes to 0 a waiting job removes what is left:
+  `OrphanSweep` runs `pull_forward/0` once a day, so none waits out an old,
+  longer wait.
 
   A page is at most `@page_notes` notes and about `@page_points` points:
   delete calls by point id, then one transaction for the rows
@@ -53,8 +55,9 @@ defmodule Engram.Workers.PurgeTrashedVectors do
   @doc """
   Makes sure `user_id` has a pending job for a note trashed now. One look per
   owner, node and five minutes (`Engram.Cache`), so a folder delete does not
-  ask once per note: a job that runs inside those minutes still finds the note
-  that armed it and schedules its own successor.
+  ask once per note. A job that runs inside those minutes forgets the look
+  before it reads what is left (`schedule_next/1`), so a later delete looks
+  again.
   """
   @spec arm(Ecto.UUID.t()) :: :ok
   def arm(user_id) do
@@ -63,6 +66,32 @@ defmodule Engram.Workers.PurgeTrashedVectors do
       wait_s = TrashedVectors.keep_hours() * 3600 + 60
       Jobs.schedule_for_user(__MODULE__, user_id, DateTime.add(DateTime.utc_now(), wait_s))
     end)
+  end
+
+  @doc """
+  Starts within a minute every job set for later than today's wait allows: the
+  flag was turned down or off after it was scheduled. Each removes what is due
+  and schedules its own successor. Returns how many it moved; none while the
+  flag's real value is unknown.
+  """
+  @spec pull_forward() :: non_neg_integer()
+  def pull_forward do
+    if TrashedVectors.settled?() do
+      now = DateTime.utc_now()
+      latest = DateTime.add(now, TrashedVectors.keep_hours() * 3600 + @min_gap_s)
+
+      {moved, _} =
+        from(j in Oban.Job,
+          where:
+            j.worker == ^inspect(__MODULE__) and j.state == "scheduled" and
+              j.scheduled_at > ^latest
+        )
+        |> Repo.update_all(set: [scheduled_at: DateTime.add(now, 60)])
+
+      moved
+    else
+      0
+    end
   end
 
   @doc false
@@ -139,7 +168,12 @@ defmodule Engram.Workers.PurgeTrashedVectors do
 
   defp read(query, user_id), do: Repo.with_tenant!(user_id, fn -> Repo.all(query) end)
 
+  # Forgets `arm/1`'s look BEFORE the read: a note trashed before the read is
+  # found by it, one trashed after makes its own look. Otherwise a note restored
+  # before this run and deleted again inside the five minutes has no job.
   defp schedule_next(user_id) do
+    :ok = Cache.evict(:trashed_vectors_armed, user_id)
+
     from(n in indexed_trash(user_id), order_by: n.deleted_at, limit: 1, select: n.deleted_at)
     |> read(user_id)
     |> case do

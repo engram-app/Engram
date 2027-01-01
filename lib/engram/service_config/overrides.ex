@@ -378,8 +378,9 @@ defmodule Engram.ServiceConfig.Overrides do
     dense_vector_drop: :vector_drop_order,
     dense_vector_drop_confirm: :vector_drop_confirm,
     # Hours a trashed note keeps its vectors, so a restore embeds nothing
-    # (`Engram.Indexing.TrashedVectors`). Default 0: they go with the delete.
-    trashed_vectors_keep_hours: {:integer, 0..720},
+    # (`Engram.Indexing.TrashedVectors`). Default 0: they go with the delete. At
+    # most 27 days: the trash purge (28 days) deletes them note by note.
+    trashed_vectors_keep_hours: {:integer, 0..648},
     # Points that hold no vector (`Engram.Indexing.EmptyPoints`), flags-only,
     # default OFF: stop writing them; count, then with the confirmation
     # delete, the stored ones (`Engram.Workers.PurgeEmptyPoints`).

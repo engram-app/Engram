@@ -40,7 +40,7 @@ search vectors to 4-bit, in the order `qdrant-4bit-vectors.md` gives. The
 points that hold no vector (`qdrant-empty-points.md`: raise the rollback floor
 first).
 
-`trashed_vectors_keep_hours` (whole hours, 0 to 720, default 0 = off, DB row
+`trashed_vectors_keep_hours` (whole hours, 0 to 648, default 0 = off, DB row
 fallback on self-host) keeps a trashed note's vectors that long, so a restore
 inside it embeds and charges nothing (`trashed-vectors-wait.md`).
 

@@ -54,8 +54,9 @@ defmodule Engram.Indexing.TrashedVectors do
   @doc """
   At most `limit` ids of `user_id`'s trashed notes that can still hold points,
   newest first, in the vaults `vault_ids` (nil: every vault). Search leaves
-  them out. One bounded range of `notes_trashed_user_deleted_at`; no query
-  while the wait is off.
+  them out. One bounded range: of `notes_trashed_vault_page` for one vault, of
+  `notes_trashed_user_deleted_at` for all. Several vaults filter the latter and
+  can read past the owner's trash in the others. No query while the wait is off.
   """
   @spec note_ids(Ecto.UUID.t(), [Ecto.UUID.t()] | nil, pos_integer()) :: [Ecto.UUID.t()]
   def note_ids(user_id, vault_ids, limit) do
@@ -70,10 +71,17 @@ defmodule Engram.Indexing.TrashedVectors do
           select: n.id
         )
 
-      query = if vault_ids, do: where(query, [n], n.vault_id in ^vault_ids), else: query
-      Repo.with_tenant!(user_id, fn -> Repo.all(query) end)
+      # Unnamed: a generic plan can walk another trash index past other vaults'
+      # rows (docs/context/notes-generic-plan-mis-pick.md).
+      Repo.with_tenant!(user_id, fn ->
+        query |> in_vaults(vault_ids) |> Repo.all(prepare: :unnamed)
+      end)
     end
   end
+
+  defp in_vaults(query, nil), do: query
+  defp in_vaults(query, [id]), do: where(query, [n], n.vault_id == ^id)
+  defp in_vaults(query, ids), do: where(query, [n], n.vault_id in ^ids)
 
   defp oldest_kept, do: DateTime.add(cutoff(), -@late_s)
 end

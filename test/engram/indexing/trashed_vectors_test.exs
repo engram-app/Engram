@@ -295,6 +295,24 @@ defmodule Engram.Indexing.TrashedVectorsTest do
     end
   end
 
+  describe "a delete right after the removal job ran" do
+    setup :wait_on
+
+    test "gets a job of its own, though the owner's was seen minutes ago", ctx do
+      [a, b] = for p <- ~w(A.md B.md), do: indexed!(ctx, p)
+      trash!(ctx, a)
+      restore!(ctx, a)
+      worker = inspect(PurgeTrashedVectors)
+      Repo.delete_all(from(j in Oban.Job, where: j.worker == ^worker), @skip)
+      assert :ok = purge(ctx)
+      refute_enqueued(worker: PurgeTrashedVectors)
+
+      trash!(ctx, b)
+
+      assert_enqueued(worker: PurgeTrashedVectors, args: %{"user_id" => ctx.user.id})
+    end
+  end
+
   describe "deletes that never wait" do
     setup :wait_on
 
@@ -320,10 +338,10 @@ defmodule Engram.Indexing.TrashedVectorsTest do
       assert VectorStoreStub.points(ctx.store) == []
     end
 
-    # With the longest wait both are due together: whichever runs first.
+    # With the longest wait a late removal meets the purge: whichever runs first.
     test "the trash purge, when it runs before the removal", ctx do
       ServiceConfig.put_override(:trash_purge, true)
-      ServiceConfig.put_override(:trashed_vectors_keep_hours, 720)
+      ServiceConfig.put_override(:trashed_vectors_keep_hours, 648)
       note = indexed!(ctx, "A.md")
       trash!(ctx, note)
       age!(note, 31 * 24)
@@ -338,6 +356,31 @@ defmodule Engram.Indexing.TrashedVectorsTest do
 
   describe "the daily orphan sweep" do
     setup :wait_on
+
+    test "flag back at 0: brings the waiting job forward, which then removes all", ctx do
+      note = indexed!(ctx, "A.md")
+      trash!(ctx, note)
+      ServiceConfig.put_override(:trashed_vectors_keep_hours, 0)
+      lists_nothing(ctx.bypass)
+
+      assert :ok = perform_job(OrphanSweep, %{})
+
+      assert [job] = all_enqueued(worker: PurgeTrashedVectors)
+      assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) <= 120
+      assert :ok = purge(ctx)
+      assert rows(note) == []
+      assert VectorStoreStub.points(ctx.store) == []
+    end
+
+    test "an unchanged wait: the waiting job stays where it is", ctx do
+      trash!(ctx, indexed!(ctx, "A.md"))
+      [before] = all_enqueued(worker: PurgeTrashedVectors)
+
+      assert PurgeTrashedVectors.pull_forward() == 0
+
+      assert [%{scheduled_at: at}] = all_enqueued(worker: PurgeTrashedVectors)
+      assert at == before.scheduled_at
+    end
 
     test "leaves a note inside its wait, and has an overdue one removed whole", ctx do
       [waiting, overdue] = for p <- ~w(A.md B.md), do: indexed!(ctx, p)

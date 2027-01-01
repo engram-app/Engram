@@ -6,8 +6,9 @@ _Last verified: 2027-01-01 (code and unit tests only; not run on staging or prod
 
 A delete drops a note's search vectors at once, so a restore embeds every chunk
 again: it costs Voyage tokens and is charged to the user's embedding allowance.
-`trashed_vectors_keep_hours` (whole hours, 0 to 720, **default 0 = off**) keeps
-them that long. Issue #2523, items 4 and 13.
+`trashed_vectors_keep_hours` (whole hours, 0 to 648, **default 0 = off**) keeps
+them that long. Issue #2523, items 4 and 13. The most is 27 days: the 28-day
+trash purge deletes vectors note by note, far slower than `PurgeTrashedVectors`.
 
 | What | When it goes |
 |---|---|
@@ -30,9 +31,10 @@ second delete or a changed flag needs no cancel. At most 100 notes and about
 call), one transaction for the page's rows, 30 s a run, one run an hour per
 owner: a note can go up to an hour late.
 
-`OrphanSweep` (daily) gives a note more than 3 hours overdue a
-`DeleteNoteIndex`, which then removes everything. This is also what cleans up
-after a lost job or a rollback.
+`OrphanSweep` (daily) is the backstop for a lost job or a rollback: it gives a
+note more than 3 hours overdue a `DeleteNoteIndex`, which then removes
+everything. It does so when its walk reaches the note, and that walk reads 1,000
+trashed rows a day for all accounts, so it can take weeks.
 
 ## Why a restore is free
 
@@ -45,25 +47,28 @@ of its own", and the pass feeds them again.
 
 Nothing counts a trashed note: `Indexing.point_count/2` (the account's search
 point cap) and the average length keyword ranking uses read live notes only.
-Search leaves up to 2,048 trashed notes out of the Qdrant query by id. With more
-it asks Qdrant for more points and drops theirs, so a page can still come up
+Search leaves up to 1,024 trashed notes (`folder_post_filter_ids`) out of the
+Qdrant query by id. With more it asks Qdrant for more points and drops theirs, so a page can still come up
 short when a very large folder on the same topic was just deleted.
 
 ## Turning it on
 
 1. The release that holds this code is on every node.
-2. engram-infra: add `trashed_vectors_keep_hours` (integer, 0 to 720) to
+2. engram-infra: add `trashed_vectors_keep_hours` (integer, 0 to 648) to
    `service_flags/schema.json`.
 3. Staging: set 1. Delete a note, search for it (gone), restore it: no Voyage
    call, and it is found by words and by meaning. Delete another and wait two
    hours: its `chunk_points` rows are gone.
 4. Prod: a reviewed flags PR with the value, and its revert PR ready.
 
-Cost of waiting: each trashed chunk holds its Qdrant slot for the wait.
+Cost of waiting: each trashed chunk holds its Qdrant slot for the wait. The
+point cap counts live notes only, so size the wait against free disk first.
 
-**Turning it off:** set 0. New deletes remove everything at once. What was
-waiting goes with its own job at its old time, or with the next daily
-`OrphanSweep`, whichever is first.
+**Turning it off or down:** set 0, or fewer hours. New deletes follow it at once.
+What was waiting is not freed at once: the next daily `OrphanSweep` starts every
+job that is now set too late (`PurgeTrashedVectors.pull_forward/0`), so it goes
+within about a day. Until then search no longer leaves those notes out of the
+Qdrant query: they never show, but a page on the same topic can come up short.
 
 **Rolling back the release** with jobs queued: set the flag to 0 first if you
 can. The old release has no such worker, so the jobs fail and are discarded, and

@@ -56,6 +56,7 @@ defmodule Engram.Workers.OrphanSweep do
   alias Engram.Vector.PointIds
   alias Engram.Vector.Qdrant
   alias Engram.Workers.DeleteNoteIndex
+  alias Engram.Workers.PurgeTrashedVectors
 
   require Logger
 
@@ -145,6 +146,8 @@ defmodule Engram.Workers.OrphanSweep do
     notes_flagged =
       pass(:missing_points, fn -> sweep_missing_points(force: Map.get(args, "force", false)) end)
 
+    # A wait turned down or off: its jobs still sit at their old times.
+    _moved = pass(:trashed_vectors, &PurgeTrashedVectors.pull_forward/0)
     index_requeued = pass(:trashed_index, &requeue_trashed_index/0)
     # Frontmatter keys no note uses any more: frees per-user cap space (ids
     # are never reused, see `FrontmatterKeys.reap_unused/1`).
