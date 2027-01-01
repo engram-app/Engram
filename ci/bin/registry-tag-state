@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# ci/bin/registry-tag-state <repository> <tag>
+#
+# Prints exists, absent or unreadable for one tag in the LAN registry
+# ($LOCAL_REGISTRY, plain HTTP, no login). The same three answers as
+# ci/bin/ghcr-tag-state gives for GHCR: "absent" only when the registry said
+# so, "unreadable" when it did not answer. Callers: verify.yml
+# (prebuild-ci-image) and kwsearch-staging-image.yml.
+set -euo pipefail
+
+repo="${1:?repository required}"
+tag="${2:?tag required}"
+
+# registry:2 answers 404 for an OCI image when no Accept header allows OCI.
+# curl retries 408, 429 and 5xx by itself.
+code=$(curl -s -o /dev/null -w '%{http_code}' -I \
+  --connect-timeout 5 --max-time 15 --retry 3 --retry-delay 2 --retry-connrefused \
+  -H 'Accept: application/vnd.oci.image.index.v1+json' \
+  -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+  -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+  "http://${LOCAL_REGISTRY:?}/v2/$repo/manifests/$tag") || code="curl failed, last status ${code:-none}"
+
+case "$code" in
+  200) echo exists ;;
+  404) echo absent ;;
+  *)
+    echo "registry $LOCAL_REGISTRY, $repo:$tag: $code" >&2
+    echo unreadable
+    ;;
+esac

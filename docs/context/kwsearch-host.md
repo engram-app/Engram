@@ -14,7 +14,7 @@ Backend side ready in PR #2717; the host itself comes with an engram-infra PR. P
 
 ## The staging image (x86)
 
-`.github/workflows/kwsearch-staging-image.yml` builds `native/kwsearch/Dockerfile` and pushes `engram-kwsearch:<first 7 of the commit>` to the FastRaid CI registry, on every main commit that touches `native/kwsearch/`. For an older main commit: `gh workflow run kwsearch-staging-image.yml -f sha=<full sha>`. Nobody builds it by hand.
+`.github/workflows/kwsearch-staging-image.yml` builds `native/kwsearch/Dockerfile` and pushes `engram-kwsearch:<first 7 of the commit>` to the FastRaid CI registry, on every main commit that changes what it is built from (`native/kwsearch/`, `native/kwfeed/`, the Cargo workspace files, the toolchain pin). For an older main commit: `gh workflow run kwsearch-staging-image.yml -f sha=<full sha>`. Nobody builds it by hand.
 
 FastRaid pulls it as `127.0.0.1:5001/engram-kwsearch:<tag>`: its Docker trusts plain HTTP on loopback only, so the `10.0.20.214:5001` name the runners push to fails there. `ci/prune-ci-registry.sh` does not touch this repository.
 
