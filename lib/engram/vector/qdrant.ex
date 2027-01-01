@@ -22,6 +22,7 @@ defmodule Engram.Vector.Qdrant do
   - QDRANT_BACKPRESSURE_PREFLIGHT: false = EmbedNote never pauses for pressure.
   """
 
+  alias Engram.Http.Retry
   alias Engram.Logger.Metadata
   alias Engram.Search.Fusion
   alias Engram.ServiceConfig
@@ -518,8 +519,10 @@ defmodule Engram.Vector.Qdrant do
       # Default 5s fail-fast; overridable per-process so a Bypass test can pin a
       # generous budget and not misread scheduler starvation as a real timeout.
       receive_timeout: ServiceConfig.get(:qdrant_search_timeout, 5_000),
-      retry: false,
-      max_retries: 0,
+      # One of two servers restarting closes every pooled connection to it. A
+      # new connection reaches the other one through the load balancer.
+      retry: &Retry.lost_connection/2,
+      max_retries: 1,
       # A stopped host answers no SYN, and `receive_timeout` does not cover
       # the connect: without its own bound it waits Req's 30 s default.
       connect_options: [
@@ -842,12 +845,25 @@ defmodule Engram.Vector.Qdrant do
           existing_collection(col)
 
         {:ok, %{status: status, body: body}} ->
-          {:error, {status, body}}
+          unless_existing(col, {status, body})
 
         {:error, reason} ->
-          {:error, reason}
+          unless_existing(col, reason)
       end
     end)
+  end
+
+  # A create needs a majority of a cluster's servers, even for a collection
+  # that is there: with one of two down it fails instead of answering 409,
+  # while points still read and write. Without this, a node that boots in that
+  # window indexes nothing until the server is back.
+  defp unless_existing(col, reason) do
+    with true <- transient_error?(reason),
+         {:ok, {:exists, indexed}} when indexed != :unknown <- existing_collection(col) do
+      {:ok, {:exists, indexed}}
+    else
+      _ -> {:error, reason}
+    end
   end
 
   # 409 means the collection already exists. Confirm its shape is compatible
@@ -1445,6 +1461,8 @@ defmodule Engram.Vector.Qdrant do
   @doc false
   # `%{used:, capacity:}` from the `qdrant-storage-*` PVC's kubelet lines (the
   # pod also mounts other volumes, e.g. snapshots), or nil if either is absent.
+  # A cluster lists one volume per server: the fullest, which refuses writes
+  # first, over the smallest (they are the same size).
   def parse_volume_stats(text) do
     stats =
       for line <- String.split(text, "\n"),
@@ -1456,12 +1474,14 @@ defmodule Engram.Vector.Qdrant do
               ) || []
             ],
           {num, _} <- [Float.parse(value)],
-          into: %{},
-          do: {String.to_existing_atom(name), trunc(num)}
+          do: {name, trunc(num)}
 
-    case stats do
-      %{used: _, capacity: _} -> stats
-      _ -> nil
+    case Enum.group_by(stats, &elem(&1, 0), &elem(&1, 1)) do
+      %{"used" => used, "capacity" => capacity} ->
+        %{used: Enum.max(used), capacity: Enum.min(capacity)}
+
+      _ ->
+        nil
     end
   end
 

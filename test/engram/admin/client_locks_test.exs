@@ -399,6 +399,62 @@ defmodule Engram.Admin.ClientLocksTest do
     end
   end
 
+  describe "one user's own plugin minimum" do
+    test "refuses that user's older plugins on every surface, and a lift admits them", ctx do
+      assert {:ok, :settling} = ClientLocks.require_plugin(ctx.user.id, "1.47.0", "r", by: "t")
+
+      assert %{"min_version" => "1.47.0", "update_to" => "1.47.0"} =
+               ctx.conn |> get_folders("1.46.1") |> json_response(426)
+
+      assert {:error, %{reason: "plugin_upgrade_required", min_version: "1.47.0"}} =
+               Engram.ClientGate.check(ctx.user, "1.46.1", true)
+
+      assert %{min_version: "1.47.0"} =
+               EngramWeb.UserChannel.features(%{current_user: ctx.user}).plugin_floor
+
+      assert ctx.conn |> get_folders("1.47.0") |> json_response(200)
+      assert :ok = Engram.ClientGate.check(insert_user(), "1.46.1", true)
+      assert [%{min: "1.47.0"}] = ClientLocks.list_locks().plugin_requirements
+
+      :ok = ClientLocks.lift_plugin_requirement(ctx.user.id)
+      assert ctx.conn |> get_folders("1.46.1") |> json_response(200)
+      assert [] = ClientLocks.list_locks().plugin_requirements
+    end
+
+    test "the vault reads as blocked while its plugin is below the owner's minimum", ctx do
+      vault = %Engram.Vaults.Vault{
+        user_id: ctx.user.id,
+        plugin_version: "1.46.1",
+        plugin_version_seen_at: DateTime.utc_now()
+      }
+
+      refute Vaults.plugin_sync_blocked?(vault)
+      {:ok, _} = ClientLocks.require_plugin(ctx.user.id, "1.47.0", "r")
+      assert Vaults.plugin_sync_blocked?(vault)
+    end
+
+    test "only raises: neither a lower one nor the global floor lowers it", ctx do
+      {:ok, _} = ClientLocks.require_plugin(ctx.user.id, "1.47.0", "r")
+      {:ok, _} = ClientLocks.require_plugin(ctx.user.id, "1.44.0", "r")
+      assert Engram.ClientGate.minimum(ctx.user).min == "1.47.0"
+      lock!()
+      assert Engram.ClientGate.minimum(ctx.user).min == "1.99.0"
+    end
+
+    test "drops the sockets at each call, and takes plain versions only", ctx do
+      EngramWeb.Endpoint.subscribe("user_socket:#{ctx.user.id}")
+      for _ <- 1..2, do: {:ok, :settling} = ClientLocks.require_plugin(ctx.user.id, "1.47.0", "r")
+      for _ <- 1..2, do: assert_receive(%Phoenix.Socket.Broadcast{event: "disconnect"})
+
+      for bad <- ["1.47", "1.47.0-pr.1"],
+          do:
+            assert(
+              {:error, :plain_version_required} =
+                ClientLocks.require_plugin(ctx.user.id, bad, "r")
+            )
+    end
+  end
+
   describe "paused_accounts flag" do
     import Engram.ServiceFlagsHelpers
 

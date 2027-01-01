@@ -21,6 +21,8 @@ defmodule Engram.RotationGateLintTest do
     "engram/crypto.ex" => "walk_dek/1: BackfillNoteNames compares each row it writes",
     "engram/data_migrations/folder_table.ex" => "row lock on the user until commit",
     "engram/notes.ex" => "early answer inside a gated request or channel message",
+    "engram/notes/body_stamp_backfill.ex" =>
+      "says why a note did not open; the write compares the envelopes it read",
     "engram/notes/crdt_transport.ex" =>
       "says why the room refused the append, which CrdtPersistence gates",
     "engram/notes/drifted_body.ex" => "row lock on the user until commit",

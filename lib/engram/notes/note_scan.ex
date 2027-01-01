@@ -1,7 +1,7 @@
 defmodule Engram.Notes.NoteScan do
   @moduledoc """
   The shared frame of the walks over every note (`Engram.Notes.LineageAudit`,
-  `Engram.Notes.BodyDriftAudit`, `Engram.Notes.BodyKeep`): the
+  `Engram.Notes.BodyDriftAudit`, `Engram.Notes.NoteWalk`): the
   maintenance-pool guard, one page of note ids with their owners loaded in
   batched reads, the pressure gate and hooks, the per-note read and rescue,
   and option parsing. Each walk keeps only its own query filters and its

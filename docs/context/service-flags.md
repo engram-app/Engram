@@ -87,11 +87,46 @@ stored gives exactly that text back (`Engram.Notes.BodyWrite`,
 - The engram-infra `service_flags/schema.json` needs the property first. That
   PR waits for the floor raise, so prod and staging cannot set the switch before it.
 
+`body_stamp_backfill` (`off`, `dry_run` or `on`, default `off`, DB row fallback
+on self-host, as `body_write_stop`) does the same for notes saved before the
+write stop: it puts the stamp in place of the stored text of every note, live or
+trashed, trashed vaults included, whose CRDT state gives exactly that text back
+(`Engram.Notes.BodyStampBackfill`, run by `Engram.Workers.BodyStampBackfillRun`,
+next :30 of an odd UTC hour). Always `dry_run` first.
+
+- **`on` cannot be undone.** The old bytes are gone, the state is the only copy of
+  a stamped note, and `off` does not bring the text back. In prod it needs the
+  owner's explicit yes and a database snapshot first. Record the snapshot's name
+  with the run, and keep it until a `dry_run` and a body audit after the run are
+  clean.
+- **The column `content_ct` stays.** It is the one home of a text the state
+  cannot carry: `.txt`, `.base` and other files, `.MD` in capitals, a canvas that
+  is not one. Those notes are `kept`, with the reason in `why`, and are never
+  emptied.
+- `on` acts only while `body_from_state` and `body_write_stop` are both on;
+  otherwise each tick logs `waiting` and the run keeps its place. So it needs the
+  same rollback floor as `body_write_stop`. `dry_run` needs neither.
+- Loki: `|= "body stamp backfill"`: `started`, `progress` each hop, `done` with
+  the counts. `engram_prom_ex_notes_body_stamp_backfill_<count>` holds them too,
+  valid once `..._completed` is 1; `..._dry_run` says which mode. `met` is the sum
+  of the others.
+- `failed` notes (`failed_why`, and a `body stamp backfill failed` warning with
+  `note_hmac`, first 200) were not judged and keep their text: `moving` (saved or
+  locked on every try), `rotating`, `owner_missing`, `error`: run it again.
+  `unreadable` does not decrypt.
+- Finished when a `dry_run` after an `on` run ends with `would_stamp` 0.
+- `off` stops after the note in hand and forgets the run. Stamped rows stay and
+  read right whatever the switches say; with `body_write_stop` off, a note's next
+  save stores its text again.
+- Disk: vacuum can reuse the space of the emptied copies. The table gets smaller
+  only by the `note_bodies` repack (`dropped-column-toast-residue.md`).
+- The engram-infra `service_flags/schema.json` needs the property first.
+
 `body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
 stored note body not proven equal to what the CRDT state projects into version
 history, encrypted as it is, live and trashed notes alike
-(`Engram.Notes.BodyKeep`, run by `Engram.Workers.BodyKeepRun`, next :30 except
-10:30 UTC). It changes no note. Always `dry_run` first.
+(`Engram.Notes.BodyKeep`, run by `Engram.Workers.BodyKeepRun`, next :30 of an
+even UTC hour but 10). It changes no note. Always `dry_run` first.
 
 - Loki: `|= "body keep"`: `started`, `progress` each hop, `done` with the
   counts. `engram_prom_ex_notes_body_keep_<count>` holds them too, valid once
@@ -100,27 +135,42 @@ history, encrypted as it is, live and trashed notes alike
   `not_saved` notes still need their stored body (`not_saved_why`, and a
   `body keep not saved` warning with `note_hmac`, first 200): `full` holds 20
   copies already, `unreadable` does not decrypt, others may pass on a new run.
-- The stored bodies are covered when a `dry_run` after the `on` run ends with
-  `would_save` and `not_saved` 0.
+- Every old text is in history when a `dry_run` after the `on` run ends with
+  `would_save` and `not_saved` 0. That is a copy to go back to, not leave to drop
+  `content_ct`: live notes counted `other_file` or `no_state` are still read from it.
 - A user who holds a copy cannot rotate their key until #1713.
 - `off` stops and forgets a run at the next tick. Copies already made stay.
 - The engram-infra `service_flags/schema.json` needs the property first.
 
 `tool_folder_cleanup` (`off`, `dry_run` or `on`, default `off`, flags-only)
-soft-deletes the empty folders already stored under `node_modules`-like names
+soft-deletes the empty folders already stored under `node_modules`-like names,
+and every empty folder of a vault over its plan's folder limit
 (`Engram.Workers.ToolFolderCleanup`, at :02, two hours in three). Never a note
 or file: a folder holding one stays. Always `dry_run` first.
 
 - Loki: `|= "tool folder cleanup"`: `started`, a line per vault holding any with
-  counts by tool name, then `done` or `stopped` with `removed`, `kept`, `vaults`,
-  `failed`. Every line has the `op_id`.
-- `on` refuses (`plugin_floor_too_low`) until the plugin floor BUILT INTO the
-  release (`PluginVersion.compiled_minimum/0`, not the `plugin_floor` lock, which
-  expires) is at `ToolFolderCleanup.safe_plugin/0`: an older plugin moves a `node_modules` the
-  server stops listing to the trash on the user's disk. Check that release's
-  changelog names Engram-obsidian#853 first.
+  counts by tool name (`over-limit` for the others), then `done` or `stopped`
+  with `removed`, `kept`, `vaults`, `failed`, `waiting`. Every line has the `op_id`.
+- `on` takes two ticks. A plugin below `ToolFolderCleanup.safe_plugin/0` moves a
+  folder the server stops listing to the trash on the user's disk, even one full
+  of files Obsidian does not show. So the first tick raises the plugin minimum of
+  each owner it would delete for (`ClientLocks.require_plugin/4`) and counts the
+  vault as `waiting`; the next one deletes. Those owners' older plugins stop
+  syncing until they update, for good: the minimum has no expiry and outlives
+  `off`. Nobody else is refused. `ClientLocks.list_locks/0` names them;
+  `ClientLocks.lift_plugin_requirement/2` takes one back, and only after an undo.
+- Before `on` in prod: the rollback floor (`rollback-floor.md`) is at the first
+  release that holds `ClientLocks.require_plugin/4`. An older one ignores the
+  per-owner minimum and lets those plugins back in, and they trash the removed
+  folders on disk. The engram-infra PR that sets `on` in prod waits for that raise.
+  A rollback below that release needs the undo below first, for every vault the
+  run named. `dry_run` needs none of this.
+- A vault whose folders with notes or files alone pass the limit stays over it: a
+  new note in a removed folder is then refused (`:folders_cap_reached`), where
+  the empty folder took it before. Restoring from the trash still works. In the
+  dry run, an `over-limit` vault line with `kept` above the plan's limit is one.
 - A run cut short goes on from the last vault or page. A vault that failed is
-  tried again, three walks at most.
+  tried again, three walks at most; `waiting` uses none of them.
 - Undo, per vault: `Engram.Folders.restore_op(user, vault, op_id)`. Any size,
   5,000 folders a transaction; one cut short is finished by running it again.
 - The engram-infra `service_flags/schema.json` needs the property first.

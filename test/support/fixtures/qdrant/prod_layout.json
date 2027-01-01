@@ -1,0 +1,91 @@
+{
+  "create": {
+    "optimizers_config": {
+      "deleted_threshold": 0.2,
+      "max_optimization_threads": 1,
+      "max_segment_size": 16250
+    },
+    "quantization_config": {
+      "binary": {
+        "always_ram": true
+      }
+    },
+    "sparse_vectors": {
+      "keyword": {
+        "index": {
+          "on_disk": true
+        },
+        "modifier": "idf"
+      }
+    },
+    "vectors": {
+      "dense4_512": {
+        "datatype": "turbo4",
+        "distance": "Cosine",
+        "on_disk": true,
+        "size": 512
+      }
+    }
+  },
+  "indexes": {
+    "n": {
+      "enable_hnsw": false,
+      "on_disk": true,
+      "type": "uuid"
+    },
+    "u": {
+      "is_tenant": true,
+      "on_disk": true,
+      "type": "uuid"
+    },
+    "v": {
+      "enable_hnsw": false,
+      "on_disk": true,
+      "type": "uuid"
+    }
+  },
+  "reconcile": {
+    "hnsw_config": {
+      "m": 0,
+      "max_indexing_threads": 1,
+      "payload_m": 16
+    },
+    "strict_mode_config": {
+      "condition_max_size": 4096,
+      "enabled": true,
+      "filter_max_conditions": 64,
+      "max_points_count": 2147483647,
+      "max_query_limit": 8192,
+      "max_resident_memory_percent": 85,
+      "max_timeout": 30,
+      "search_max_batchsize": 8,
+      "search_max_hnsw_ef": 512,
+      "search_max_oversampling": 4,
+      "unindexed_filtering_retrieve": false,
+      "upsert_max_batchsize": 256
+    }
+  },
+  "search": {
+    "filter": {
+      "must": [
+        {
+          "key": "u",
+          "match": {
+            "value": "11111111111141118111111111111111"
+          }
+        }
+      ]
+    },
+    "limit": 40,
+    "params": {
+      "hnsw_ef": 512,
+      "quantization": {
+        "oversampling": 4.0,
+        "rescore": true
+      }
+    },
+    "query": [],
+    "using": "dense4_512",
+    "with_payload": false
+  }
+}

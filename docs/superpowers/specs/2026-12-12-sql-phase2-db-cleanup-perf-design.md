@@ -452,6 +452,11 @@ wording above:**
   is explained. Those notes have no CRDT state to compare, so the other counts
   pass while a body exists only in `content_ct`.
 
+**B4 is not a drop (decided 2027-01-01, #3039).** The column stays for notes
+whose text the state cannot carry (item 4, and canvases that are not one). Old
+full copies become markers by `body_stamp_backfill`, then the repack. The next
+paragraph applies only if a drop is ever taken up again.
+
 The B4 drop does not trust the prod audit alone: self-host installs jump
 releases and never run it. The drop migration runs a ledger check on that
 install first (0 live projectable notes with NULL `crdt_ct`, no tail and a

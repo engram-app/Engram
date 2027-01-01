@@ -278,11 +278,15 @@ defmodule Engram.Billing.LimitKeys do
   # capabilities payload or the plan matrix). `Engram.Admin.ClientLocks` writes
   # them; `Engram.Billing.control_override/2` reads them, bypassing
   # `:limits_enforced` (a quarantine must bite on self-host too).
-  @control_keys ~w(account_paused)
+  @control_keys ~w(account_paused min_plugin_version)
 
   @doc "The override key that quarantines (pauses) one account's clients."
   @spec account_paused() :: String.t()
   def account_paused, do: "account_paused"
+
+  @doc "The override key that holds one account's own plugin minimum (`Engram.ClientGate.minimum/1`)."
+  @spec min_plugin_version() :: String.t()
+  def min_plugin_version, do: "min_plugin_version"
 
   @spec control_key?(term()) :: boolean()
   def control_key?(name), do: name in @control_keys
