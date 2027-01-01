@@ -609,7 +609,7 @@ defmodule Engram.Vector.Qdrant do
 
   @doc """
   Ensure a collection exists with the given vector dimensions.
-  Creates it if missing; no-ops if already present (Qdrant returns 200 either way).
+  Reads it first and creates it only when the server answers 404.
 
   Also creates the keyword/integer payload indexes every tenant-scoped filter
   depends on (#626, extended for OKF frontmatter fields). On an existing
@@ -626,9 +626,9 @@ defmodule Engram.Vector.Qdrant do
     key = {base_url(), col, dims}
 
     # Memoised per node, per {url, collection, dims}. `Indexing.prepare_index/3`
-    # calls this for EVERY note, and on an existing collection the work is two
-    # network round trips that cannot produce a different answer: a PUT that
-    # 409s, then a `collection_info` GET to verify shape. Measured in prod
+    # calls this for EVERY note, and on an existing collection the answer cannot
+    # change. Before the memo it was two round trips (a PUT that 409'd, then a
+    # `collection_info` GET to verify shape). Measured in prod
     # 2026-08-28 — 853 `ensure_collection` and 853 `collection_info` calls
     # against 853 upserts, a 1:1:1 ratio, inside the slowest queue we have
     # (embed averages 738 ms). See #1501.
@@ -728,7 +728,7 @@ defmodule Engram.Vector.Qdrant do
   # Reads only, with the points key. A missing index is for a node with the
   # manage key to build: say so, and do not memoise, so this node looks again.
   defp ensure_unmanaged(col) do
-    with {:ok, %MapSet{} = indexed} <- verify_collection_shape(col),
+    with {:ok, %MapSet{} = indexed} <- verify_collection_shape(col, collection_info(col)),
          version when version != :unknown <- layout_version(),
          [] <- missing_indexes(indexed, version) do
       _ = mark_n_filterable(col)
@@ -750,34 +750,51 @@ defmodule Engram.Vector.Qdrant do
     end
   end
 
+  # Read first, create only what is missing. A create needs a majority of a
+  # cluster's servers even for a collection that is there: with one of two down
+  # it fails, and the change it leaves queued can disturb later reads. A failed
+  # read does not prove the collection is missing, so it is this call's error:
+  # nothing is memoised, and the boot task and the index job try again.
   defp ensure_managed(col, dims) do
-    case layout_version() do
-      :unknown -> ensure_existing_only(col, dims)
-      version -> ensure_with_layout(col, dims, version)
+    case collection_info(col) do
+      {:error, {404, _}} -> create_missing(col, dims, layout_version())
+      # A 200 without a `result` still says it is there.
+      {:error, {200, _}} = read -> ensure_existing(col, read, layout_version())
+      {:error, _} = error -> error
+      read -> ensure_existing(col, read, layout_version())
     end
   end
 
   # The app manages the layout but cannot read the server version: never
   # create a collection with a guessed (pre-1.19.2) layout, which on a 1.19.2
-  # server would keep the wrong index params for good. An existing collection
-  # is still verified; a missing one is an error, retried on the next call.
-  defp ensure_existing_only(col, dims) do
-    case collection_info(col) do
-      {:ok, _} -> ensure_with_layout(col, dims, nil)
-      {:error, {404, _}} -> {:error, :qdrant_version_unknown}
-      {:error, _} = error -> error
-    end
-  end
+  # server would keep the wrong index params for good. The missing collection
+  # is an error, retried on the next call.
+  defp create_missing(_col, _dims, :unknown), do: {:error, :qdrant_version_unknown}
 
-  defp ensure_with_layout(col, dims, version) do
+  defp create_missing(col, dims, version) do
     case create_collection(col, dims, version) do
       {:ok, :created} ->
         with :ok <- ensure_payload_indexes(col, MapSet.new(), version), do: reconciled(col)
 
-      {:ok, {:exists, :unknown}} ->
+      # Another node created it since the read.
+      {:ok, :exists} ->
+        ensure_existing(col, collection_info(col), version)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # `read`: a `collection_info/2` result for a collection the server says is
+  # there. With an `:unknown` version its missing indexes get the old schemas.
+  defp ensure_existing(col, read, :unknown), do: ensure_existing(col, read, nil)
+
+  defp ensure_existing(col, read, version) do
+    case verify_collection_shape(col, read) do
+      {:ok, :unknown} ->
         {:ok, :unverified}
 
-      {:ok, {:exists, indexed}} ->
+      {:ok, indexed} ->
         with :ok <- ensure_payload_indexes(col, indexed, version) do
           drop_retired_indexes(col, indexed)
           reconciled(col)
@@ -796,7 +813,7 @@ defmodule Engram.Vector.Qdrant do
   defp layout_version do
     if ServiceConfig.get(:qdrant_reconcile_config, true) do
       with nil <- server_version() do
-        Logger.warning("qdrant version unreadable, not creating a collection this time")
+        Logger.warning("qdrant version unreadable, no collection is created without it")
         :unknown
       end
     end
@@ -842,34 +859,15 @@ defmodule Engram.Vector.Qdrant do
           {:ok, :created}
 
         {:ok, %{status: 409}} ->
-          existing_collection(col)
+          {:ok, :exists}
 
         {:ok, %{status: status, body: body}} ->
-          unless_existing(col, {status, body})
+          {:error, {status, body}}
 
         {:error, reason} ->
-          unless_existing(col, reason)
+          {:error, reason}
       end
     end)
-  end
-
-  # A create needs a majority of a cluster's servers, even for a collection
-  # that is there: with one of two down it fails instead of answering 409,
-  # while points still read and write. Without this, a node that boots in that
-  # window indexes nothing until the server is back.
-  defp unless_existing(col, reason) do
-    with true <- transient_error?(reason),
-         {:ok, {:exists, indexed}} when indexed != :unknown <- existing_collection(col) do
-      {:ok, {:exists, indexed}}
-    else
-      _ -> {:error, reason}
-    end
-  end
-
-  # 409 means the collection already exists. Confirm its shape is compatible
-  # and report which fields it already indexes.
-  defp existing_collection(col) do
-    with {:ok, indexed} <- verify_collection_shape(col), do: {:ok, {:exists, indexed}}
   end
 
   # Create a payload index for every filtered field the collection lacks.
@@ -976,8 +974,10 @@ defmodule Engram.Vector.Qdrant do
   # the collection through a rebuild; this guard catches a stale deploy. The
   # keyword vector may be gone (`drop_vector/4`) while the kwsearch
   # feed holds the keyword data; without the feed nothing else does.
-  defp verify_collection_shape(col) do
-    case collection_info(col) do
+  #
+  # `read`: a `collection_info/2` result for `col`.
+  defp verify_collection_shape(col, read) do
+    case read do
       {:ok, %{"config" => %{"params" => params}} = info} ->
         known = put_vectors(col, vectors_of(params))
 

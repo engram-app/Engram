@@ -93,8 +93,6 @@ defmodule Engram.FakeDenseStore do
   defp ok(result), do: {200, %{result: result, status: "ok"}}
   defp refused(status, message), do: {status, %{status: %{error: message}}}
 
-  # The collection exists, as on every boot but the first.
-  defp answer(_store, "PUT", @col, _body), do: refused(409, "already exists")
   defp answer(_store, "PUT", @col <> "/index", _body), do: ok(%{status: "completed"})
 
   defp answer(store, method, path, body) do

@@ -64,12 +64,9 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
           _ -> %{result: true, status: "ok"}
         end
 
-      # Creating the collection: it exists, as on every boot but the first.
-      exists? = {conn.method, conn.request_path} == {"PUT", "/collections/engram_notes"}
-
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(if(exists?, do: 409, else: 200), Jason.encode!(reply))
+      |> Plug.Conn.send_resp(200, Jason.encode!(reply))
     end)
 
     stub(Engram.MockEmbedder, :embed_texts, fn texts ->

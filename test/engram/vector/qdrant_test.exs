@@ -5,6 +5,7 @@ defmodule Engram.Vector.QdrantTest do
 
   import ExUnit.CaptureLog
 
+  alias Engram.QdrantStub
   alias Engram.ServiceConfig
   alias Engram.Vector.Qdrant
 
@@ -38,6 +39,8 @@ defmodule Engram.Vector.QdrantTest do
       Engram.ServiceConfig.put_override(:qdrant_url, "http://localhost:#{override_bypass.port}")
       stub_payload_indexes(override_bypass)
 
+      QdrantStub.stub_missing(override_bypass, "ovr_col")
+
       Bypass.expect_once(override_bypass, "PUT", "/collections/ovr_col", fn conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
@@ -51,6 +54,8 @@ defmodule Engram.Vector.QdrantTest do
   describe "ensure_collection/2" do
     test "creates collection with named dense vector + keyword sparse(idf) + binary quantization config",
          %{bypass: bypass} do
+      QdrantStub.stub_missing(bypass, "test_col")
+
       Bypass.expect_once(bypass, "PUT", "/collections/test_col", fn conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         decoded = Jason.decode!(body)
@@ -71,6 +76,8 @@ defmodule Engram.Vector.QdrantTest do
 
     test "omits quantization config when binary quantization is disabled", %{bypass: bypass} do
       ServiceConfig.put_override(:qdrant_binary_quantization, false)
+
+      QdrantStub.stub_missing(bypass, "test_col")
 
       Bypass.expect_once(bypass, "PUT", "/collections/test_col", fn conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -908,6 +915,8 @@ defmodule Engram.Vector.QdrantTest do
     test "sends api-key header when qdrant_api_key is configured", %{bypass: bypass} do
       ServiceConfig.put_override(:qdrant_api_key, "test-qdrant-key")
 
+      QdrantStub.stub_missing(bypass, "test_col")
+
       Bypass.expect_once(bypass, "PUT", "/collections/test_col", fn conn ->
         api_key = Plug.Conn.get_req_header(conn, "api-key")
         assert api_key == ["test-qdrant-key"]
@@ -922,6 +931,8 @@ defmodule Engram.Vector.QdrantTest do
 
     test "does not send api-key header when config is not set", %{bypass: bypass} do
       # No override + app env unset (runtime-only key) ⇒ no api-key header.
+      QdrantStub.stub_missing(bypass, "test_col")
+
       Bypass.expect_once(bypass, "PUT", "/collections/test_col", fn conn ->
         api_key = Plug.Conn.get_req_header(conn, "api-key")
         assert api_key == []

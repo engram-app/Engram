@@ -853,10 +853,6 @@ defmodule Engram.Vector.QdrantReconcileTest do
     stub_memory(bypass, "engram_notes", 100)
     stub_no_sys_metrics(bypass)
 
-    Bypass.expect_once(bypass, "PUT", "/collections/engram_notes", fn conn ->
-      json(conn, 409, %{status: %{error: "already exists"}})
-    end)
-
     # The prod fixture predates the v5 short-key indexes, which ensure_collection
     # now adds to an existing collection.
     stub_index_creates(bypass, "engram_notes")
@@ -888,10 +884,6 @@ defmodule Engram.Vector.QdrantReconcileTest do
       test_pid = self()
       # The v5 short keys are missing from the fixture: index creates happen.
       fake_collection(bypass, "engram_notes", without_refusal(@prod_info))
-
-      Bypass.expect_once(bypass, "PUT", "/collections/engram_notes", fn conn ->
-        json(conn, 409, %{status: %{error: "already exists"}})
-      end)
 
       Bypass.stub(bypass, "PUT", "/collections/engram_notes/index", fn conn ->
         send(test_pid, :index)
@@ -940,10 +932,6 @@ defmodule Engram.Vector.QdrantReconcileTest do
       ServiceConfig.put_override(:legacy_filter_fields, false)
       prod_v3 = Map.put(@prod_info, "payload_schema", @v3_info["payload_schema"])
       fake_collection(bypass, "engram_notes", prod_v3)
-
-      Bypass.expect_once(bypass, "PUT", "/collections/engram_notes", fn conn ->
-        json(conn, 409, %{status: %{error: "already exists"}})
-      end)
 
       Bypass.stub(bypass, "PUT", "/collections/engram_notes/index", fn conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -1009,10 +997,6 @@ defmodule Engram.Vector.QdrantReconcileTest do
     stub_no_memory(bypass, "engram_notes")
     stub_no_sys_metrics(bypass)
 
-    Bypass.expect_once(bypass, "PUT", "/collections/engram_notes", fn conn ->
-      json(conn, 409, %{status: %{error: "already exists"}})
-    end)
-
     # The prod fixture predates the v5 short-key indexes, which ensure_collection
     # now adds to an existing collection.
     stub_index_creates(bypass, "engram_notes")
@@ -1042,9 +1026,12 @@ defmodule Engram.Vector.QdrantReconcileTest do
       Plug.Conn.send_resp(conn, 200, ~s({"status":"ok"}))
     end)
 
+    {:ok, exists?} = Agent.start_link(fn -> false end)
+
     Bypass.expect_once(bypass, "PUT", "/collections/fresh", fn conn ->
       {:ok, raw, conn} = Plug.Conn.read_body(conn)
       send(test_pid, {:create, Jason.decode!(raw)})
+      Agent.update(exists?, fn _ -> true end)
       json(conn, 200, %{result: true})
     end)
 
@@ -1057,6 +1044,14 @@ defmodule Engram.Vector.QdrantReconcileTest do
       |> put_in(["config", "optimizer_config", "max_optimization_threads"], 1)
 
     fake_collection(bypass, "fresh", created)
+
+    # Missing until the create, then what the fake holds.
+    Bypass.stub(bypass, "GET", "/collections/fresh", fn conn ->
+      if Agent.get(exists?, & &1),
+        do: json(conn, 200, %{result: created}),
+        else: Engram.QdrantStub.missing(conn)
+    end)
+
     stub_no_memory(bypass, "fresh")
     stub_no_sys_metrics(bypass)
 
