@@ -72,7 +72,7 @@ on this node:
 | Full in 3 days / in 1 day | the trend reaches that limit, and use is already over 50% / 60% of it (about 7.8 / 9.3 GB of disk) |
 | Disk over 70% | about 11.7 GB |
 | Free disk low | under 1.5 GiB free |
-| Memory over 70% | about 2.9 GiB |
+| Memory over 70% | about 2.8 GiB |
 
 ## Facts that still hold
 

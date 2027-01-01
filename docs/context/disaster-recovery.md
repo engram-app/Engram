@@ -109,9 +109,10 @@ If no backup is usable, fall back to the full rebuild below. That fallback is ac
 
 ## Qdrant rebuild procedure (total collection loss)
 
-1. **Clear the per-node collection memo on every running node.** `Engram.Vector.Qdrant.ensure_collection/2` memoises "this collection is ready" in `:persistent_term`. After an out-of-band drop, a running node keeps skipping the create and every upsert fails against a collection that no longer exists. Either run `Engram.Vector.Qdrant.forget_collection_memo()` on each node or force a new deployment/task replacement. **Skipping this step makes the rebuild silently fail.** The collection and its payload indexes are then recreated automatically on the first index call.
-   **Before the collection is made again, set the flag `dense4_create: true`** (not set on prod today). Without it the new collection gets the 16-bit vector, 2,048 bytes a point, and with the other `dense4_*` flags on the 4-bit one is added and filled next to it. A new collection also gets an empty `keyword` vector; `keyword_sparse_write: false` keeps it empty, but while it exists `empty_point_skip` does nothing, so points without a vector are written again.
-2. **Have every note whose points are gone rebuilt:** run `OrphanSweep` with `force`, again and again, until it logs `orphan_sweep probed chunk points` with `missing: 0` for a whole walk.
+1. **Set the flag `dense4_create: true` first** (not set on prod today), before any memo clear, redeploy or task replacement: a new task makes the collection at boot and reads the flag at that moment. Without it the collection gets the 16-bit vector, 2,048 bytes a point, and with the other `dense4_*` flags on the 4-bit one is added and filled next to it. If the collection already came back without the flag, set it, delete the collection and go on with step 2.
+   A new collection also gets an empty `keyword` vector; `keyword_sparse_write: false` keeps it empty, but while it exists `empty_point_skip` does nothing, so points without a vector are written again.
+2. **Clear the per-node collection memo on every running node.** `Engram.Vector.Qdrant.ensure_collection/2` memoises "this collection is ready" in `:persistent_term`. After an out-of-band drop, a running node keeps skipping the create and every upsert fails against a collection that no longer exists. Either run `Engram.Vector.Qdrant.forget_collection_memo()` on each node or force a new deployment/task replacement. **Skipping this step makes the rebuild silently fail.** The collection and its payload indexes are then recreated automatically on the first index call.
+3. **Have every note whose points are gone rebuilt:** run `OrphanSweep` with `force`, one run at a time, until the `total_count` of its `orphan_sweep probed chunk points` log lines adds up to the number of `chunk_points` rows. Do not wait for `missing: 0`: a row keeps naming its lost point until its note is embedded again.
 
    ```elixir
    Oban.insert!(Engram.Workers.OrphanSweep.new(%{"force" => true}))
@@ -120,13 +121,14 @@ If no backup is usable, fall back to the full rebuild below. That fallback is ac
    It clears each note's reuse marks and `embed_hash` together (`Indexing.flag_notes_for_rebuild/2`). One run stops at about 50,000 missing points and the next goes on from there, so 1.55M points take some 31 runs (from the code, not drilled).
 
    **Do not null the hashes with SQL**, as this page used to say. `chunk_points` still names the lost points, so each pass would "reuse" points that do not exist, write nothing, and mark the note as indexed: search by meaning stays empty with no error. Nulling `dense_indexed_hash` also makes the rebuild count against users' embedding allowance.
-3. **Wait, or kick.** `Engram.Workers.ReconcileEmbeddings` runs every 3 hours (`2 */3 * * *`) and queues the stale notes. `ReconcileEmbeddings.kick()` from a remote console starts a sweep now.
+4. **Wait, or kick.** `Engram.Workers.ReconcileEmbeddings` runs every 3 hours (`2 */3 * * *`) and queues the stale notes. `ReconcileEmbeddings.kick()` from a remote console starts a sweep now.
+5. **When the embed queue has drained, walk the table once more** the same way (about 4 runs at 1.55M rows). `missing` should now be near 0. This also picks up rows that a daily 11:00 UTC sweep skipped past during the recovery.
 
 **RTO for a full rebuild ≈ the embed queue's drain time.** Prod had about 370,000 notes in December 2026. At the only rate measured (500 notes in about 2 minutes, on 0.42.0) that is about 25 hours, plus Voyage 429 snoozes. Treat it as an order of magnitude: today's queue settings were not timed. Search works by words only for that window; note reads and writes are unaffected throughout. A full rebuild re-bills Voyage for the whole corpus; budget for it before starting. So try a backup first.
 
 > Count **notes, not chunks or points**: `select count(*) from notes where kind = 'note' and deleted_at is null`.
 
-**This whole procedure is for TOTAL collection loss only.** For partial divergence (the far likelier case, and what a Postgres restore produces) run the sweep once, without `force` (add it only if the sweep aborts on a high missing ratio and Qdrant is healthy). `Engram.Workers.OrphanSweep` reconciles both directions against Qdrant's real point ids on its 11:00 UTC daily tick and flags only the notes that actually lost their points (#1576). Enqueue it on demand instead of waiting.
+**This whole procedure is for TOTAL collection loss only.** For partial divergence (the far likelier case, and what a Postgres restore produces) run the sweep without `force` (add it only if the sweep aborts on a high missing ratio and Qdrant is healthy), one run at a time, until the `total_count` of its `orphan_sweep probed chunk points` lines adds up to the number of `chunk_points` rows. One run reads at most 512,000 rows, so 1.55M take about 4. `Engram.Workers.OrphanSweep` reconciles both directions against Qdrant's real point ids on its 11:00 UTC daily tick and flags only the notes that actually lost their points (#1576). Enqueue it on demand instead of waiting.
 
 ## DR scenarios
 
@@ -138,7 +140,7 @@ Each is one paragraph and links out to the canonical runbook. Don't restate rota
 
 **A Postgres restore is not finished until Qdrant is reconciled.** Restoring rolls back the note data *and* the `embed_hash`/`dense_indexed_hash` bookkeeping about what was sent to Qdrant, together — so they stay mutually consistent while Qdrant does not. Every note re-indexed between the restore point and the failure has vectors under ids that no longer exist, and still reads as freshly indexed. Left alone those notes are silently unsearchable forever; `ReconcileEmbeddings` never notices, because it only ever compares two Postgres columns.
 
-Enqueue `Engram.Workers.OrphanSweep` immediately after the cutover rather than waiting for its 11:00 UTC tick (#1576). It reconciles both directions against Qdrant's real point ids: strays get deleted, and notes whose points are gone get their index hashes nulled so `ReconcileEmbeddings` rebuilds exactly those. **Do not blind-rebuild the whole corpus for this** — the sweep identifies the diverged set, so recovery is proportional to the damage window, not the whole note count.
+Enqueue `Engram.Workers.OrphanSweep` immediately after the cutover rather than waiting for its 11:00 UTC tick (#1576). It reconciles both directions against Qdrant's real point ids: strays get deleted, and notes whose points are gone get their index hashes nulled so `ReconcileEmbeddings` rebuilds exactly those. **Do not blind-rebuild the whole corpus for this** — the sweep identifies the diverged set, so recovery is proportional to the damage window, not the whole note count. One run covers only part of the table: repeat it until the `total_count` lines add up to the number of `chunk_points` rows (about 4 runs at 1.55M).
 
 ```elixir
 Oban.insert!(Engram.Workers.OrphanSweep.new(%{}))
