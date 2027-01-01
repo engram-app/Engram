@@ -54,7 +54,7 @@ If many notes break the same rule, the rule may be wrong. Offer to change the in
 "Sort that out" is not a yes to a delete. Stop and ask at both points, even when the answer looks clear.
 
 1. Read both in full with `include_links`, following `next_cursor`. Keep the list of notes that link to each: after a delete you cannot get it. Tell the user what only one of them says and where they disagree, and **ask which one stays**. Change nothing yet.
-2. Add what only the other one says, text and properties, to the one that stays. Show the result, and **ask before you delete** the other with `delete_item`.
+2. Add what only the other one says, text and properties, to the one that stays. Go through the other line by line and check that nothing is missing. Show the result, and **ask before you delete** the other with `delete_item`.
 3. In each note that linked to the deleted one, change the link with `edit_note` to the one that stays.
 
 ## 5. Report
