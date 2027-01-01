@@ -22,6 +22,7 @@ defmodule Engram.Workers.BodyRepairRunTest do
     BodyStamp,
     CrdtBridge,
     CrdtCheckpoint,
+    CrdtPersistence,
     CrdtRegistry,
     Revision,
     Revisions
@@ -438,6 +439,21 @@ defmodule Engram.Workers.BodyRepairRunTest do
     end
 
     # A device's edit that only the update log holds.
+    # The note's state with its whole log, as a reader has it.
+    defp whole_doc!(user, vault, id) do
+      {:ok, state} = Crypto.decrypt_crdt_state(raw(user, id), user)
+      rows = Repo.with_tenant!(user.id, fn -> CrdtPersistence.tail_rows(id, vault.id) end)
+      {:ok, doc} = CrdtPersistence.strict_doc(state, user, id, rows)
+      doc
+    end
+
+    # Another save of the row, as far as `expected_note:` can tell.
+    defp bump!(user, id) do
+      Repo.with_tenant!(user.id, fn ->
+        Repo.query!("UPDATE notes SET seq = seq + 1 WHERE id = $1", [Ecto.UUID.dump!(id)])
+      end)
+    end
+
     defp log!(user, vault, id, edit) do
       {:ok, state} = Crypto.decrypt_crdt_state(raw(user, id), user)
       {:ok, doc} = CrdtBridge.doc_from_state(state)
@@ -606,6 +622,71 @@ defmodule Engram.Workers.BodyRepairRunTest do
 
       assert Enum.all?(ids, &(copies(u, &1, "a.md") == {@stored, @stored}))
       assert capture_log(fn -> assert :ok = BodyRepairRun.run() end) == ""
+    end
+
+    test "an open note that saves itself while it is undone is still undone", %{user: u, vault: v} do
+      id = cut!(u, v)
+      entry = entry!(id, "stored")
+      {:ok, _} = CrdtRegistry.ensure_started(u.id, v.id, id)
+      assert outcome!("on", entry) == "repaired"
+      before = raw(u, id).crdt_state_nonce
+
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :before_expected_lock ->
+          Application.delete_env(:engram, :checkpoint_interleave_hook)
+          :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, whole_doc!(u, v, id))
+          assert raw(u, id).crdt_state_nonce != before
+
+        _ ->
+          :ok
+      end)
+
+      assert outcome!("undo", HMAC.hash_id(id)) == "undone"
+      refute Application.get_env(:engram, :checkpoint_interleave_hook)
+    end
+
+    test "an undo stops at a note that keeps moving", %{user: u, vault: v} do
+      id = cut!(u, v)
+      assert outcome!("on", entry!(id, "stored")) == "repaired"
+
+      tries = :counters.new(1, [])
+
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :before_expected_lock ->
+          :counters.add(tries, 1, 1)
+          bump!(u, id)
+
+        _ ->
+          :ok
+      end)
+
+      assert outcome!("undo", HMAC.hash_id(id)) == "changed_since"
+      assert :counters.get(tries, 1) == 3
+    end
+
+    test "typing that arrives while an undo runs is kept", %{user: u, vault: v} do
+      id = cut!(u, v)
+      entry = entry!(id, "stored")
+      {:ok, _} = CrdtRegistry.ensure_started(u.id, v.id, id)
+      assert outcome!("on", entry) == "repaired"
+
+      # The undo's next read after the note is its pair, in note_revisions.
+      Process.put(:typed, false)
+
+      type = fn _, _, meta, _ ->
+        if meta.source == "note_revisions" and Process.get(:typed) == false do
+          Process.put(:typed, true)
+          log!(u, v, id, &Yex.Text.insert(&1, 0, "typed "))
+        end
+      end
+
+      :telemetry.attach("typing-during-undo", [:engram, :repo, :query], type, nil)
+      on_exit(fn -> :telemetry.detach("typing-during-undo") end)
+
+      assert outcome!("undo", HMAC.hash_id(id)) == "not_confirmed"
+      assert Process.get(:typed)
+      CrdtRegistry.terminate_room(id)
+      assert CrdtBridge.project(whole_doc!(u, v, id), "a.md") =~ "typed "
     end
   end
 

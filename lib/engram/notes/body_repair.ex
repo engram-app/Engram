@@ -91,6 +91,8 @@ defmodule Engram.Notes.BodyRepair do
   }
 
   @max_listed 100
+  # Reads of a note whose row moves while it is undone.
+  @tries 3
   @entry ~r/\A([0-9a-f]{64})(?::([0-9a-f]{16}):(stored|state))?\z/
   # The chosen text before its write, and after: only the second can be undone.
   @pending_actor "body_repair"
@@ -136,7 +138,7 @@ defmodule Engram.Notes.BodyRepair do
          do: {:failed, []}
   end
 
-  defp gated(user, vault, note_id, entry, mode) do
+  defp gated(user, vault, note_id, entry, mode, tries \\ @tries) do
     answer =
       RevisionPair.gated(fn ->
         case read(user, vault, note_id) do
@@ -146,7 +148,25 @@ defmodule Engram.Notes.BodyRepair do
         end
       end)
 
-    if is_atom(answer), do: {answer, []}, else: answer
+    case answer do
+      # The row moved between the read and the write. An open note's checkpoint
+      # does that without an edit, so an undo judges the note afresh. `:on` does
+      # not: its side was chosen for the exact row in `entry.seen`.
+      :moved when mode == :undo and tries > 1 ->
+        gated(user, vault, note_id, entry, mode, tries - 1)
+
+      :moved ->
+        {:changed_since, []}
+
+      outcome when is_atom(outcome) ->
+        {outcome, []}
+
+      {:moved, facts} ->
+        {:changed_since, facts}
+
+      answer ->
+        answer
+    end
   end
 
   # One read of the note: the row, both texts, and the text with the log's tail
@@ -171,6 +191,7 @@ defmodule Engram.Notes.BodyRepair do
          derived: derived,
          stored: stored || "",
          kind: kind,
+         tail: tail,
          waiting: tail != [],
          seen: seen(raw)
        }}
@@ -263,12 +284,12 @@ defmodule Engram.Notes.BodyRepair do
   end
 
   # The doc a write continues: the state, and a tail that changes no text (the
-  # room's log of the repair, when undone before the next checkpoint).
+  # room's log of the repair, when undone before the next checkpoint). Only the rows
+  # `read/3` judged: an edit logged since is not in this doc, so the write keeps it.
   defp doc(%{state: state, note: note, user: user} = seen) do
     with {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note)) do
-      replay? = seen.waiting and seen.current != nil
-      replay = fn -> CrdtPersistence.replay_tail(doc, user, note.id, note.vault_id) end
-      _ = if replay?, do: tenant(user, replay)
+      replay = fn -> CrdtPersistence.apply_tail_rows(doc, user, note.id, seen.tail) end
+      _ = if seen.tail != [] and seen.current != nil, do: tenant(user, replay)
       {:ok, doc}
     end
   end
@@ -322,7 +343,7 @@ defmodule Engram.Notes.BodyRepair do
         if confirmed?(seen, text), do: done, else: :not_confirmed
 
       {:error, :stale_note} ->
-        :changed_since
+        :moved
 
       _ ->
         :failed
