@@ -129,7 +129,9 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 |----------|---------|---------|
 | `QDRANT_URL` | dev: `http://localhost:6334` (docker-compose.dev.yml); else `http://localhost:6333` | Qdrant base URL. |
 | `QDRANT_COLLECTION` | env-driven; fallback `obsidian_notes` (module) / `engram_notes` (dev+test+prod) | Collection name. See nuance above. |
-| `QDRANT_API_KEY` | unset | Qdrant Cloud key. |
+| `QDRANT_API_KEY` | unset | Qdrant Cloud key, used for every call that has no key of its own below. |
+| `QDRANT_API_KEY_POINTS` | falls back to `QDRANT_API_KEY` | Key for reading the collection and reading and writing its points. A read-write key on this one collection is enough. |
+| `QDRANT_API_KEY_MANAGE` | falls back to `QDRANT_API_KEY` | Key for creating, deleting and reconfiguring the collection, its payload indexes and named vectors, and for the server-wide `/quotas`, `/metrics` and `/sys_metrics`. Needs global manage access. A node with `_POINTS` and neither this nor `QDRANT_API_KEY` (a web node in a split fleet) skips those calls: another node must hold the manage key. A 401 or 403 logs `qdrant refused the API key` with the call's name. |
 | `QDRANT_ACTIVE_CLUSTER` | retired | Ignored: Qdrant is always `QDRANT_URL`. `old` is silent; any other value logs a warning at boot. `QDRANT_URL_V2` / `QDRANT_API_KEY_V2` are ignored too. |
 | `QDRANT_BINARY_QUANTIZATION` | on | Set `false` to disable BQ on non-AVX2 hardware. |
 | `QDRANT_RECONCILE_CONFIG` | `true` | Kill switch: `false` = never PATCH the collection config (boot reconcile + poller strict-mode sync). |

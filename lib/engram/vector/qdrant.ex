@@ -6,6 +6,8 @@ defmodule Engram.Vector.Qdrant do
   Config:
   - :qdrant_url — base URL (default http://localhost:6333)
   - QDRANT_API_KEY env var — API key for Qdrant Cloud (optional for local)
+  - QDRANT_API_KEY_POINTS / QDRANT_API_KEY_MANAGE: optional keys per kind of
+    call (`api_key/1`), each falling back to QDRANT_API_KEY
 
   Ops kill switches (env, read at boot in every environment; all default on;
   `false`/`0` to turn off, then restart):
@@ -360,7 +362,7 @@ defmodule Engram.Vector.Qdrant do
   defp vector_url(col, name), do: "#{base_url()}/collections/#{col}/vectors/#{name}"
 
   defp vector_name_opts(timeout_s) do
-    Keyword.merge(req_opts(),
+    Keyword.merge(req_opts(:indexing, :manage),
       params: [wait: true, timeout: timeout_s],
       receive_timeout: 120_000,
       retry: false
@@ -472,9 +474,23 @@ defmodule Engram.Vector.Qdrant do
   defp instrument(op, fun) when is_atom(op) and is_function(fun, 0) do
     :telemetry.span([:engram, :qdrant, :request], %{op: op}, fn ->
       result = fun.()
+      _ = with {:error, {status, _body}} <- result, do: log_refused(op, status)
       {result, %{op: op, status: qdrant_status(result)}}
     end)
   end
+
+  # 401 = the key is wrong, expired or missing; 403 = it lacks the right. Some
+  # callers report a failure only as a skipped step, so every call says it
+  # here. Never the body or the key.
+  defp log_refused(what, status) when status in [401, 403] do
+    Logger.error(
+      "qdrant refused the API key: call=#{what} status=#{status}, check QDRANT_API_KEY, " <>
+        "QDRANT_API_KEY_POINTS and QDRANT_API_KEY_MANAGE",
+      Metadata.with_category(:error, :search)
+    )
+  end
+
+  defp log_refused(_what, _status), do: :ok
 
   defp qdrant_status(:ok), do: :ok
   defp qdrant_status({:ok, _}), do: :ok
@@ -489,10 +505,11 @@ defmodule Engram.Vector.Qdrant do
   # embedder already has (`request_defaults(:query)` = 5s, one retry of a
   # connection that failed before any response).
   @doc false
-  def req_opts(purpose \\ :indexing)
+  def req_opts(purpose \\ :indexing, role \\ :points)
 
-  def req_opts(:search) do
+  def req_opts(:search, role) do
     put_api_key(
+      role,
       # Default 5s fail-fast; overridable per-process so a Bypass test can pin a
       # generous budget and not misread scheduler starvation as a real timeout.
       receive_timeout: ServiceConfig.get(:qdrant_search_timeout, 5_000),
@@ -507,7 +524,7 @@ defmodule Engram.Vector.Qdrant do
     )
   end
 
-  def req_opts(:indexing) do
+  def req_opts(:indexing, role) do
     {retry, max_retries} =
       case ServiceConfig.get(:qdrant_retry, :transient) do
         false -> {false, 0}
@@ -515,6 +532,7 @@ defmodule Engram.Vector.Qdrant do
       end
 
     put_api_key(
+      role,
       receive_timeout: 30_000,
       retry: retry,
       max_retries: max_retries,
@@ -549,12 +567,33 @@ defmodule Engram.Vector.Qdrant do
   # 5s under the 30s indexing `receive_timeout`.
   def server_timeout_s(:indexing), do: 25
 
-  defp put_api_key(base) do
-    case ServiceConfig.get(:qdrant_api_key) do
+  defp put_api_key(role, base) do
+    case api_key(role) do
       nil -> base
       key -> Keyword.put(base, :headers, [{"api-key", key}])
     end
   end
+
+  # Two roles, each falling back to the one QDRANT_API_KEY:
+  #   :points: read the collection, read and write its points (a read-write
+  #            key on this one collection is enough);
+  #   :manage: create, delete or reconfigure the collection, its payload
+  #            indexes and named vectors, and the server-wide /quotas,
+  #            /metrics and /sys_metrics.
+  # Qdrant lets a read-write key change payload indexes and named vectors too.
+  # They are :manage here because only collection setup does that.
+  defp api_key(:points), do: ServiceConfig.get(:qdrant_api_key_points) || shared_key()
+  defp api_key(:manage), do: ServiceConfig.get(:qdrant_api_key_manage) || shared_key()
+
+  defp shared_key, do: ServiceConfig.get(:qdrant_api_key)
+
+  @doc """
+  Whether this node may manage the collection. False only on a node given
+  QDRANT_API_KEY_POINTS and neither QDRANT_API_KEY_MANAGE nor QDRANT_API_KEY
+  (a web node in a split fleet). No key at all is a server without auth: true.
+  """
+  @spec manage?() :: boolean()
+  def manage?, do: api_key(:manage) != nil or api_key(:points) == nil
 
   # ---------------------------------------------------------------------------
   # Public API
@@ -664,7 +703,46 @@ defmodule Engram.Vector.Qdrant do
     :ok
   end
 
+  # Indexing needs the collection to be there, not the right to manage it. With
+  # no manage key, or a refused one next to a points key of its own, check the
+  # collection and go on. With one key for both, a refusal stays an error.
   defp do_ensure_collection(col, dims) do
+    if manage?() do
+      with {:error, {status, _}} = refused when status in [401, 403] <-
+             ensure_managed(col, dims) do
+        if api_key(:points) == api_key(:manage), do: refused, else: ensure_unmanaged(col)
+      end
+    else
+      ensure_unmanaged(col)
+    end
+  end
+
+  # Reads only, with the points key. A missing index is for a node with the
+  # manage key to build: say so, and do not memoise, so this node looks again.
+  defp ensure_unmanaged(col) do
+    with {:ok, %MapSet{} = indexed} <- verify_collection_shape(col),
+         version when version != :unknown <- layout_version(),
+         [] <- missing_indexes(indexed, version) do
+      _ = mark_n_filterable(col)
+      {:ok, :verified}
+    else
+      {:error, _} = error ->
+        error
+
+      [_ | _] = missing ->
+        Logger.warning(
+          "qdrant payload indexes missing and no usable manage key on this node: " <>
+            Enum.map_join(missing, ", ", &elem(&1, 0))
+        )
+
+        {:ok, :unverified}
+
+      _unreadable ->
+        {:ok, :unverified}
+    end
+  end
+
+  defp ensure_managed(col, dims) do
     case layout_version() do
       :unknown -> ensure_existing_only(col, dims)
       version -> ensure_with_layout(col, dims, version)
@@ -719,16 +797,20 @@ defmodule Engram.Vector.Qdrant do
   # Storage/safety params are best-effort: a failed reconcile is logged and
   # retried next boot, never a reason to stop indexing. Only the payload
   # indexes above gate `:verified`, because strict mode 400s without them.
+  defp reconciled(col) do
+    _ = reconcile_config(col)
+    _ = mark_n_filterable(col)
+    {:ok, :verified}
+  end
+
   # Every payload index exists now, `n` included: say so to `n_filterable?/1`,
   # replacing a cached "no" from before the index was built (a reader that ran
   # first after boot), so a filtered search uses the `n` scope at once.
   # Behind the memo switch for the memo's reason: the key is the base URL, a
   # recycled Bypass port under test, so the marker would leak into unrelated
   # tests (and turn on a search's `n` scope against a fake with no `n`).
-  defp reconciled(col) do
-    _ = reconcile_config(col)
+  defp mark_n_filterable(col) do
     if memo_enabled?(), do: Engram.Cache.put(:note_id_filter, n_index_key(col), true)
-    {:ok, :verified}
   end
 
   defp create_collection(col, dims, version) do
@@ -743,7 +825,7 @@ defmodule Engram.Vector.Qdrant do
         end
       end)
 
-    opts = [json: Engram.Json.fragment(body)] ++ req_opts()
+    opts = [json: Engram.Json.fragment(body)] ++ req_opts(:indexing, :manage)
 
     instrument(:ensure_collection, fn ->
       case Req.put("#{base_url()}/collections/#{col}", opts) do
@@ -783,11 +865,7 @@ defmodule Engram.Vector.Qdrant do
   # An index that exists is never re-created, so an existing collection keeps
   # its index params; only a missing field gets the version's schema.
   defp ensure_payload_indexes(col, indexed, version) do
-    missing =
-      version
-      |> QdrantLayout.payload_indexes(legacy_filter_fields?())
-      |> Enum.reject(fn {field, _} -> MapSet.member?(indexed, field) end)
-
+    missing = missing_indexes(indexed, version)
     last = length(missing) - 1
 
     # Only the last create waits. Index ops apply in order on each shard, so
@@ -802,6 +880,12 @@ defmodule Engram.Vector.Qdrant do
         error -> {:halt, error}
       end
     end)
+  end
+
+  defp missing_indexes(indexed, version) do
+    version
+    |> QdrantLayout.payload_indexes(legacy_filter_fields?())
+    |> Enum.reject(fn {field, _} -> MapSet.member?(indexed, field) end)
   end
 
   # R3b: drop the indexes an earlier release built and no reader filters on
@@ -831,7 +915,7 @@ defmodule Engram.Vector.Qdrant do
 
   defp drop_payload_index(col, field, wait?) do
     path = "#{base_url()}/collections/#{col}/index/#{URI.encode(field, &URI.char_unreserved?/1)}"
-    opts = [params: [wait: wait?]] ++ req_opts()
+    opts = [params: [wait: wait?]] ++ req_opts(:indexing, :manage)
 
     instrument(:delete_payload_index, fn ->
       case Req.delete(path, opts) do
@@ -853,7 +937,7 @@ defmodule Engram.Vector.Qdrant do
         json: %{field_name: field, field_schema: schema},
         params: [wait: wait?],
         receive_timeout: 120_000
-      ] ++ req_opts()
+      ] ++ req_opts(:indexing, :manage)
 
     instrument(:create_payload_index, fn ->
       case Req.put("#{base_url()}/collections/#{col}/index", opts) do
@@ -895,7 +979,7 @@ defmodule Engram.Vector.Qdrant do
   Delete a collection. Idempotent: returns `:ok` for both 200 and 404.
   """
   def delete_collection(col) do
-    opts = req_opts()
+    opts = req_opts(:indexing, :manage)
 
     instrument(:delete_collection, fn ->
       case Req.delete("#{base_url()}/collections/#{col}", opts) do
@@ -942,8 +1026,8 @@ defmodule Engram.Vector.Qdrant do
     end)
   end
 
-  defp get_result(path, purpose) do
-    case Req.get(base_url() <> path, req_opts(purpose)) do
+  defp get_result(path, purpose, role \\ :points) do
+    case Req.get(base_url() <> path, req_opts(purpose, role)) do
       {:ok, %{status: 200, body: %{"result" => result}}} -> {:ok, result}
       {:ok, %{status: status, body: body}} -> {:error, {status, body}}
       {:error, reason} -> {:error, reason}
@@ -1188,7 +1272,7 @@ defmodule Engram.Vector.Qdrant do
   `GET /quotas` (Qdrant 1.19+): `{:ok, %{"config" => QuotaConfig, "usage" => ...}}`.
   Node-wide, not per collection.
   """
-  def quotas, do: instrument(:quotas, fn -> get_result("/quotas", :search) end)
+  def quotas, do: instrument(:quotas, fn -> get_result("/quotas", :search, :manage) end)
 
   # `/quotas` is node-wide: it caps every collection on the server, so it is
   # managed only with QDRANT_MANAGE_QUOTAS=true, on a server that holds this
@@ -1221,7 +1305,10 @@ defmodule Engram.Vector.Qdrant do
 
   defp put_quotas(want) do
     instrument(:update_quotas, fn ->
-      case Req.put(base_url() <> "/quotas?wait=true", [json: want] ++ req_opts()) do
+      case Req.put(
+             base_url() <> "/quotas?wait=true",
+             [json: want] ++ req_opts(:indexing, :manage)
+           ) do
         {:ok, %{status: 200}} ->
           disk = want["max_disk_usage_percent"]
           heap = want["max_resident_memory_percent"]
@@ -1324,9 +1411,24 @@ defmodule Engram.Vector.Qdrant do
   # Qdrant Cloud exposes the volume's kubelet stats on `/sys_metrics`
   # (Prometheus text). Self-host has no such endpoint: nil.
   defp volume_stats do
-    case Req.get(base_url() <> "/sys_metrics", [decode_body: false] ++ req_opts(:search)) do
-      {:ok, %{status: 200, body: body}} when is_binary(body) -> parse_volume_stats(body)
-      _ -> nil
+    with text when is_binary(text) <- metrics_text("/sys_metrics"), do: parse_volume_stats(text)
+  end
+
+  # A Prometheus text page, or nil. Both pages need a key with global access,
+  # so a node without one does not ask.
+  defp metrics_text(path) do
+    if manage?() do
+      case Req.get(base_url() <> path, [decode_body: false] ++ req_opts(:search, :manage)) do
+        {:ok, %{status: 200, body: text}} when is_binary(text) ->
+          text
+
+        {:ok, %{status: status}} ->
+          _ = log_refused(path, status)
+          nil
+
+        _ ->
+          nil
+      end
     end
   end
 
@@ -1365,7 +1467,8 @@ defmodule Engram.Vector.Qdrant do
     instrument(:update_collection, fn ->
       case Req.patch(
              "#{base_url()}/collections/#{col}",
-             [json: Engram.Json.fragment(body)] ++ Keyword.merge(req_opts(), opts)
+             [json: Engram.Json.fragment(body)] ++
+               Keyword.merge(req_opts(:indexing, :manage), opts)
            ) do
         {:ok, %{status: 200}} -> :ok
         {:ok, %{status: status, body: body}} -> {:error, {status, body}}
@@ -1570,8 +1673,7 @@ defmodule Engram.Vector.Qdrant do
   defp heap_percent do
     with limit when is_integer(limit) and limit > 0 <-
            ServiceConfig.get(:qdrant_memory_limit_bytes),
-         {:ok, %{status: 200, body: text}} when is_binary(text) <-
-           Req.get(base_url() <> "/metrics", [decode_body: false] ++ req_opts(:search)),
+         text when is_binary(text) <- metrics_text("/metrics"),
          [_, value] <- Regex.run(~r/^memory_resident_bytes\s+(\S+)/m, text),
          {resident, _} <- Float.parse(value) do
       div(trunc(resident) * 100, limit)

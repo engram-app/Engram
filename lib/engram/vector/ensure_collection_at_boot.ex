@@ -12,6 +12,9 @@ defmodule Engram.Vector.EnsureCollectionAtBoot do
   safe on many nodes at once: an index that exists is skipped, and a
   concurrent create of the same index is a 200. A failure (Qdrant down) is
   logged and retried every `retry_ms`; the process stops once it succeeds.
+
+  A node with no Qdrant manage key (`Engram.Vector.Qdrant.manage?/0`) only
+  checks the collection here; the node that has the key sets it up.
   """
   use GenServer, restart: :temporary
 

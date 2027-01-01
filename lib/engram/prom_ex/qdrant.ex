@@ -172,7 +172,9 @@ defmodule Engram.PromEx.Qdrant do
       stage("pressure", fn ->
         reading = poll_pressure(memory, info)
 
-        if is_map(info) and poller?(),
+        # Asked before `poller?/0`, which takes the cluster-wide name: a node
+        # with no manage key must not hold it and keep the limits from moving.
+        if is_map(info) and Qdrant.manage?() and poller?(),
           do: Qdrant.reconcile_strict_mode(col, info, reading.limits, version)
       end)
     end
@@ -238,9 +240,10 @@ defmodule Engram.PromEx.Qdrant do
     end
   end
 
-  # Qdrant 1.19+: the node-wide quota config (nil before 1.19 or unreadable).
+  # Qdrant 1.19+: the node-wide quota config (nil before 1.19, unreadable, or
+  # on a node with no manage key, which may not read it).
   defp poll_quotas(version) do
-    if QdrantLayout.quota_kinds(version) != [] do
+    if Qdrant.manage?() and QdrantLayout.quota_kinds(version) != [] do
       case Qdrant.quotas() do
         {:ok, %{"config" => config}} -> config
         {:ok, _} -> nil

@@ -421,6 +421,18 @@ case System.get_env("QDRANT_ACTIVE_CLUSTER") do
     :ok
 end
 
+# Optional keys per kind of call (`Engram.Vector.Qdrant.api_key/1`). Unset or
+# blank = QDRANT_API_KEY. Never a refusal to boot.
+case System.get_env("QDRANT_API_KEY_POINTS") do
+  blank when blank in [nil, ""] -> :ok
+  key -> config :engram, :qdrant_api_key_points, key
+end
+
+case System.get_env("QDRANT_API_KEY_MANAGE") do
+  blank when blank in [nil, ""] -> :ok
+  key -> config :engram, :qdrant_api_key_manage, key
+end
+
 # false = never PATCH the collection config (boot reconcile and the poller).
 case qdrant_switch.("QDRANT_RECONCILE_CONFIG") do
   nil -> :ok
