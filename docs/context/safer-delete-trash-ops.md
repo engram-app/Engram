@@ -143,6 +143,8 @@ it; it erases all that is due (100 notes a transaction, 30 s, then back of the
 read when it runs, not when it is scheduled. `Engram.Workers.TrashPurge` (daily,
 10:22 UTC, and at boot) gives any owner whose trash expires within 26 h a job at
 that expiry, so a lost job is replaced before it is late.
+`trashed_vectors_keep_hours` (default off) keeps a trashed note's vectors for a
+free restore; the purge and "delete forever" ignore it (`trashed-vectors-wait.md`).
 `trash_purge: false` stops both; the next sweep after it is back on restarts
 them. It replaced one fleet-wide job that erased 100 notes and then slept for 5
 minutes: about 3 s of work per run.

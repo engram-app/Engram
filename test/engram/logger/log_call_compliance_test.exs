@@ -149,6 +149,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/indexing/chunk_rows.ex",
     # Decides which chunks get no vector point; reads flags and collection state.
     "lib/engram/indexing/empty_points.ex",
+    # Reads note ids and delete times. No log call today; in scope so a later one
+    # is scanned.
+    "lib/engram/indexing/trashed_vectors.ex",
     # Holds paid Voyage vectors of note text, keyed by a hash of that text.
     "lib/engram/indexing/retained_vectors.ex",
     # The v5/v6 payload builders see frontmatter-derived values; the point id

@@ -94,6 +94,21 @@ defmodule Engram.Indexing.ChunkRows do
   end
 
   @doc """
+  Marks every row of `note_ids` as having no keyword doc of its own, with
+  `mark_covered!/3`'s mark, so the next index pass feeds the points it keeps
+  again. For a trashed note whose docs are deleted while its rows stay. In the
+  caller's tenant transaction, which holds the notes' locks.
+  """
+  @spec mark_unfed!([Ecto.UUID.t()]) :: :ok
+  def mark_unfed!(note_ids) do
+    {_, _} =
+      from(p in ChunkPoint, where: p.note_id in ^note_ids and p.slice_sum != @covered_sum)
+      |> Repo.update_all(set: [slice_sum: @covered_sum])
+
+    :ok
+  end
+
+  @doc """
   Marks the rows of `point_ids` as having no point (`no_point`) and returns the
   ids now marked, those marked before included. It leaves out a row whose note
   another writer holds, and one with no text checksum: search may still show
@@ -193,13 +208,16 @@ defmodule Engram.Indexing.ChunkRows do
     do: from(p in ChunkPoint, where: p.note_id == parent_as(^binding).id, select: %{n: count()})
 
   @doc """
-  Clears the chunk-reuse fingerprints (`context_hmac`) of `{:notes, ids}` or
-  of every note of `{:user, user_id}` on `chunk_points`, in the caller's
+  Clears the chunk-reuse fingerprints (`context_hmac`) of `{:notes, ids}`, of
+  the rows naming `{:points, ids}`, or of every note of `{:user, user_id}` on
+  `chunk_points`, in the caller's
   transaction and tenant (or the maintenance pool via `repo`). The one
   clear every caller shares. Returns the rows cleared.
   """
-  @spec clear_fingerprints!({:notes, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()}, module()) ::
-          non_neg_integer()
+  @spec clear_fingerprints!(
+          {:notes | :points, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()},
+          module()
+        ) :: non_neg_integer()
   def clear_fingerprints!(scope, repo \\ Repo) do
     {n, _} =
       from(p in ChunkPoint, where: not is_nil(p.context_hmac))
@@ -210,6 +228,7 @@ defmodule Engram.Indexing.ChunkRows do
   end
 
   defp scoped(q, {:notes, ids}), do: where(q, [r], r.note_id in ^ids)
+  defp scoped(q, {:points, ids}), do: where(q, [r], r.point_id in ^ids)
 
   # `chunk_points` has no `user_id` index: reach a user's rows through
   # their notes (`notes` is indexed on `user_id`, `chunk_points` on
