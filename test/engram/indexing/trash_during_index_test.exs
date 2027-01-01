@@ -17,8 +17,8 @@ defmodule Engram.Indexing.TrashDuringIndexTest do
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Notes
   alias Engram.Notes.ChunkPoint
-  alias Engram.QdrantStub
   alias Engram.ServiceConfig
+  alias Engram.VectorStoreStub
   alias Engram.Workers.{DeleteNoteIndex, EmbedNote, RefreshKeywordVectors}
 
   setup :set_mox_global
@@ -33,17 +33,9 @@ defmodule Engram.Indexing.TrashDuringIndexTest do
     bypass = Bypass.open()
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
     ServiceConfig.put_override(:keyword_feed, true)
-
-    {:ok, store} =
-      Agent.start_link(fn -> %{points: MapSet.new(), hold: nil, during_embed: nil} end)
-
-    Bypass.stub(bypass, :any, :any, &vector_store(&1, store))
-    QdrantStub.stub_healthy(bypass)
+    store = VectorStoreStub.start!(bypass)
     Engram.Cache.clear_local(:rebuild)
     on_exit(fn -> Engram.Cache.clear_local(:rebuild) end)
-
-    stub(Engram.MockEmbedder, :embed_texts, fn texts -> embed(store, texts) end)
-    stub(Engram.MockEmbedder, :embed_texts, fn texts, _opts -> embed(store, texts) end)
 
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
     vault = insert(:vault, user: user)
@@ -195,7 +187,7 @@ defmodule Engram.Indexing.TrashDuringIndexTest do
     |> Enum.sort()
   end
 
-  defp points(ctx), do: ctx.store |> Agent.get(& &1.points) |> Enum.sort()
+  defp points(ctx), do: VectorStoreStub.points(ctx.store)
 
   # The note's keyword feed ops in order: what kwsearch would apply.
   defp feed_ops(ctx) do
@@ -211,78 +203,6 @@ defmodule Engram.Indexing.TrashDuringIndexTest do
 
   defp feed_ops(ctx, op), do: Enum.filter(feed_ops(ctx), &(&1 == op))
 
-  # -- the stubs --------------------------------------------------------------
-
-  # Runs `fun` once, in the next embed call: after planning, before the commit.
-  defp during_embed(ctx, fun), do: Agent.update(ctx.store, &%{&1 | during_embed: fun})
-
-  defp embed(store, texts) do
-    fun = Agent.get_and_update(store, &{&1.during_embed, %{&1 | during_embed: nil}})
-    if fun, do: fun.()
-    {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)}
-  end
-
-  # Runs `fun` in a task and returns once the store has received its first
-  # `kind` request that names points; the store answers after `:go`.
-  defp start_held(ctx, kind, fun) do
-    test_pid = self()
-    Agent.update(ctx.store, &%{&1 | hold: {kind, test_pid}})
-    job = Task.async(fun)
-    assert_receive {:held, store_pid}, 30_000
-    {job, store_pid}
-  end
-
-  defp vector_store(conn, store) do
-    {:ok, raw, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
-    body = if raw == "", do: %{}, else: Jason.decode!(raw)
-
-    cond do
-      conn.method == "PUT" and String.ends_with?(conn.request_path, "/points") ->
-        hold(store, :upsert)
-        ids = Enum.map(body["points"], & &1["id"])
-        update_points(store, &MapSet.union(&1, MapSet.new(ids)))
-
-      String.ends_with?(conn.request_path, "/points/delete") ->
-        delete(store, body)
-
-      true ->
-        :ok
-    end
-
-    conn
-    |> Plug.Conn.put_resp_content_type("application/json")
-    |> Plug.Conn.send_resp(200, ~s({"result": true, "status": "ok"}))
-  end
-
-  # By id, or by filter: every point but the ones its `must_not` keeps (each
-  # test has one note).
-  defp delete(store, %{"points" => ids}) do
-    if ids != [], do: hold(store, :delete)
-    update_points(store, &MapSet.difference(&1, MapSet.new(ids)))
-  end
-
-  defp delete(store, %{"filter" => filter}) do
-    keep = for %{"has_id" => ids} <- List.wrap(filter["must_not"]), id <- ids, do: id
-    update_points(store, &MapSet.intersection(&1, MapSet.new(keep)))
-  end
-
-  defp update_points(store, fun), do: Agent.update(store, &%{&1 | points: fun.(&1.points)})
-
-  defp hold(store, kind) do
-    held =
-      Agent.get_and_update(store, fn
-        %{hold: {^kind, pid}} = state -> {pid, %{state | hold: nil}}
-        state -> {nil, state}
-      end)
-
-    if held do
-      send(held, {:held, self()})
-
-      receive do
-        :go -> :ok
-      after
-        30_000 -> :ok
-      end
-    end
-  end
+  defp during_embed(ctx, fun), do: VectorStoreStub.during_embed(ctx.store, fun)
+  defp start_held(ctx, kind, fun), do: VectorStoreStub.start_held(ctx.store, kind, fun)
 end

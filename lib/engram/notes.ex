@@ -11941,7 +11941,8 @@ defmodule Engram.Notes do
   come back in chunks of #{@restore_chunk}, each its own transaction, each
   row re-checked against `which` so a row that changed since the plan is
   left alone. Each restored note gets a fresh seq, an upsert broadcast and
-  a re-embed (its Qdrant points went with the delete).
+  an index pass, which embeds only what has no vector any more (all of it,
+  unless `Engram.Indexing.TrashedVectors` kept them).
 
   Returns the restored notes and any that could not come back (`:changed`).
   `Crypto.key_ready/1`'s error when the key is lost partway: the chunks before
@@ -12098,10 +12099,11 @@ defmodule Engram.Notes do
     :ok
   end
 
-  # The delete cleared embed_hash and dropped the points, so every restored
-  # note re-embeds. One bulk insert for the chunk (#2169), inside its
-  # transaction: a rolled-back chunk queues nothing, and a row skipped above
-  # (its savepoint rolled back) is not in `results` as `{:ok, _}`.
+  # The delete cleared embed_hash, so every restored note gets an index pass
+  # (it embeds what has no vector any more). One bulk insert for the chunk
+  # (#2169), inside its transaction: a rolled-back chunk queues nothing, and a
+  # row skipped above (its savepoint rolled back) is not in `results` as
+  # `{:ok, _}`.
   defp enqueue_restored_jobs(user, results) do
     entries = for {_id, {:ok, note}} <- results, do: {note.id, EmbedNote.priority_for(note)}
     ContentCommit.enqueue_jobs_bulk(entries, user.id)

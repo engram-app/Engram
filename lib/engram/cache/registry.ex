@@ -271,6 +271,15 @@ defmodule Engram.Cache.Registry do
     # index only ever appears, and a minute of the payload-only filter path is
     # correct, just without the subtree folder match.
     %{name: :note_id_filter, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Users whose `Engram.Workers.PurgeTrashedVectors` this node has just seen
+    # pending. TTL-only, and far shorter than the shortest wait (an hour).
+    %{
+      name: :trashed_vectors_armed,
+      ttl: 300_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Collection => the 4-bit vector's fill verified that no point lacks it
     # (`Engram.Vector.DenseVectors`). Evicted on every change; the TTL bounds
     # a lost eviction.

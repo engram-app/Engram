@@ -52,7 +52,7 @@ defmodule Engram.KeywordIndex.Stats do
     Repo.with_tenant!(user_id, fn ->
       if Engram.DataMigrations.NoteIndexState.counted?() do
         from(s in NoteIndexState,
-          where: s.vault_id == ^vault_id,
+          where: s.vault_id == ^vault_id and coalesce(s.note_live, true),
           select: fragment("sum(?)::float8 / nullif(sum(?), 0)", s.len_sum, s.len_rows)
         )
         |> Repo.one()
@@ -60,7 +60,8 @@ defmodule Engram.KeywordIndex.Stats do
         # No `vault_id` on `chunk_points`: the vault's notes reach it.
         ChunkPoint
         |> join(:inner, [p], n in Note, on: n.id == p.note_id)
-        |> where([p, n], n.vault_id == ^vault_id and not is_nil(p.token_count))
+        |> where([p, n], n.vault_id == ^vault_id and is_nil(n.deleted_at))
+        |> where([p], not is_nil(p.token_count))
         |> select([p], avg(p.token_count))
         |> Repo.one()
       end

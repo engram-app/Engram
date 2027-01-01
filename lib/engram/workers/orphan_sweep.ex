@@ -44,6 +44,7 @@ defmodule Engram.Workers.OrphanSweep do
 
   alias Engram.Accounts.User
   alias Engram.Indexing
+  alias Engram.Indexing.TrashedVectors
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.Note
@@ -723,7 +724,8 @@ defmodule Engram.Workers.OrphanSweep do
   # (`(vault_id, path_id, seq) WHERE deleted_at IS NOT NULL`) from a
   # persisted cursor, then `idx_chunks_note` and vault primary-key lookups
   # for that page only. A short page wraps. Notes in a soft-deleted vault
-  # are `CleanupVault`'s (the trash window), so they are skipped.
+  # are `CleanupVault`'s (the trash window), so they are skipped. So are notes
+  # that keep their index on purpose for now (`TrashedVectors.overdue?/1`).
   #
   # A re-queued delete of an old trashed note never reaches a newer note at
   # the same path: per-note deletes match by note id `n` only (R3b).
@@ -800,7 +802,10 @@ defmodule Engram.Workers.OrphanSweep do
         |> after_trashed(cursor)
         |> order_by([n], asc: n.vault_id, asc: n.path_id, asc: n.seq)
         |> limit(^trashed_page_size())
-        |> select([n], map(n, [:id, :user_id, :vault_id, :path_id, :seq, :path_hmac]))
+        |> select(
+          [n],
+          map(n, [:id, :user_id, :vault_id, :path_id, :seq, :path_hmac, :deleted_at])
+        )
         |> repo.all(prepare: :unnamed)
       end)
     end)
@@ -825,7 +830,8 @@ defmodule Engram.Workers.OrphanSweep do
   end
 
   defp stranded_index(page) do
-    notes = Enum.filter(page, &is_binary(&1.path_hmac))
+    notes =
+      Enum.filter(page, &(is_binary(&1.path_hmac) and TrashedVectors.overdue?(&1.deleted_at)))
 
     case notes do
       [] ->

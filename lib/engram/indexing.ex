@@ -1039,7 +1039,9 @@ defmodule Engram.Indexing do
   end
 
   @doc """
-  The account's search points: its `chunk_points` rows, one per Qdrant point.
+  The account's search points: its live notes' `chunk_points` rows, one per
+  Qdrant point. A trashed note's do not count, however long it keeps them
+  (`Engram.Indexing.TrashedVectors`).
   Once every note is counted (`DataMigrations.NoteIndexState.counted?/0`) a SUM of its notes'
   `note_index_state.points` by vault, else the `count(*)` over its chunks.
   `exact: true` always counts the rows: for a caller that drops dense
@@ -1077,7 +1079,7 @@ defmodule Engram.Indexing do
       from(v in Engram.Vaults.Vault,
         as: :owner,
         join: s in Engram.Notes.NoteIndexState,
-        on: s.vault_id == v.id,
+        on: s.vault_id == v.id and coalesce(s.note_live, true),
         group_by: v.user_id,
         having: sum(s.points) >= ^min,
         select: {v.user_id, type(sum(s.points), :integer)}
@@ -1085,7 +1087,7 @@ defmodule Engram.Indexing do
     else
       from(n in Note,
         as: :owner,
-        where: n.kind == "note",
+        where: n.kind == "note" and is_nil(n.deleted_at),
         inner_lateral_join: c in subquery(ChunkRows.note_count(:owner)),
         on: true,
         group_by: n.user_id,
@@ -2093,27 +2095,107 @@ defmodule Engram.Indexing do
       # `note` may be a synthetic map here, not a Note struct (see
       # `Engram.Workers.DeleteNoteIndex.perform/1`) - it carries `:user_id`,
       # which is all this needs.
-      {:ok, _} =
-        Repo.with_tenant(note.user_id, fn ->
-          :ok = ChunkRows.lock_notes!([note.id])
-
-          if Keyword.get(opts, :trashed_only, false) and live_note?(note.id) do
-            flag_notes_for_rebuild([note.id], Repo)
-          else
-            Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id))
-            _ = ChunkRows.recount!([note.id])
-          end
-        end)
-
-      :ok
+      drop_chunk_rows(note.user_id, [note.id], Keyword.get(opts, :trashed_only, false))
     end
   end
 
-  defp live_note?(note_id),
-    do:
-      Repo.exists?(
-        from(n in Note, where: n.id == ^note_id and n.kind == "note" and is_nil(n.deleted_at))
+  # The rows of notes whose points are gone, under the notes' locks. With
+  # `trashed_only?` a note that is live again keeps its rows and is flagged
+  # for a rebuild instead.
+  defp drop_chunk_rows(user_id, note_ids, trashed_only?) do
+    Repo.with_tenant!(user_id, fn ->
+      :ok = ChunkRows.lock_notes!(note_ids)
+      live = if trashed_only?, do: live_ids(note_ids), else: []
+      gone = note_ids -- live
+
+      _ = flag_notes_for_rebuild(live, Repo)
+      _ = Repo.delete_all(from(p in ChunkPoint, where: p.note_id in ^gone))
+      _ = ChunkRows.recount!(gone)
+      :ok
+    end)
+  end
+
+  @doc """
+  The half of a trashed note's delete that never waits, for a note that keeps
+  its vectors for now (`Engram.Indexing.TrashedVectors`): its keyword docs go,
+  and its chunk rows are marked so that the first index pass after a restore
+  feeds them again (`ChunkRows.mark_unfed!/1`). No Qdrant call.
+
+  One transaction under the note's row lock, as every index pass commits: a
+  note restored before this runs keeps its docs.
+  """
+  @spec unlist_trashed_note(map()) :: :ok
+  def unlist_trashed_note(%{id: id, user_id: user_id, vault_id: vault_id}) do
+    Repo.with_tenant!(user_id, fn ->
+      :ok = ChunkRows.lock_notes!([id])
+
+      if live_note?(id) do
+        :ok
+      else
+        :ok = KeywordStore.delete_note(user_id, vault_id, id, [], :deleted)
+        if KeywordStore.feed?(), do: ChunkRows.mark_unfed!([id]), else: :ok
+      end
+    end)
+  end
+
+  # Ids per delete call.
+  @trashed_delete_ids 1_000
+
+  @doc """
+  Removes the points and chunk rows of a page of `user_id`'s notes trashed at
+  or before `cutoff`, by point id: a few Qdrant calls for the page, then one
+  transaction. Their keyword docs went when they were trashed
+  (`unlist_trashed_note/1`). Returns how many notes it was for.
+
+  A note restored, or restored and trashed again after `cutoff`, is left
+  alone. One restored while the points are being deleted keeps its rows and is
+  flagged for a rebuild, as in `delete_note_index/2`. A failed call leaves the
+  rows, so the page can be run again. Points no row names are `OrphanSweep`'s.
+  """
+  @spec delete_trashed_index(Ecto.UUID.t(), [Ecto.UUID.t()], DateTime.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def delete_trashed_index(user_id, note_ids, cutoff) do
+    rows =
+      Repo.with_tenant!(user_id, fn ->
+        Repo.all(
+          from(p in ChunkPoint,
+            join: n in Note,
+            on: n.id == p.note_id,
+            where:
+              p.note_id in ^note_ids and n.user_id == ^user_id and n.kind == "note" and
+                n.deleted_at <= ^cutoff,
+            select: {p.note_id, p.point_id}
+          )
+        )
+      end)
+
+    due = rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+    deleted =
+      for({_note, id} <- rows, id != nil, do: id)
+      |> Enum.chunk_every(@trashed_delete_ids)
+      |> Enum.reduce_while(:ok, fn ids, :ok ->
+        case delete_point_ids(%{user_id: user_id}, ids) do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+
+    with :ok <- deleted,
+         :ok <- drop_chunk_rows(user_id, due, true),
+         do: {:ok, length(due)}
+  end
+
+  defp live_note?(note_id), do: live_ids([note_id]) != []
+
+  defp live_ids(note_ids) do
+    Repo.all(
+      from(n in Note,
+        where: n.id in ^note_ids and n.kind == "note" and is_nil(n.deleted_at),
+        select: n.id
       )
+    )
+  end
 
   # Every Qdrant point a note could own, removed two ways.
   #

@@ -10,6 +10,7 @@ defmodule Engram.Search do
 
   alias Engram.DailyBudget
   alias Engram.EmbedCeiling
+  alias Engram.Indexing.TrashedVectors
   alias Engram.KeywordIndex
   alias Engram.KeywordStore
   alias Engram.Logger.Metadata
@@ -836,6 +837,8 @@ defmodule Engram.Search do
 
     case filter do
       {:ok, filter_kw, within} ->
+        {filter_kw, within} = hide_trashed({filter_kw, within}, user, vault, opts)
+
         # A filter Postgres could not narrow to `max_note_ids` notes either
         # way (or no `n` index) is searched over the whole tenant,
         # oversampled by its matching fraction (`oversample/1`), then
@@ -975,6 +978,43 @@ defmodule Engram.Search do
 
   # No sample to size by: the widest oversample (`oversample/1`, 16x).
   defp resolve_scope(_user, vaults, opts, false), do: {:ok, [], {vaults, opts, {0, 0}}}
+
+  # Trashed notes that keep their vectors for now
+  # (`Engram.Indexing.TrashedVectors`) are dropped after Qdrant answers
+  # (`postgres_hits/2`), so a folder just deleted could fill a whole page with
+  # nothing. Up to one id block of them goes into the Qdrant filter. With more,
+  # or no `n` index, the page is oversampled and cut to live notes instead, as
+  # for a `:too_wide` filter. A filter that names its notes, or is post-filtered
+  # already, holds live notes only. Wait off: no query, nothing changes.
+  defp hide_trashed({_kw, {:scope, {:ids, _ids}}} = filter, _user, _vault, _opts), do: filter
+  defp hide_trashed({_kw, {_vaults, _filter, _n}} = filter, _user, _vault, _opts), do: filter
+
+  defp hide_trashed({filter_kw, within} = filter, user, vault, opts) do
+    cap = Qdrant.max_ids()
+
+    vault_ids =
+      case vault_scope(vault, opts) do
+        {:vault, vault} -> [vault.id]
+        {:ids, ids} -> ids
+        :all -> nil
+      end
+
+    case TrashedVectors.note_ids(user.id, vault_ids, cap + 1) do
+      [] ->
+        filter
+
+      trashed ->
+        hidden = trashed ++ excluded(within)
+
+        if length(trashed) <= cap and length(hidden) <= Qdrant.max_note_ids() and
+             Qdrant.n_filterable?(),
+           do: {Keyword.put(filter_kw, :note_scope, {:exclude, hidden}), within},
+           else: {[], {filter_vaults(user, vault, opts), opts, {1, 1}}}
+    end
+  end
+
+  defp excluded({:scope, {:exclude, ids}}), do: ids
+  defp excluded(nil), do: []
 
   # The most a `:too_wide` search fetches: 16x the page, in at most two rounds.
   @widen_factor 16
