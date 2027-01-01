@@ -220,7 +220,10 @@ defmodule Engram.Notes.Note do
 
     # Wave 3 narrow keys (migration 20261021110000). Written ONLY by the
     # `notes_derive_core_keys` trigger from the columns above, never cast or
-    # put by the app; lookups filter on them through Engram.Notes.Keys.
+    # put by the app; lookups filter on them through Engram.Notes.Keys. The
+    # trigger fills six more columns (`NoteUnnamedColumnsTest` lists them) that
+    # nothing reads. This schema does not name them, so that a later release can
+    # drop them: every struct select names each field (SQL phase 2 T4b, C7).
     field :path_id, :binary_id
     field :folder_id, :binary_id
     # The folder ROW this note sits in (migration 20261029000100). Never cast:
@@ -228,14 +231,8 @@ defmodule Engram.Notes.Note do
     # write (nothing derives it in the database since R9 release D). NULL =
     # root, or a folder with no row yet.
     field :folder_ref_id, Ecto.UUID
-    field :basename_id, :binary_id
     field :type_id, :binary_id
-    field :tag_ids, {:array, :binary_id}
     field :is_folder, :boolean
-    field :key_version, :integer
-    field :parse_code, :integer
-    field :link_keys_v, :integer
-    field :content_digest, :binary
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
