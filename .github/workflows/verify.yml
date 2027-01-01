@@ -685,9 +685,7 @@ jobs:
           # cross-host source of truth, so probe IT (not the local daemon, which
           # only reflects what this one runner happens to have built before).
           if [ -n "${LOCAL_REGISTRY:-}" ]; then
-            CODE=$(curl -s -o /dev/null -w '%{http_code}' -I \
-              "http://${LOCAL_REGISTRY}/v2/engram-ci/manifests/${HASH}" || true)
-            if [ "$CODE" = "200" ]; then
+            if [ "$(ci/bin/registry-tag-state engram-ci "$HASH")" = exists ]; then
               echo "::notice::Image $IMAGE already in registry — skipping build+push"
               exit 0
             fi
@@ -3681,6 +3679,9 @@ jobs:
         # ~100 min (engram-infra#1758). Fails on a plain `docker run` that
         # bypasses ci/bin/ci-docker, or a compose service without the labels.
         run: bash test/scripts/ci_docker_labels_test.sh
+
+      - name: LAN registry tag check self-check
+        run: bash test/scripts/registry_tag_state_test.sh
 
       - name: Rollback-compat verdict self-check
         # Guards ci/rollback-compat/judge-migrations.sh: every OLD data

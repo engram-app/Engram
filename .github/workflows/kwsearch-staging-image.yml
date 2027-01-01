@@ -1,0 +1,97 @@
+name: kwsearch staging image
+
+# Builds the x86 kwsearch image staging runs and pushes it to the FastRaid CI
+# registry as engram-kwsearch:<first 7 of the commit>. It deploys nothing:
+# engram-infra pins the tag (main/envs/staging-fastraid/kwsearch.tf). Prod
+# runs the arm64 binary that verify.yml uploads, not this image.
+#
+# Every main commit that changes what kwsearch is built from gets one; dispatch
+# builds an older main commit. A tag is never overwritten.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - native/kwsearch/**
+      - native/kwfeed/**
+      - native/Cargo.toml
+      - native/Cargo.lock
+      - native/rust-toolchain.toml
+      - .github/workflows/kwsearch-staging-image.yml
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full SHA of the main commit to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kwsearch-staging-image-${{ inputs.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 45
+    env:
+      SHA: ${{ inputs.sha || github.sha }}
+      REPO: ${{ github.repository }}
+      LOCAL_REGISTRY: 10.0.20.214:5001
+    steps:
+      # Only for the ci/bin scripts; the image builds from the commit in $SHA.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+
+      # A fork's commit is reachable through this repo's URL too, so the SHA
+      # must be on main before anything from it runs.
+      - name: Only commits on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-char commit"; exit 1; }
+          status=$(curl -fsSL --connect-timeout 10 --retry 4 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/compare/$SHA...main?per_page=1" | jq -r .status)
+          case "$status" in
+            ahead|identical) ;;
+            *) echo "::error::$SHA is not on main (compare: $status)"; exit 1 ;;
+          esac
+          echo "IMAGE=$LOCAL_REGISTRY/engram-kwsearch:${SHA:0:7}" >> "$GITHUB_ENV"
+
+      - name: Is it built already
+        id: have
+        run: |
+          case "$(ci/bin/registry-tag-state engram-kwsearch "${SHA:0:7}")" in
+            exists) echo "built=true" >> "$GITHUB_OUTPUT"; echo "::notice::$IMAGE exists, nothing to do" ;;
+            absent) echo "built=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::the registry did not answer"; exit 1 ;;
+          esac
+
+      - name: Build
+        if: steps.have.outputs.built == 'false'
+        run: |
+          docker build --label "org.opencontainers.image.revision=$SHA" \
+            -f kwsearch/Dockerfile -t "$IMAGE" \
+            "https://github.com/$REPO.git#$SHA:native"
+
+      # No arguments prints the usage line: the binary loads and runs.
+      - name: The binary starts
+        if: steps.have.outputs.built == 'false'
+        run: |
+          out=$(ci/bin/ci-docker run --rm --network none --entrypoint /usr/local/bin/kwsearch "$IMAGE" 2>&1)
+          echo "$out"
+          grep -q '^usage: kwsearch serve' <<<"$out"
+
+      - name: Push
+        if: steps.have.outputs.built == 'false'
+        run: |
+          docker push "$IMAGE"
+          echo "::notice::pushed $IMAGE"
+
+      - name: Remove the local copy
+        if: always()
+        run: if [ -n "${IMAGE:-}" ]; then docker rmi "$IMAGE" >/dev/null 2>&1 || true; fi
