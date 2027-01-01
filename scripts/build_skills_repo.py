@@ -17,6 +17,8 @@ SOURCE = ROOT / "openai-plugin"
 # Permanent: people install the plugin by this name. Plain `engram` is another
 # publisher's plugin in Claude's directory.
 NAME = "engram-ai-memory"
+# The directory refuses "Engram" as an author too: Engram AI Inc is listed there.
+PUBLISHER = "Rasbandit Software Solutions LLC"
 
 
 def read_listing():
@@ -31,7 +33,9 @@ def manifest():
     return {
         "name": NAME,
         "displayName": interface["displayName"],
-        **{key: listing[key] for key in ("description", "author", "homepage")},
+        "description": listing["description"],
+        "author": {**listing["author"], "name": PUBLISHER},
+        "homepage": listing["homepage"],
         "repository": "https://github.com/engram-app/skills",
         "privacyPolicyUrl": interface["privacyPolicyURL"],
         "keywords": listing["keywords"],
