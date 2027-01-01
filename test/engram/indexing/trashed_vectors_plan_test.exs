@@ -12,6 +12,9 @@ defmodule Engram.Indexing.TrashedVectorsPlanTest do
   # look bounded: the owner's trash elsewhere, and the vault's trash past its
   # wait (without it any index on the vault reads the same 21 rows).
   @pile 3_000
+  # Most notes are live, as in prod. Without them half the table counts as
+  # trashed inside the wait, and the planner expects 1,500 rows, not 21.
+  @live 9_000
 
   defp trash!(user, vault, path, copies, hours) do
     at = DateTime.add(DateTime.utc_now(:second), -hours, :hour)
@@ -29,6 +32,9 @@ defmodule Engram.Indexing.TrashedVectorsPlanTest do
     trash!(user, vault, "old.md", @pile, 48)
     trash!(user, vault, "n.md", 20, 5)
     trash!(user, other, "x.md", @pile, 1)
+    attrs = %{"path" => "live.md", "content" => "x"}
+    {:ok, live} = Notes.upsert_note(user, other, attrs, actor: "api")
+    Fixtures.clone_note!(live.id, @live)
     QueryPlan.fresh!("notes")
     ServiceConfig.put_override(:trashed_vectors_keep_hours, 24)
 
