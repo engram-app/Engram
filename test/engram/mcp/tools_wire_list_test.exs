@@ -37,6 +37,8 @@ defmodule Engram.MCP.ToolsWireListTest do
   end
 
   test "the file-import tools are dark behind mcp_file_params and a staging bucket" do
+    # On by default, and it alone would make chatgpt_extras?/0 true.
+    Engram.ServiceConfig.put_override(:mcp_chatgpt_old_tools, false)
     names = fn -> Enum.map(Tools.wire_chatgpt(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
@@ -59,6 +61,7 @@ defmodule Engram.MCP.ToolsWireListTest do
     # Without a staging bucket the import is off whatever the flags say.
     Application.put_env(:engram, :storage_staging_bucket, nil)
     refute "import_chat_files" in names.()
+    refute Tools.chatgpt_extras?()
 
     snapshot = Tools.wire_list(&(not Tools.dark?(&1)))
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
