@@ -4,7 +4,13 @@ defmodule Engram.RuntimeConfigWiringTest do
   use ExUnit.Case, async: false
 
   setup do
-    for var <- ["ENGRAM_SAAS_ONLY", "DEK_ROTATION_ENABLED"] do
+    for var <- [
+          "ENGRAM_SAAS_ONLY",
+          "DEK_ROTATION_ENABLED",
+          "QDRANT_API_KEY",
+          "QDRANT_API_KEY_POINTS",
+          "QDRANT_API_KEY_MANAGE"
+        ] do
       prev = System.get_env(var)
 
       on_exit(fn ->
@@ -39,5 +45,23 @@ defmodule Engram.RuntimeConfigWiringTest do
 
     System.delete_env("DEK_ROTATION_ENABLED")
     refute get_in(runtime(), [:engram, :dek_rotation_enabled])
+  end
+
+  test "runtime.exs reads the Qdrant keys per kind of call, and a blank one is unset" do
+    System.put_env("QDRANT_API_KEY", "shared")
+    System.put_env("QDRANT_API_KEY_POINTS", "points")
+    System.put_env("QDRANT_API_KEY_MANAGE", "manage")
+    engram = runtime()[:engram]
+    assert engram[:qdrant_api_key] == "shared"
+    assert engram[:qdrant_api_key_points] == "points"
+    assert engram[:qdrant_api_key_manage] == "manage"
+
+    System.put_env("QDRANT_API_KEY", "")
+    System.put_env("QDRANT_API_KEY_POINTS", "")
+    System.delete_env("QDRANT_API_KEY_MANAGE")
+    engram = runtime()[:engram]
+    refute Keyword.has_key?(engram, :qdrant_api_key)
+    refute Keyword.has_key?(engram, :qdrant_api_key_points)
+    refute Keyword.has_key?(engram, :qdrant_api_key_manage)
   end
 end

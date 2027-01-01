@@ -287,6 +287,40 @@ defmodule Engram.PromEx.QdrantCollectionTest do
     assert Agent.get(patches, & &1) == 0
   end
 
+  # A web node with no manage key (#2148) must leave the poller name to a node
+  # that can PATCH; holding it would freeze the limits for the whole cluster.
+  test "a node with no manage key publishes gauges and never takes the poller name",
+       %{bypass: bypass} do
+    test_pid = self()
+    ServiceConfig.put_override(:qdrant_api_key, nil)
+    ServiceConfig.put_override(:qdrant_api_key_points, "points")
+    ServiceConfig.put_override(:qdrant_reconcile_config, true)
+    stub_info(bypass)
+    # 1.19.2: the node would read /quotas and PATCH strict mode if it could.
+    Bypass.stub(bypass, "GET", "/", &json(&1, 200, %{version: "1.19.2"}))
+
+    Bypass.stub(bypass, "GET", "/collections/engram_notes/memory", fn conn ->
+      json(conn, 200, %{result: @memory})
+    end)
+
+    for {method, path} <- [
+          {"GET", "/quotas"},
+          {"GET", "/sys_metrics"},
+          {"PATCH", "/collections/engram_notes"}
+        ] do
+      Bypass.stub(bypass, method, path, fn conn ->
+        send(test_pid, {:manage_call, method, path})
+        json(conn, 403, %{status: %{error: "Forbidden"}})
+      end)
+    end
+
+    assert :ok = Plugin.execute_collection_metrics()
+
+    assert_receive {@collection_event, %{points: 447_012}, %{}}
+    refute_received {:manage_call, _, _}
+    assert :global.whereis_name({Plugin, :collection_poller}) == :undefined
+  end
+
   # Limits follow growth and resizes without a deploy: each tick recomputes
   # them from the reserve and PATCHes strict mode only when a value moved.
   test "keeps strict-mode limits in step with the volume, PATCHing only on change",
