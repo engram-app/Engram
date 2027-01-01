@@ -938,7 +938,6 @@
 730	test/engram/workers/finalize_revision_test.exs
 178	test/engram/workers/heal_key_aliases_test.exs
 2510	test/engram/workers/inactivity_cleanup_test.exs
-7	test/engram/workers/index_cap_maintenance_test.exs
 112	test/engram/workers/install_pings_pruner_test.exs
 290	test/engram/workers/legal_notice_dispatch_test.exs
 262	test/engram/workers/legal_notice_email_test.exs

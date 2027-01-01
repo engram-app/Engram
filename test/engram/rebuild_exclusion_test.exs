@@ -10,7 +10,6 @@ defmodule Engram.RebuildExclusionTest do
   alias Engram.ServiceConfig
 
   alias Engram.Workers.{
-    IndexCapMaintenance,
     RebuildDryRun,
     ReleaseRebuildHeld,
     RotateUserDek
@@ -157,11 +156,6 @@ defmodule Engram.RebuildExclusionTest do
 
       assert {:discard, :user_deleted} =
                perform_job(RotateUserDek, %{user_id: Ecto.UUID.generate()})
-    end
-
-    test "the recap cron is a no-op" do
-      on!()
-      assert :ok = perform_job(IndexCapMaintenance, %{})
     end
 
     # A held writer (`run_or_hold/2`; `RotateUserDek` is the one left now

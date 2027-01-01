@@ -37,7 +37,6 @@ defmodule Engram.ObanQueueConfigTest do
   # queue strands their jobs, a Paddle cancel among them. Move these, then
   # empty this list, in the release after `events` first ships.
   @moving_to_events [
-    Engram.Workers.IndexCapMaintenance,
     Engram.Workers.PaddleCancelSubscription,
     Engram.Workers.VaultDeletedEmail
   ]

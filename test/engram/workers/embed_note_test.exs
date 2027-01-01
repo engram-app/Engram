@@ -2026,7 +2026,6 @@ defmodule Engram.Workers.EmbedNoteTest do
       # #1509 (b): N deletes for one user queue no per-delete cap backfill
       # (the cap and its O(notes x cap) sweep were removed with #2004).
       for path <- gone, do: assert(:deleted = Notes.delete_note_reporting(user, vault, path))
-      refute_enqueued(worker: Engram.Workers.IndexCapMaintenance)
 
       assert :ok = perform_job(Engram.Workers.ReconcileEmbeddings, %{})
       refute_enqueued(worker: EmbedNote, args: %{"note_id" => empty.id})
