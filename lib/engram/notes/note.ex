@@ -54,8 +54,8 @@ defmodule Engram.Notes.Note do
     # `eff_created` (`EffectiveDates.stored/2`), derived in `changeset/2`
     # and read through the `EffectiveDates` index expressions. `eff_v` is the
     # `version` they were derived at: a row whose `version` moved past it
-    # (a write by a release without them) is recomputed by
-    # `Engram.DataMigrations.EffectiveDates`.
+    # (a write by a release without them) keeps the old dates until the
+    # next save.
     field :fm_updated, :integer
     field :fm_created_s, :integer
     field :eff_updated, :integer

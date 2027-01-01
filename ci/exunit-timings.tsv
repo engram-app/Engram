@@ -174,7 +174,6 @@
 4960	test/engram/data_case_node_state_test.exs
 192	test/engram/data_migrations/attachment_name_key_test.exs
 157	test/engram/data_migrations/crdt_state_seed_test.exs
-321	test/engram/data_migrations/effective_dates_test.exs
 818	test/engram/data_migrations/envelope_format_test.exs
 478	test/engram/data_migrations/folder_table_lock_test.exs
 3000	test/engram/data_migrations/folder_table_test.exs

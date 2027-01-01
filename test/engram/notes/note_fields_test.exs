@@ -175,6 +175,28 @@ defmodule Engram.Notes.NoteFieldsTest do
     refute attrs(note.id) == rows
   end
 
+  # A row whose stored dates lag its frontmatter (a release without these
+  # columns wrote it) gets them from the pass that writes its fields.
+  test "an index pass stamps the effective dates it read", %{user: user, vault: vault} do
+    {note, user} = index!(user, vault, @full)
+    up = DateTime.to_unix(~U[2026-04-01 10:00:00Z])
+
+    stored = from(n in Engram.Notes.Note, where: n.id == ^note.id)
+
+    Repo.with_tenant!(user.id, fn ->
+      Repo.update_all(where(stored, [n], n.kind == "note"), set: [fm_updated: 5, eff_updated: 5])
+      Repo.delete_all(from(a in NoteAttr, where: a.note_id == ^note.id))
+    end)
+
+    {:ok, note} = Crypto.maybe_decrypt_note_fields(note, user)
+    {:ok, prepared} = Indexing.prepare_index(note, vault, user)
+    {:ok, _} = Indexing.commit_index(prepared)
+
+    assert Repo.with_tenant!(user.id, fn ->
+             Repo.one!(select(stored, [n], {n.fm_updated, n.eff_updated}))
+           end) == {up, up}
+  end
+
   test "named fields land in note_attrs under their reserved ids", %{user: user, vault: vault} do
     {note, user} = index!(user, vault, @full)
     {:ok, fk} = Crypto.dek_filter_key(user)

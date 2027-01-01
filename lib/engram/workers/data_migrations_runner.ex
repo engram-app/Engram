@@ -41,7 +41,6 @@ defmodule Engram.Workers.DataMigrationsRunner do
     Engram.DataMigrations.FolderTable,
     Engram.DataMigrations.KeyAliases,
     Engram.DataMigrations.PersonOriginBackfill,
-    Engram.DataMigrations.EffectiveDates,
     Engram.DataMigrations.NameTerms,
     Engram.DataMigrations.NoteName,
     Engram.DataMigrations.AttachmentNameKey,

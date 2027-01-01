@@ -7,10 +7,8 @@ defmodule Engram.DataMigrations.ProgressLogTest do
   """
   use Engram.DataCase, async: false
 
-  import Ecto.Query
-
   alias Engram.Backfill.IdWindows
-  alias Engram.DataMigrations.EffectiveDates
+  alias Engram.DataMigrations.NoteNameKey
   alias Engram.Notes
   alias Engram.Test.LogCapture
 
@@ -67,21 +65,21 @@ defmodule Engram.DataMigrations.ProgressLogTest do
         n = note!(ctx, p)
 
         Repo.with_tenant!(ctx.user.id, fn ->
-          Repo.update_all(from(x in Notes.Note, where: x.id == ^n.id), set: [eff_v: nil])
+          Repo.query!("UPDATE notes SET name_key = NULL WHERE id = $1", [Ecto.UUID.dump!(n.id)])
         end)
       end
 
       {:more, events} =
-        LogCapture.with_events(fn -> DataMigrationsRunner.run(EffectiveDates) end)
+        LogCapture.with_events(fn -> DataMigrationsRunner.run(NoteNameKey) end)
 
       meta = summary(events)
-      assert meta[:migration] == "note_effective_dates"
+      assert meta[:migration] == "note_name_key"
       assert meta[:version] == 1
       assert meta[:result] == :more
       assert meta[:fixed] == 2
       assert meta[:left] == false
       assert meta[:hit_budget] == false
-      assert meta[:walks] =~ "note_effective_dates fixed=2 left=false"
+      assert meta[:walks] =~ "note_name_key fixed=2 left=false"
     end
 
     test "a guard makes the result :blocked" do
@@ -104,10 +102,10 @@ defmodule Engram.DataMigrations.ProgressLogTest do
     end
 
     test "a migration that is already done logs nothing" do
-      :ok = Engram.DataMigrations.mark_done(EffectiveDates.name(), EffectiveDates.version())
+      :ok = Engram.DataMigrations.mark_done(NoteNameKey.name(), NoteNameKey.version())
 
       {:skipped, events} =
-        LogCapture.with_events(fn -> DataMigrationsRunner.run(EffectiveDates) end)
+        LogCapture.with_events(fn -> DataMigrationsRunner.run(NoteNameKey) end)
 
       refute Enum.any?(events, &(IO.chardata_to_string(message(&1)) == "data migration pass"))
     end
