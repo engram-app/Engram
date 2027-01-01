@@ -683,7 +683,9 @@ defmodule Engram.Workers.BodyRepairRunTest do
       :telemetry.attach("typing-during-undo", [:engram, :repo, :query], type, nil)
       on_exit(fn -> :telemetry.detach("typing-during-undo") end)
 
-      assert outcome!("undo", HMAC.hash_id(id)) == "not_confirmed"
+      # `changed_since` when the room saves itself during the undo: the retry
+      # then reads the typed text.
+      assert outcome!("undo", HMAC.hash_id(id)) in ["not_confirmed", "changed_since"]
       assert Process.get(:typed)
       CrdtRegistry.terminate_room(id)
       assert CrdtBridge.project(whole_doc!(u, v, id), "a.md") =~ "typed "
