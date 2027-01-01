@@ -304,6 +304,21 @@ defmodule Engram.Vector.QdrantReconcileTest do
                ~s|kubelet_volume_stats_used_bytes{persistentvolumeclaim="qdrant-storage-0"} 4\n|
              ) == nil
     end
+
+    # `/sys_metrics` lists every server of a cluster. The fuller one refuses
+    # writes first, wherever it stands in the list.
+    test "parse_volume_stats of two servers is the fullest one" do
+      volume = fn n, used ->
+        """
+        kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="qdrant-storage-qdrant-#{n}"} 8e+09
+        kubelet_volume_stats_used_bytes{persistentvolumeclaim="qdrant-storage-qdrant-#{n}"} #{used}
+        """
+      end
+
+      full = %{used: 7_000_000_000, capacity: 8_000_000_000}
+      assert Qdrant.parse_volume_stats(volume.(0, "7e+09") <> volume.(1, "1e+09")) == full
+      assert Qdrant.parse_volume_stats(volume.(0, "1e+09") <> volume.(1, "7e+09")) == full
+    end
   end
 
   # The per-tenant graph follows LEGACY_FILTER_FIELDS: on (the default) a

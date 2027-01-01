@@ -64,6 +64,7 @@ defmodule Engram.Vector.QdrantEnsureCollectionMemoTest do
 
   test "a failure is NOT memoised — the next caller retries", %{bypass: bypass} do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
+    Bypass.stub(bypass, "GET", "/collections/flaky_col", &Plug.Conn.send_resp(&1, 500, "{}"))
 
     Bypass.stub(bypass, "PUT", "/collections/flaky_col", fn conn ->
       n = Agent.get_and_update(counter, fn n -> {n + 1, n + 1} end)

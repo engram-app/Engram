@@ -1,0 +1,88 @@
+name: qdrant-pair
+
+# Proof that two small Qdrant servers holding two copies keep search and writes
+# up while one is stopped or killed, and what searches cost on them next to one
+# larger server. Steps and limits: the docstring of e2e/load/qdrant_pair.py.
+# Synthetic vectors, no embedding calls, no shared Qdrant.
+#
+# Not a required check. By hand it starts from Actions, which works only once
+# this file is on main. Before that (and whenever the proof changes) a pull
+# request touching these files runs it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      points:
+        description: Points to load (loading stops after load_minutes)
+        type: string
+        default: "1550000"
+      load_minutes:
+        type: string
+        default: "14"
+      rates:
+        description: Searches per second to measure, space separated
+        type: string
+        default: "2 8"
+  pull_request:
+    paths:
+      - .github/workflows/qdrant-pair.yml
+      - e2e/load/qdrant_pair.py
+      - test/support/fixtures/qdrant/prod_layout.json
+
+concurrency:
+  group: qdrant-pair
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    # A fork's code never runs on our runners through this workflow.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # heavy: binary quantization needs AVX2, and the three servers 8 GB.
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 45
+    env:
+      CI_QDRANT_IMAGE: qdrant/qdrant:v1.19.2
+    steps:
+      - name: Reset sparse-checkout leaked from cross-repo jobs
+        run: |
+          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
+            echo "::warning::Sparse-checkout leak detected, removing .git for fresh clone"
+            rm -rf .git
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+
+      - name: AVX2 and free disk
+        run: |
+          ci/bin/require-avx2
+          df -h "$HOME" | tail -1
+
+      # Inputs reach the shell through env: and are checked, never pasted in.
+      - name: Two servers, one of them down
+        env:
+          POINTS: ${{ inputs.points || '1550000' }}
+          LOAD_MINUTES: ${{ inputs.load_minutes || '14' }}
+          RATES: ${{ inputs.rates || '2 8' }}
+        run: |
+          [[ "$POINTS" =~ ^[0-9]+$ ]] || { echo "::error::points must be a number"; exit 1; }
+          [[ "$LOAD_MINUTES" =~ ^[0-9]+$ ]] || { echo "::error::load_minutes must be a number"; exit 1; }
+          [[ "$RATES" =~ ^[0-9]+(\ [0-9]+)*$ ]] || { echo "::error::rates must be numbers"; exit 1; }
+          read -ra rates <<<"$RATES"
+          python3 e2e/load/qdrant_pair.py --points "$POINTS" --load-minutes "$LOAD_MINUTES" \
+            --rates "${rates[@]}" --out qdrant-pair.md
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f qdrant-pair.md ]; then cat qdrant-pair.md >> "$GITHUB_STEP_SUMMARY"; rm qdrant-pair.md; fi
+
+      - name: Remove the containers
+        if: always()
+        run: |
+          docker ps -aq --filter "name=qdrant-pair-$GITHUB_RUN_ID-" | xargs -r docker rm -f -v
+          docker network rm "qdrant-pair-$GITHUB_RUN_ID" 2>/dev/null || true
