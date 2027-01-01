@@ -19,6 +19,11 @@ with what the app sends. Steps:
 
 Not covered: Qdrant Cloud's load balancer. The client here takes the servers in
 turn and, like the app, tries once more when a connection is refused or closed.
+It is harsher than a load balancer when a server goes (it keeps sending there)
+and like one with a readiness check when it returns: nothing until /readyz says
+200. Before that a server answers searches with 500, which the report shows. If
+Cloud sends traffic that early, searches fail there: the plan's live restart
+(engram-infra#2726) has to show it.
 """
 
 from __future__ import annotations
@@ -31,11 +36,13 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -128,6 +135,14 @@ def percentile(values: list[float], q: float) -> float:
     )
 
 
+def tally(answers) -> str:
+    """Every kind of answer with its count. Timings differ per answer, so they go."""
+    kinds = Counter()
+    for answer, times in Counter(answers).items():
+        kinds[re.sub(r"'time': [\d.e-]+", "", answer)[:160]] += times
+    return "; ".join(f"{times}x {kind}" for kind, times in kinds.most_common()) or "none"
+
+
 # --- HTTP -------------------------------------------------------------------
 
 
@@ -137,6 +152,7 @@ class Node:
     def __init__(self, name: str, port: int):
         self.name, self.port = name, port
         self.label = name.split("-", 3)[-1]  # "pair-1" of "qdrant-pair-<run>-pair-1"
+        self.starting = False  # started again, /readyz not 200 yet
         self._local = threading.local()
 
     def call(self, method: str, path: str, body: object = None, timeout: float = 60):
@@ -181,15 +197,21 @@ class Client:
         self.nodes = nodes
         self._turn = itertools.count()
 
-    def _next(self) -> Node:
-        return self.nodes[next(self._turn) % len(self.nodes)]
+    def _servers(self):
+        """One request's servers, attempt by attempt. Its own sequence: on a
+        counter shared with other threads, their requests can take every turn of
+        the running server and leave each retry to the one that is down."""
+        for turn in itertools.count(next(self._turn)):
+            ready = [node for node in self.nodes if not node.starting]
+            yield ready[turn % len(ready)]
 
     def search(self, body: str) -> str | None:
         """None, or why the search failed."""
         path = f"/collections/{COL}/points/query?timeout={SEARCH_TIMEOUT - 1}"
-        for attempt in range(SEARCH_ATTEMPTS):
+        servers = self._servers()
+        for _ in range(SEARCH_ATTEMPTS):
             try:
-                status, answer = self._next().call("POST", path, body, SEARCH_TIMEOUT)
+                status, answer = next(servers).call("POST", path, body, SEARCH_TIMEOUT)
             except ConnectionError as error:
                 failure = repr(error)
                 continue
@@ -203,9 +225,10 @@ class Client:
     ) -> tuple[str | None, int]:
         """(None or why it failed, attempts), waited for like the app's writes."""
         failure = None
+        servers = self._servers()
         for attempt in range(1, WRITE_ATTEMPTS + 1):
             try:
-                status, answer = self._next().call(method, path, body, WRITE_TIMEOUT)
+                status, answer = next(servers).call(method, path, body, WRITE_TIMEOUT)
                 if status == 200:
                     return None, attempt
                 failure = f"{status} {str(answer)[:200]}"
@@ -268,16 +291,18 @@ class Stack:
         self.wait_ready(node)
         return node
 
-    def wait_ready(self, node: Node) -> float:
+    def wait_ready(self, node: Node, ready=None) -> float:
         # A restart publishes another host port.
         node.port = int(sh("docker", "port", node.name, "6333/tcp").split(":")[-1])
         return wait_for(
             f"{node.name} ready",
-            lambda: node.call("GET", "/readyz", timeout=3)[0] == 200,
+            ready or (lambda: node.call("GET", "/readyz", timeout=3)[0] == 200),
             240,
         )
 
-    def restart(self, node: Node) -> float:
+    def restart(self, node: Node) -> tuple[float, Counter]:
+        """Seconds until ready, and what it answered to searches before that."""
+        node.starting = True
         for attempt in range(5):
             try:
                 sh("docker", "start", node.name)
@@ -286,7 +311,19 @@ class Stack:
                 if attempt == 4:
                     raise
                 time.sleep(1)
-        return self.wait_ready(node)
+        early, direct = Counter(), Client([Node(node.name, 0)])
+        body = search_body(random.Random(5))
+
+        def ready() -> bool:
+            if node.call("GET", "/readyz", timeout=3)[0] == 200:
+                return True
+            direct.nodes[0].port = node.port
+            early[direct.search(body) or "200"] += 1
+            return False
+
+        took = self.wait_ready(node, ready)
+        node.starting = False
+        return took, early
 
     def cpus(self, node: Node, cpus: str) -> None:
         sh("docker", "update", "--cpus", cpus, node.name)
@@ -677,7 +714,11 @@ def outage(
     if how == "stop":
         cluster_changes(other, report)
     down_for = time.monotonic() - went_down
-    ready = stack.restart(down)
+    ready, early = stack.restart(down)
+    report.fact(
+        f"{label}: searches sent to it before it said ready",
+        f"ready after {ready:.0f} s; {tally(early)}",
+    )
     # Right after its start the cluster can still list the returned copy as
     # active though it misses writes, so wait for the points themselves too.
     missed = set().union(*(set(w.written) for w in writers))
@@ -701,14 +742,14 @@ def outage(
     failures = searches["failures"]
     report.check(
         searches["times"] and not failures, f"{label}: no search failed",
-        f"{len(searches['times'])} searches, {len(failures)} failed {failures[:2]}, "
+        f"{len(searches['times'])} searches, {len(failures)} failed {tally(failures)}, "
         f"p95 {percentile(searches['times'], 95):.0f} ms, slowest {max(searches['times']):.0f} ms",
     )  # fmt: skip
     write_failures = [failure for writer in writers for failure in writer.failures]
     report.check(
         acked_down > 0 and not write_failures, f"{label}: no write lost",
         f"{acked_down} batches while down, {sum(w.retried for w in writers)} needed a retry, "
-        f"slowest {max(w.slowest for w in writers):.0f} s, {len(write_failures)} failed {write_failures[:2]}",
+        f"slowest {max(w.slowest for w in writers):.0f} s, {len(write_failures)} failed {tally(write_failures)}",
     )  # fmt: skip
 
     written = set().union(*(w.written for w in writers))

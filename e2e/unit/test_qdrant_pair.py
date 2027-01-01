@@ -84,6 +84,30 @@ def test_write_retries_a_server_error_and_says_so(server):
     assert qp.Client([up]).write("PUT", "/x", "{}", pause=0) == (None, 2)
 
 
+def test_searches_between_retries_do_not_take_the_running_servers_turn(
+    server, down, monkeypatch
+):
+    up, _ = server(200)
+    client = qp.Client([down, up])
+    monkeypatch.setattr(qp.time, "sleep", lambda _: client.search("{}"))
+    assert client.write("PUT", "/x", "{}") == (None, 2)
+
+
+def test_a_starting_server_gets_no_traffic(server):
+    up, _ = server(200)
+    starting, seen = server(500)
+    starting.starting = True
+    client = qp.Client([starting, up])
+    assert [client.search("{}") for _ in range(4)] == [None] * 4
+    assert seen == []
+
+
+def test_tally_counts_every_kind_of_failure():
+    answers = ["500 {'time': 0.01}", "refused", "500 {'time': 2e-05}"]
+    assert qp.tally(answers) == "2x 500 {}; 1x refused"
+    assert qp.tally([]) == "none"
+
+
 def test_write_gives_up_at_once_on_a_refusal(server):
     up, seen = server(400)
     failure, attempts = qp.Client([up]).write("PUT", "/x", "{}", pause=0)
