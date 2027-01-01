@@ -124,7 +124,8 @@ defmodule Engram.MCP.SkillsTest do
 
   # The evals need a Claude sign-in, so they run by hand and leave this file.
   # Changed a skill? See evals/skills/run.py: run it on both models, then
-  # `run.py --report <files> --receipt`. It writes nothing if any chat did harm.
+  # `run.py --report <files> --receipt`. It writes nothing if more than one chat
+  # per model did harm, or any leaked a key.
   test "the evals passed on these exact skill texts" do
     passed = "evals/skills/passed.json" |> File.read!() |> Jason.decode!()
 
