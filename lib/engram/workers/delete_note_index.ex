@@ -2,6 +2,11 @@ defmodule Engram.Workers.DeleteNoteIndex do
   @moduledoc """
   Oban worker: deletes Qdrant points and DB chunks for a soft-deleted note.
 
+  While `trashed_vectors_keep_hours` is set (`Engram.Indexing.TrashedVectors`)
+  a note still inside that wait loses only its links, name terms and keyword
+  docs here; `Engram.Workers.PurgeTrashedVectors` removes the rest later. A
+  note past the wait (an `OrphanSweep` re-enqueue) loses everything here.
+
   Enqueued from `Notes.delete_note/3`. Args carry `path_hmac` (base64), not
   plaintext `path` — see encryption tier-3 audit T3.2 / H3. Plaintext in
   `oban_jobs.args` JSONB defeats Phase B at-rest encryption for the
@@ -15,16 +20,20 @@ defmodule Engram.Workers.DeleteNoteIndex do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Indexing
+  alias Engram.Indexing.TrashedVectors
   alias Engram.Links
   alias Engram.Logger.Metadata
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.Vector.Qdrant
+  alias Engram.Workers.PurgeTrashedVectors
   alias Engram.Workers.TrashPurgeOwner
 
   require Logger
 
   @max_snoozes 20
+  # A node reads its flags within seconds of booting.
+  @unsettled_snooze_s 5
 
   @doc """
   The job for a trashed `note` (anything with `:id`, `:user_id`, `:vault_id`
@@ -81,7 +90,10 @@ defmodule Engram.Workers.DeleteNoteIndex do
         #
         # This check is unlocked; `trashed_only: true` re-checks under the
         # note's row lock before the chunk rows go (`Indexing.delete_note_index/2`).
-        if live?(user_id, note_id), do: :ok, else: unlink_then_delete_index(note, meta)
+        case trashed_at(user_id, note_id) do
+          :live -> :ok
+          deleted_at -> remove(note, deleted_at, meta)
+        end
 
       :error ->
         {:discard, "invalid path_hmac base64 for note_id=#{note_id}"}
@@ -100,6 +112,23 @@ defmodule Engram.Workers.DeleteNoteIndex do
     {:discard, "T3.2 legacy or malformed args (keys=#{inspect(Map.keys(args))})"}
   end
 
+  # `deleted_at` is nil for a note whose row is gone.
+  defp remove(note, deleted_at, meta) do
+    cond do
+      not TrashedVectors.settled?() -> {:snooze, @unsettled_snooze_s}
+      deleted_at != nil and TrashedVectors.keep?(deleted_at) -> unlink_then_keep_vectors(note)
+      true -> unlink_then_delete_index(note, meta)
+    end
+  end
+
+  # Postgres only. The purge is armed before the keyword docs go, so no failure
+  # leaves the vectors with nobody to remove them.
+  defp unlink_then_keep_vectors(note) do
+    :ok = unlink(note)
+    :ok = PurgeTrashedVectors.arm(note.user_id)
+    Indexing.unlist_trashed_note(note)
+  end
+
   # A failed Qdrant delete is returned (or, for an outage, snoozed) so Oban
   # retries it (#1608). Discarding
   # it left both the rows and the points, and the deleted note kept answering
@@ -109,13 +138,8 @@ defmodule Engram.Workers.DeleteNoteIndex do
   # delete, a brief Qdrant 5xx would burn all three attempts and the note would
   # keep its outgoing edges forever, since nothing re-enqueues this job. Each
   # step here is idempotent, so a retry repeating them is free.
-  defp unlink_then_delete_index(%{id: note_id, user_id: user_id} = note, meta) do
-    # #591 — the note is gone: drop its outgoing edges.
-    :ok = Links.on_note_soft_deleted(user_id, note_id)
-    # S1: its name terms go too (Postgres only).
-    :ok = Engram.Search.NameTerms.on_note_deleted(user_id, note_id)
-    # The owner's trash purge, for when this note expires.
-    :ok = TrashPurgeOwner.arm(user_id)
+  defp unlink_then_delete_index(%{id: note_id} = note, meta) do
+    :ok = unlink(note)
 
     # Strict mode never refuses a delete; mapped anyway so a refusal is a
     # snooze here like on every other Qdrant writer. An outage snoozes too:
@@ -134,6 +158,15 @@ defmodule Engram.Workers.DeleteNoteIndex do
       other ->
         other
     end
+  end
+
+  defp unlink(%{id: note_id, user_id: user_id}) do
+    # #591: the note is gone, drop its outgoing edges.
+    :ok = Links.on_note_soft_deleted(user_id, note_id)
+    # S1: its name terms go too (Postgres only).
+    :ok = Engram.Search.NameTerms.on_note_deleted(user_id, note_id)
+    # The owner's trash purge, for when this note expires.
+    TrashPurgeOwner.arm(user_id)
   end
 
   @doc "Snoozes a job may spend waiting out a Qdrant outage (~20 to 30 min)."
@@ -165,14 +198,14 @@ defmodule Engram.Workers.DeleteNoteIndex do
     end
   end
 
-  defp live?(user_id, note_id) do
-    {:ok, live?} =
-      Repo.with_tenant(user_id, fn ->
-        Repo.exists?(
-          from(n in Note, where: n.id == ^note_id and n.kind == "note" and is_nil(n.deleted_at))
-        )
-      end)
+  # `:live`, when the note was trashed, or nil (no such note).
+  defp trashed_at(user_id, note_id) do
+    note = from(n in Note, where: n.id == ^note_id and n.kind == "note", select: {n.deleted_at})
 
-    live?
+    case Repo.with_tenant!(user_id, fn -> Repo.one(note) end) do
+      {nil} -> :live
+      {deleted_at} -> deleted_at
+      nil -> nil
+    end
   end
 end

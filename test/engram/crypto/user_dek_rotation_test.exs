@@ -2304,6 +2304,17 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       assert raw.chunker_version == 1, "a trashed note gets no rebuild"
       refute_enqueued(worker: Engram.Workers.EmbedNote)
+
+      # Its row stays while the note waits in the trash, and a restore must
+      # not reuse the point just deleted.
+      assert [{^bad, nil}] =
+               Repo.all(
+                 from(p in Engram.Notes.ChunkPoint,
+                   where: p.note_id == ^note.id,
+                   select: {p.point_id, p.context_hmac}
+                 ),
+                 skip_tenant_check: true
+               )
     end
 
     # The heal can now run concurrently with the text sweep (both start at the

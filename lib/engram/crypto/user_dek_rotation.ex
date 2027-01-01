@@ -1940,6 +1940,12 @@ defmodule Engram.Crypto.UserDekRotation do
     # A failed delete leaves the orphan for the next rotation; it is never
     # read (no row names it), so it costs nothing until then.
     if orphans != [] and :ok == Indexing.delete_points(user_id, orphans) do
+      # A trashed note can still have rows naming them
+      # (`Engram.Indexing.TrashedVectors`): its restore must not reuse a point
+      # that is gone.
+      {:ok, _} =
+        Repo.with_tenant(user_id, fn -> ChunkRows.clear_fingerprints!({:points, orphans}) end)
+
       :telemetry.execute(
         [:engram, :crypto, :rotate, :dek, :row_failed],
         %{count: length(orphans)},

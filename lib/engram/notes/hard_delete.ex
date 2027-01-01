@@ -174,8 +174,8 @@ defmodule Engram.Notes.HardDelete do
   Raises, with nothing stripped, if any note's strip raises.
 
   Only notes that still have `chunk_points` rows get an index delete:
-  `Engram.Workers.DeleteNoteIndex` ran when the note was trashed, and drops
-  those rows only after its Qdrant deletes succeeded.
+  those rows go only after the note's points did, when it was trashed or
+  after its wait (`Engram.Indexing.TrashedVectors`): no rows, no points.
   """
   @spec strip_batch(Ecto.UUID.t(), [map()], DateTime.t()) ::
           {[Ecto.UUID.t()], [{map(), term()}]}

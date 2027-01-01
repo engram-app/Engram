@@ -378,6 +378,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, NO undo: the order and its confirmation.
     dense_vector_drop: :vector_drop_order,
     dense_vector_drop_confirm: :vector_drop_confirm,
+    # Hours a trashed note keeps its vectors, so a restore embeds nothing
+    # (`Engram.Indexing.TrashedVectors`). Default 0: they go with the delete. At
+    # most 27 days: the trash purge (28 days) deletes them note by note.
+    trashed_vectors_keep_hours: {:integer, 0..648},
     # Points that hold no vector (`Engram.Indexing.EmptyPoints`), flags-only,
     # default OFF: stop writing them; count, then with the confirmation
     # delete, the stored ones (`Engram.Workers.PurgeEmptyPoints`).
@@ -561,6 +565,8 @@ defmodule Engram.ServiceConfig.Overrides do
     dense4_create: :db_fallback,
     dense4_shadow: :db_fallback,
     dense4_check: :db_fallback,
+    # A reviewed flags PR on prod and staging, a DB row on self-host.
+    trashed_vectors_keep_hours: :db_fallback,
     dense_vector_drop: :flags_only,
     dense_vector_drop_confirm: :flags_only,
     empty_point_skip: :flags_only,
