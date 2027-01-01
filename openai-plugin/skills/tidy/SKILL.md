@@ -1,11 +1,13 @@
 ---
 name: tidy
-description: Checks the notes in one folder against its index and fixes the ones the user picks, such as names, tags, properties and notes in the wrong place. Use when the user asks to tidy, clean up, sort or standardize a folder or a group of notes.
+description: Cleans up notes that already exist, and changes only what the user picks: names, tags, properties, notes in the wrong place, and two notes on the same thing. Use when the user asks to tidy, clean up, sort out or standardize notes or a folder, or to merge or combine notes, or says they have duplicates.
 ---
 
 # Tidy a folder
 
 One folder at a time. Change nothing the user has not picked.
+
+For two or more notes on the same thing, go straight to "Merge notes" below.
 
 ## 1. Find the rules
 
@@ -43,8 +45,15 @@ If many notes break the same rule, the rule may be wrong. Offer to change the in
 
 - To respell a tag, give the note's full new list of tags in `set`.
 - Do one note first and show the result. Then do the rest in small groups.
-- Two notes on the same thing: show both and ask which one stays. Read both in full, following `next_cursor`. Add what only the other one says, text and properties, to the one that stays. Show the result, then ask before you delete the other with `delete_item`. Point links to it at the one that stays: `include_links` lists them.
 - Never drop or rewrite the user's text to make a note fit.
+
+## Merge notes
+
+"Sort that out" is not a yes to a delete. Stop and ask at both points, even when the answer looks clear.
+
+1. Read both in full, following `next_cursor`. Tell the user what only one of them says and where they disagree, and **ask which one stays**. Change nothing yet.
+2. Add what only the other one says, text and properties, to the one that stays. Show the result, and **ask before you delete** the other with `delete_item`.
+3. Point links to the deleted note at the one that stays. `include_links` lists them.
 
 ## 5. Report
 
