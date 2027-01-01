@@ -26,7 +26,7 @@ from helpers.billing import grant_test_plan, set_limit
 from helpers.clerk import ClerkClient, e2e_email
 from helpers.clerk_auth import provision_clerk_user
 from helpers.crypto_probe import (
-    latest_note_path_hmac,
+    latest_note_id,
     wait_for_chunks_committed,
     wait_for_qdrant_indexed,
 )
@@ -253,9 +253,9 @@ def test_mcp_search_spans_all_vaults_by_default(vault_setup):
     # Both seeded notes must be embedded before a semantic search can find them.
     # Chunk rows commit AFTER the Qdrant upsert and search rehydrates from them.
     for vid in (vault_a_id, vault_b_id):
-        path_hmac = latest_note_path_hmac(vid)
-        wait_for_qdrant_indexed(vid, path_hmac)
-        wait_for_chunks_committed(vid, path_hmac, timeout=90)
+        note_id = latest_note_id(vid)
+        wait_for_qdrant_indexed(vid, note_id)
+        wait_for_chunks_committed(vid, note_id, timeout=90)
 
     resp, status = api.mcp_call("search_notes", {"query": "Secret"})
     assert status == 200
@@ -272,7 +272,7 @@ def test_mcp_search_scoped_to_vault_id_excludes_others(vault_setup):
     vault_a_id = vault_setup["vault_a_id"]
     vault_b_id = vault_setup["vault_b_id"]
 
-    wait_for_qdrant_indexed(vault_a_id, latest_note_path_hmac(vault_a_id))
+    wait_for_qdrant_indexed(vault_a_id, latest_note_id(vault_a_id))
 
     resp, status = api.mcp_call("search_notes", {"query": "Secret", "vault_id": vault_a_id})
     assert status == 200

@@ -26,8 +26,7 @@ import time
 from helpers.crypto_probe import (
     db_now,
     index_jobs_since,
-    latest_note_path_hmac,
-    note_id_for,
+    latest_note_id,
     qdrant_point_ids,
     wait_for_chunks_committed,
     wait_for_qdrant_indexed,
@@ -58,7 +57,7 @@ class TestRenameSearchZeroQdrantWrites:
         query = f"zzrenamefingerprint{ts}"
 
         # 1. Seed one note in the source folder and let the embed worker land
-        #    it in Qdrant under the old path_hmac.
+        #    it in Qdrant.
         resp = client.session.post(
             f"{API_URL}/notes",
             json={
@@ -70,14 +69,12 @@ class TestRenameSearchZeroQdrantWrites:
         )
         assert resp.ok, f"upsert {old_path} failed: {resp.status_code} {resp.text[:300]}"
 
-        old_path_hmac = latest_note_path_hmac(vault_id)
-        wait_for_qdrant_indexed(vault_id, old_path_hmac, old_path)
+        note_id = latest_note_id(vault_id)
+        wait_for_qdrant_indexed(vault_id, note_id, old_path)
         # Search rehydrates hits from chunk rows, which commit AFTER the
         # Qdrant upsert; a hit with no row yet is dropped.
-        wait_for_chunks_committed(vault_id, old_path_hmac, old_path, timeout=90)
+        wait_for_chunks_committed(vault_id, note_id, old_path, timeout=90)
 
-        note_id = note_id_for(vault_id, old_path_hmac)
-        assert note_id, f"no note row for {old_path!r}"
         points_before = qdrant_point_ids(vault_id, note_id)
         assert points_before, f"no Qdrant points for {old_path!r}"
 
@@ -88,8 +85,7 @@ class TestRenameSearchZeroQdrantWrites:
             f"got {[r.get('path') for r in before]}"
         )
 
-        # 2. Rename the folder. This repoints the note row (new path_hmac /
-        #    folder_hmac): no re-embed, no Qdrant write.
+        # 2. Rename the folder: no re-embed, no Qdrant write.
         renamed_at = db_now()
         status = client.rename_folder(src_folder, dst_folder)
         assert status == 200, f"rename_folder returned {status}"
