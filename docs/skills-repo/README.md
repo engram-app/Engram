@@ -21,7 +21,7 @@ You need an [Engram](https://engram.page) account. Add the plugin, connect **Eng
 
 ## What it can reach
 
-- **Your Engram notes.** Claude searches, reads, writes, moves and deletes notes through `https://mcp.engram.page`, in the vaults you allow when you sign in. Deleted notes go to a trash you can restore from for a limited time.
+- **Your Engram notes.** Claude searches, reads, writes, moves and deletes notes, and adds files you choose to upload, through `https://mcp.engram.page`, in the vaults you allow when you sign in. Deleted notes go to a trash you can restore from for a limited time.
 - **Skill files on your computer, only with `bring-skills-in`.** When you ask for it, and the app can read local files, Claude looks in skill folders such as `~/.claude/skills`. It shows you a list and copies only the ones you pick to your Engram account. The skill tells Claude to leave passwords and keys out.
 - **The Engram team, only for feedback.** When you ask, or an Engram tool fell short, Claude can send us a short message. It is told never to include your notes or personal data.
 

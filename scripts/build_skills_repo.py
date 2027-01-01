@@ -3,8 +3,8 @@
 
     python3 scripts/build_skills_repo.py OUT
 
-Everything comes from openai-plugin/, so each app gets the same skills, server
-address and version. README.md is also the text of the listing in Claude's directory.
+Everything comes from openai-plugin/, so each app gets the same skills and server
+address. README.md is also the text of the listing in Claude's directory.
 """
 
 import json
@@ -25,11 +25,13 @@ def read_listing():
 
 
 def manifest():
+    # No `version`: Claude then takes the commit as the version, so every change
+    # reaches the people who installed it. A pinned one holds them on the old copy.
     listing, interface = read_listing()
     return {
         "name": NAME,
         "displayName": interface["displayName"],
-        **{key: listing[key] for key in ("version", "description", "author", "homepage")},
+        **{key: listing[key] for key in ("description", "author", "homepage")},
         "repository": "https://github.com/engram-app/skills",
         "privacyPolicyUrl": interface["privacyPolicyURL"],
         "keywords": listing["keywords"],

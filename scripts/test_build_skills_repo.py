@@ -17,7 +17,8 @@ class SkillsRepo(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.out = Path(temp.name)
         (self.out / "skills/gone").mkdir(parents=True)
-        (self.out / ".github").mkdir()
+        for kept in (".git", ".github"):
+            (self.out / kept).mkdir()
         build(self.out)
 
     def json(self, path):
@@ -27,14 +28,14 @@ class SkillsRepo(unittest.TestCase):
         files = lambda top: {p.relative_to(top): p.read_bytes() for p in top.rglob("*") if p.is_file()}
         self.assertEqual(files(self.out / "skills"), files(SOURCE / "skills"))
         self.assertFalse((self.out / "skills/gone").exists())
-        self.assertTrue((self.out / ".github").exists())
+        self.assertTrue((self.out / ".git").exists() and (self.out / ".github").exists())
 
     def test_the_manifest_has_what_the_directory_needs(self):
         manifest = self.json(".claude-plugin/plugin.json")
         self.assertRegex(manifest["name"], r"^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$")
         self.assertNotEqual(manifest["name"], "engram")
         self.assertTrue(manifest["description"] and manifest["author"]["name"])
-        self.assertEqual(manifest["version"], json.loads((SOURCE / "plugin.json").read_text())["version"])
+        self.assertNotIn("version", manifest)
         self.assertTrue((self.out / "LICENSE").exists())
         icon = (self.out / ".claude-plugin/icon.png").read_bytes()
         width, height = struct.unpack(">II", icon[16:24])
