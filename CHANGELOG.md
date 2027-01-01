@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.140.1](https://github.com/engram-app/Engram/compare/0.140.0...0.140.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* convert a note's doc when its type changes ([#3500](https://github.com/engram-app/Engram/issues/3500)) ([583f291](https://github.com/engram-app/Engram/commit/583f2912d8a61a66ccfead18c1806ba15d40781c))
+
 ## [0.140.0](https://github.com/engram-app/Engram/compare/0.139.1...0.140.0) (2026-12-31)
 
 
