@@ -32,6 +32,11 @@ defmodule Engram.Notes.CrdtBridge do
   # be dropped). emit/3 consults this map for verbatim re-render.
   @raw_frontmatter_name "frontmatter_raw"
   @order_name "frontmatter_order"
+  # Which half of a retyped doc is the note's text (`convert_doc/4`). Its own
+  # root, never `canvas_meta` (a client writes that into the file): clients
+  # read shared types by name and ignore this one.
+  @retyped_name "engram_retyped"
+  @retyped_key "now"
   @doc_schema_version 2
 
   @doc "The shared Y.Text key holding note body content."
@@ -566,6 +571,95 @@ defmodule Engram.Notes.CrdtBridge do
       {:ok, %{state: encoded, text: merged_text(ingested, doc, incoming, opts), doc: doc}}
     else
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Puts `incoming`, the note's whole text, into `doc` (snapshot plus tail) in
+  the shape `opts` name (`merge_opts/1`), for a note renamed from the other
+  shape, `from`: a canvas to a text file or back (#3492). Returns what
+  `merge_plaintext_into_doc/3` does.
+
+  The half of the old shape is left as it is: a plugin that still shows the
+  note under its old type would write an emptied half over the file. So a doc
+  can hold two texts, and a mark says which one is the note's
+  (`converted_to/1`), with `hash` of its text at this moment.
+
+  That hash is what makes a rename back safe. If the half being left still says
+  what it said when it was made from the other half, nobody edited it, and the
+  other half is taken as it stands: with an edit a device made to it offline,
+  which `incoming` lacks and a reconcile would delete. The hash is left out
+  when the two halves did not agree (a text only the stored body held).
+
+  The mark also holds the hash of the half that was left. A client that still
+  has the old type goes on writing there; when that half has moved and is about
+  to be written over, its text comes back as `unseen`, for the caller to keep.
+
+  Text that is no canvas stays out of the maps (`:opaque`, the stored body is
+  its only copy). A board the maps still hold from before is older than that
+  text and would be read in its place, so it goes.
+  """
+  @spec convert_doc(Yex.Doc.t(), String.t(), :canvas | :text, keyword()) ::
+          {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t(), unseen: String.t() | nil}}
+          | {:error, term()}
+  def convert_doc(%Yex.Doc{} = doc, incoming, from, opts) when is_binary(incoming) do
+    {hash, opts} = Keyword.pop!(opts, :hash)
+    to = Keyword.fetch!(opts, :shape)
+    # A board only the text holds goes to the maps: the text is written over below.
+    _ = if from == :canvas, do: CanvasCodec.heal_text_seeded(doc)
+    leaving = project_shape(doc, from)
+    # The half alone: the text of a `.md` is no part of the board beside it.
+    other = if to == :canvas, do: CanvasCodec.project_maps(doc), else: project_doc(doc)
+    {mark_shape, mark} = retyped(doc)
+
+    {text, unseen} =
+      if {mark_shape, mark["hash"]} == {from, hash.(incoming)} do
+        {other, nil}
+      else
+        unseen = if unseen?(doc, to, other, incoming, mark["left"], hash), do: other
+        {ingest_converted(doc, incoming, opts), unseen}
+      end
+
+    mark = %{
+      "shape" => Atom.to_string(to),
+      "hash" => if(leaving == incoming, do: hash.(text)),
+      "left" => hash.(leaving)
+    }
+
+    :ok = doc |> Yex.Doc.get_map(@retyped_name) |> Yex.Map.set(@retyped_key, mark)
+
+    with {:ok, encoded} <- Yex.encode_state_as_update(doc),
+         do: {:ok, %{state: encoded, text: text, doc: doc, unseen: unseen}}
+  end
+
+  # Did the half to write over change since the last conversion left it? One left
+  # by a rename from before the mark: does it hold anything `incoming` differs from?
+  defp unseen?(_doc, _to, other, _incoming, left, hash) when is_binary(left),
+    do: hash.(other) != left
+
+  defp unseen?(doc, :canvas, other, incoming, _left, _hash),
+    do: not CanvasCodec.empty?(doc) and other != incoming
+
+  defp unseen?(_doc, :text, other, incoming, _left, _hash), do: other not in ["", incoming]
+
+  defp ingest_converted(doc, incoming, opts) do
+    {:ok, ingested} = ingest(doc, incoming, opts)
+    if ingested == :opaque, do: :ok = CanvasCodec.seed_into(doc, "{}")
+    merged_text(ingested, doc, incoming, opts)
+  end
+
+  @doc """
+  The shape the last `convert_doc/4` gave `doc`, nil for a doc never converted.
+  `:canvas`: the text it holds is from before and is not part of the board.
+  """
+  @spec converted_to(Yex.Doc.t()) :: :canvas | :text | nil
+  def converted_to(%Yex.Doc{} = doc), do: doc |> retyped() |> elem(0)
+
+  defp retyped(doc) do
+    case doc |> Yex.Doc.get_map(@retyped_name) |> Yex.Map.fetch(@retyped_key) do
+      {:ok, %{"shape" => "canvas"} = mark} -> {:canvas, mark}
+      {:ok, %{"shape" => "text"} = mark} -> {:text, mark}
+      _ -> {nil, %{}}
     end
   end
 

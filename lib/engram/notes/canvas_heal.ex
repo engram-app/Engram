@@ -150,7 +150,7 @@ defmodule Engram.Notes.CanvasHeal do
   # sweep's tenant transaction.
   defp heal_doc(user, note_id, doc) do
     cond do
-      CrdtBridge.body_of(doc) != "" -> {"text_seeded", heal_text(user, note_id, doc)}
+      CanvasCodec.board_text(doc) != "" -> {"text_seeded", heal_text(user, note_id, doc)}
       CrdtBridge.client_count(doc) == 0 -> {"body_seeded", seed_body(user, note_id, doc)}
       true -> :none
     end
@@ -169,7 +169,7 @@ defmodule Engram.Notes.CanvasHeal do
   def repaired?(nil, _doc, _told?), do: false
 
   def repaired?(row_state, doc, told?) do
-    (told? or CrdtBridge.seeded_since?(doc, row_state)) and CrdtBridge.body_of(doc) == "" and
+    (told? or CrdtBridge.seeded_since?(doc, row_state)) and CanvasCodec.board_text(doc) == "" and
       not CanvasCodec.empty?(doc)
   end
 
@@ -303,7 +303,7 @@ defmodule Engram.Notes.CanvasHeal do
   # Inside the caller's tenant transaction. Without a snapshot the healed doc
   # is never stored.
   defp heal_text(user, note_id, doc) do
-    case CanvasCodec.parse(CrdtBridge.body_of(doc)) do
+    case CanvasCodec.parse(CanvasCodec.board_text(doc)) do
       {:ok, _} -> heal_parsed_text(user, note_id, doc)
       # Not a canvas: those bytes are all the room has. Leave them.
       :error -> :unparseable
@@ -315,7 +315,7 @@ defmodule Engram.Notes.CanvasHeal do
   defp heal_parsed_text(user, note_id, doc) do
     with %Note{} = raw <- NoteBody.get(note_id),
          {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(raw, user) do
-      others = [CrdtBridge.body_of(doc), CanvasCodec.project(doc)]
+      others = [CanvasCodec.board_text(doc), CanvasCodec.project(doc)]
       repair(user, raw, doc, stored || "", others, &CanvasCodec.heal_text_seeded/1)
     else
       _ -> :snapshot_failed

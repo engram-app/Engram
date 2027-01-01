@@ -2966,13 +2966,7 @@ defmodule Engram.Notes do
 
     # A trash-purge strip leaves no content (`HardDelete.strip_rows!/2`):
     # it comes back empty, and the client's doc fills it through the room.
-    base_attrs = %{
-      content: prior.content || "",
-      title: prior.title,
-      tags: prior.tags,
-      content_hash: prior.content_hash,
-      mtime: FileTime.mtime(prior)
-    }
+    base_attrs = stored_attrs(%{prior | content: prior.content || ""})
 
     case move_note(prior, base_attrs, user, sanitized_path, folder, "sync", recording,
            free_slot: moved?,
@@ -3384,18 +3378,8 @@ defmodule Engram.Notes do
     {write_opts, db_opts} = Keyword.pop(opts, :embed_opts, actor: actor)
 
     was_tombstoned = not is_nil(prior.deleted_at)
-    {incoming, merge_doc} = unedited_merge(prior, base_attrs.content, user)
 
-    with {:ok, crdt} <-
-           maybe_merge_crdt(
-             prior,
-             incoming,
-             user,
-             prior.id,
-             prior.vault_id,
-             sanitized_path,
-             merge_doc
-           ) do
+    with {:ok, crdt} <- merge_moved(prior, base_attrs.content, user, sanitized_path) do
       merged_attrs =
         keep_stored_ctime(
           %{
@@ -3512,6 +3496,7 @@ defmodule Engram.Notes do
 
     written =
       with :ok <- DriftedBody.keep(crdt.drifted),
+           :ok <- DriftedBody.keep_text(prior, user, crdt.unseen),
            do: fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts)
 
     case written do
@@ -3570,6 +3555,17 @@ defmodule Engram.Notes do
     end
   end
 
+  # What a move of an unedited note passes `move_note` as its text: the stored one.
+  defp stored_attrs(prior) do
+    %{
+      content: prior.content,
+      title: prior.title,
+      tags: prior.tags,
+      content_hash: prior.content_hash,
+      mtime: FileTime.mtime(prior)
+    }
+  end
+
   defp discard_job(nil), do: :ok
   defp discard_job(job), do: NoteCommitted.discard!(job)
 
@@ -3599,24 +3595,97 @@ defmodule Engram.Notes do
   # that body, deleting every node added since. The doc (snapshot + tail) is
   # the move's text; ingesting its own projection back changes nothing.
   defp unedited_canvas(prior, content, user) do
-    with {:ok, state} when is_binary(state) <- Crypto.open_crdt_state!(prior, user),
-         {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(prior)) do
-      rows = CrdtPersistence.tail_rows(prior.id, prior.vault_id)
-      _applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows)
-      {doc_text(doc, state, prior.path, content), doc}
-    else
+    case whole_doc(prior, user) do
+      {:ok, state, doc, _} -> {doc_text(doc, state, prior.path, content), doc}
       _ -> {content, nil}
     end
   end
 
+  # The row's state, its doc with the tail (`rows`) applied, minting under the
+  # note's server id, and `{applied, rows}`. `:none` when the note has neither
+  # state nor tail.
+  defp whole_doc(note, user, rows \\ nil) do
+    with {:ok, state} <- Crypto.open_crdt_state!(note, user),
+         rows = rows || CrdtPersistence.tail_rows(note.id, note.vault_id),
+         true <- is_binary(state) or rows != [],
+         {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note)) do
+      {:ok, state, doc, {CrdtPersistence.apply_tail_rows(doc, user, note.id, rows), rows}}
+    else
+      false -> :none
+      {:error, _} = err -> err
+    end
+  end
+
+  # The merge of a move. To a type of the other shape (`CrdtBridge.shape/1`)
+  # it converts the doc (`CrdtBridge.convert_doc/4`, #3492): left in the old
+  # shape, the doc reads as blank and the first edit replaces the text. A note
+  # with no doc yet, or one that does not load, takes the normal merge.
+  #
+  # The text and the doc come from one read of the log: an edit that commits
+  # between two reads would be in the doc and missing from the text.
+  defp merge_moved(prior, content, user, path) do
+    from = type_path(user, prior)
+
+    with true <- is_binary(from) and CrdtBridge.shape(from) != CrdtBridge.shape(path),
+         {:ok, state, doc, replay} <- whole_doc(prior, user) do
+      incoming =
+        cond do
+          is_nil(content) or prior.content != content ->
+            content
+
+          CrdtBridge.shape(from) == :canvas ->
+            doc_text(doc, state, from, content)
+
+          CrdtBridge.markdown_path?(from) ->
+            tail_text(prior, user, doc, replay, content) || content
+
+          true ->
+            content
+        end
+
+      convert_crdt({prior, from}, incoming, user, path, doc)
+    else
+      _ ->
+        {incoming, merge_doc} = unedited_merge(prior, content, user)
+        maybe_merge_crdt(prior, incoming, user, prior.id, prior.vault_id, path, merge_doc)
+    end
+  end
+
+  # The text of an unedited markdown note whose tail holds edits. Nil with no
+  # tail, or for a projection the feed would not trust either.
+  defp tail_text(_prior, _user, _doc, {_applied, []}, _stored), do: nil
+
+  defp tail_text(prior, user, doc, {applied, rows}, stored) do
+    text = CrdtBridge.project_doc(doc)
+
+    if trust_projection?("move", prior.id, user, {text, applied, rows}, stored), do: text
+  end
+
+  defp convert_crdt({prior, from}, incoming, user, path, doc) do
+    from_shape = CrdtBridge.shape(from)
+    text = incoming |> unprojected_as_empty(prior, from_shape) |> LineEndings.for_path(path)
+
+    merge_into(prior, user, {prior.id, path}, CrdtBridge.project(doc, from), fn ->
+      with {:ok, key} <- Crypto.dek_content_hash_key(user) do
+        opts = CrdtBridge.merge_opts(path, prior.id)
+        hash = &Crypto.hmac_content_hash(key, &1)
+        CrdtBridge.convert_doc(doc, text, from_shape, [{:hash, hash} | opts])
+      end
+    end)
+  end
+
+  # A canvas nobody projected yet and whose doc is blank: its board may only be
+  # on the device so far (Engram#3209). The bare skeleton is not its text.
+  defp unprojected_as_empty(text, %Note{content: ""}, :canvas),
+    do: if(text == BodyDrift.blank_canvas(), do: "", else: text)
+
+  defp unprojected_as_empty(text, _prior, _shape), do: text
+
   defp unedited_markdown(prior, content, user) do
     with true <- CrdtBridge.markdown_path?(prior.path),
          [_ | _] = rows <- CrdtPersistence.tail_rows(prior.id, prior.vault_id),
-         {:ok, state} <- Crypto.open_crdt_state!(prior, user),
-         {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(prior)),
-         applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows),
-         text = CrdtBridge.project_doc(doc),
-         true <- trust_projection?("move", prior.id, user, {text, applied, rows}, content) do
+         {:ok, _state, doc, replay} <- whole_doc(prior, user, rows),
+         text when is_binary(text) <- tail_text(prior, user, doc, replay, content) do
       {text, doc}
     else
       _ -> {content, nil}
@@ -4506,22 +4575,12 @@ defmodule Engram.Notes do
          path,
          %Yex.Doc{} = doc
        ) do
-    lineage = CrdtBridge.lineage(existing)
-
     # Before the merge changes the doc.
     shown = CrdtBridge.project(doc, path)
 
-    with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
-         {:ok, merged} <-
-           CrdtBridge.merge_plaintext_into_doc(
-             doc,
-             incoming_content,
-             opts
-           ),
-         do:
-           merged
-           |> Map.put(:shown, shown)
-           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
+    merge_into(existing, user, {note_id, path}, shown, fn ->
+      CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, opts)
+    end)
   end
 
   # A genesis insert with the client's doc: stored as the client built it, no
@@ -4745,6 +4804,19 @@ defmodule Engram.Notes do
          do: CrdtBridge.state_server_clock(state, lineage)
   end
 
+  # `merge` changes the doc of `existing`; the clock it may not go below is read
+  # first. `shown`: the doc's text before the merge.
+  defp merge_into(existing, user, {note_id, path}, shown, merge) do
+    lineage = CrdtBridge.lineage(existing)
+
+    with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
+         {:ok, merged} <- merge.(),
+         do:
+           merged
+           |> Map.put(:shown, shown)
+           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
+  end
+
   # Every server write's state is stored through here, after the guard
   # (`CrdtBridge.guard_server_clock/3`) checks it against `stored_clock`:
   # 0 for a leg that starts a lineage, else `{lineage, clock}` of the row
@@ -4771,6 +4843,8 @@ defmodule Engram.Notes do
          merged_text: merged_text,
          # The text the merge started from (`drifted_body/4`).
          shown: Map.get(merged, :shown),
+         # What a conversion writes over and nobody saw (`convert_doc/4`).
+         unseen: Map.get(merged, :unseen),
          content_hash: Crypto.hmac_content_hash(key, merged_text),
          title: title,
          tags: tags
@@ -6399,6 +6473,12 @@ defmodule Engram.Notes do
     note_id = opts[:note_id]
     refs = opts[:folder_refs]
 
+    # To a type of the other shape the text is written too, as a move writes
+    # it, so history is asked before the transaction (`Revisions`).
+    retype =
+      if CrdtBridge.shape(old_path) != CrdtBridge.shape(new_path),
+        do: %{recording: Revisions.recording?(user)}
+
     result =
       SeqGate.with_tenant(user.id, vault.id, fn ->
         # Inside the tenant transaction, so the moved-folder probe
@@ -6436,7 +6516,8 @@ defmodule Engram.Notes do
             # note row, and every writer takes the vault row before note rows.
             _ = if named?, do: :ok = Engram.Vaults.lock_seq!(vault.id)
             _ = if named?, do: free_stale_slot(user, vault.id, new_path)
-            rename_with_retry({lookup_query, old_path}, user, new_path, new_folder, now, refs, 1)
+            target = {new_path, new_folder, retype}
+            rename_with_retry({lookup_query, old_path}, user, target, now, refs, 1)
         end
       end)
 
@@ -6487,6 +6568,10 @@ defmodule Engram.Notes do
       {:ok, :not_found} ->
         {:error, :not_found}
 
+      # A retype that did not land (`do_rename_note_inner/5`).
+      {:ok, {:error, reason}} ->
+        {:error, reason}
+
       _ ->
         {:error, :not_found}
     end
@@ -6510,8 +6595,7 @@ defmodule Engram.Notes do
   defp rename_with_retry(
          {lookup_query, old_path} = lookup,
          user,
-         new_path,
-         new_folder,
+         target,
          now,
          refs,
          retries
@@ -6521,9 +6605,9 @@ defmodule Engram.Notes do
         :not_found
 
       note ->
-        case do_rename_note_inner({note, old_path}, user, new_path, new_folder, now, refs) do
+        case do_rename_note_inner({note, old_path}, user, target, now, refs) do
           :stale_snapshot when retries > 0 ->
-            rename_with_retry(lookup, user, new_path, new_folder, now, refs, retries - 1)
+            rename_with_retry(lookup, user, target, now, refs, retries - 1)
 
           :stale_snapshot ->
             Logger.warning(
@@ -6544,7 +6628,7 @@ defmodule Engram.Notes do
   # `IS NULL` for a stateless row.
   defp rename_fence(%Note{id: id} = note), do: PreImageFence.query(id, note)
 
-  defp do_rename_note_inner({note, old_path}, user, new_path, new_folder, now, refs) do
+  defp do_rename_note_inner({note, old_path}, user, {new_path, new_folder, nil}, now, refs) do
     decrypted_note = decrypt_at(note, user, old_path)
     new_title = Helpers.extract_title(decrypted_note.content || "", new_path)
     body = stored_body!(note, user)
@@ -6613,60 +6697,8 @@ defmodule Engram.Notes do
       # past S, and miss the tombstone (also S). Built from in-memory data so
       # it folds into this same `Repo.with_tenant` transaction. The tombstone
       # never enqueues EmbedNote — only the renamed live note does.
-      old_path = decrypted_note.path
-      tomb_id = mint_id()
-
-      tomb_kw =
-        full_aad_bound_kw(
-          user,
-          tomb_id,
-          "",
-          "",
-          old_path,
-          Helpers.extract_folder(old_path),
-          [],
-          :keyed
-        )
-
-      tombstone =
-        Map.merge(
-          %{
-            id: tomb_id,
-            content_hash: "",
-            mtime_at: FileTime.to_at!(DateTime.to_unix(now)),
-            user_id: user.id,
-            vault_id: note.vault_id,
-            created_at: now,
-            updated_at: now,
-            deleted_at: now,
-            seq: seq
-          },
-          Map.new(tomb_kw)
-        )
-
-      # `on_conflict: :nothing` is belt-and-suspenders — the tombstone has a
-      # fresh UUIDv7 PK and `deleted_at != nil` excludes it from the partial
-      # unique path index, so a conflict is structurally impossible today. Log
-      # if that ever stops holding (e.g. an index-semantics change), since a
-      # dropped tombstone silently reopens the offline-resurrection gap.
-      {inserted, _} =
-        Repo.insert_all(Note, [NoteBody.notes_row(tombstone)], on_conflict: :nothing)
-
-      # The tombstone's body only when this insert made its row (a no-op
-      # insert names a row that is not ours).
-      _ =
-        NoteBody.put!([
-          {note.id, full_kw} | if(inserted == 1, do: [{tomb_id, tomb_kw}], else: [])
-        ])
-
-      if inserted == 0 do
-        require Logger
-
-        Logger.warning(
-          "rename_note tombstone dropped on conflict",
-          Metadata.with_category(:warning, :sync, vault_id: note.vault_id)
-        )
-      end
+      tombstone = put_rename_tombstone(note, user, decrypted_note.path, seq, now)
+      _ = NoteBody.put!([{note.id, full_kw} | tombstone])
 
       # Splice the freshly-encrypted ciphertext + dek_version=2
       # into the in-memory struct so callers (broadcast, MCP,
@@ -6700,6 +6732,88 @@ defmodule Engram.Notes do
       else
         :not_found
       end
+    end
+  end
+
+  # A rename that changes the doc's shape writes the note as a move does: its
+  # text merged into the doc in the new shape, with the hash, title, tags,
+  # history and embed job that follow from it (`merge_moved/5`, #3492).
+  defp do_rename_note_inner({note, old_path}, user, {new_path, folder, retype}, now, refs) do
+    prior = decrypt_at(note, user, old_path)
+    # The merge tells "the stored text, unedited" by equality.
+    prior = %{prior | content: prior.content || ""}
+
+    # `free_slot: false`: the caller freed the target's stale key.
+    case move_note(prior, stored_attrs(prior), user, new_path, folder, "sync", retype.recording,
+           folder_refs: refs,
+           free_slot: false
+         ) do
+      {:ok, {:moved, _prev_hash, updated, _text, _hash}} ->
+        _ = NoteBody.put!(put_rename_tombstone(note, user, old_path, updated.seq, now))
+        {:ok, updated}
+
+      # A row the target check could not see holds the path (`PathUniques`).
+      {:error, %Ecto.Changeset{errors: errors} = changeset} ->
+        if Enum.any?(errors, fn {_, {_, meta}} -> meta[:constraint] == :unique end),
+          do: :conflict,
+          else: {:error, changeset}
+
+      stale_or_error ->
+        stale_or_error
+    end
+  end
+
+  # The soft-deleted row at a renamed note's old path (why: the same-type
+  # `do_rename_note_inner/5`). Returns its body for the caller to write: `[]`
+  # when the insert made no row (a no-op insert names a row that is not ours).
+  defp put_rename_tombstone(note, user, old_path, seq, now) do
+    tomb_id = mint_id()
+
+    tomb_kw =
+      full_aad_bound_kw(
+        user,
+        tomb_id,
+        "",
+        "",
+        old_path,
+        Helpers.extract_folder(old_path),
+        [],
+        :keyed
+      )
+
+    tombstone =
+      Map.merge(
+        %{
+          id: tomb_id,
+          content_hash: "",
+          mtime_at: FileTime.to_at!(DateTime.to_unix(now)),
+          user_id: user.id,
+          vault_id: note.vault_id,
+          created_at: now,
+          updated_at: now,
+          deleted_at: now,
+          seq: seq
+        },
+        Map.new(tomb_kw)
+      )
+
+    # `on_conflict: :nothing` is belt-and-suspenders — the tombstone has a
+    # fresh UUIDv7 PK and `deleted_at != nil` excludes it from the partial
+    # unique path index, so a conflict is structurally impossible today. Log
+    # if that ever stops holding (e.g. an index-semantics change), since a
+    # dropped tombstone silently reopens the offline-resurrection gap.
+    {inserted, _} =
+      Repo.insert_all(Note, [NoteBody.notes_row(tombstone)], on_conflict: :nothing)
+
+    if inserted == 1 do
+      [{tomb_id, tomb_kw}]
+    else
+      Logger.warning(
+        "rename_note tombstone dropped on conflict",
+        Metadata.with_category(:warning, :sync, vault_id: note.vault_id)
+      )
+
+      []
     end
   end
 
@@ -8781,7 +8895,14 @@ defmodule Engram.Notes do
         # so on purpose (Engram#3195): a canvas's doc can hold fewer cards than
         # its body, and a plugin with no CRDT channel writes what the feed
         # sends. A GET gets here with a path (`rebuilt_note/3`).
-        text = doc |> doc_text(state, row.path, stored) |> or_board(doc, fresh)
+        # Nor is the text a note kept from before it was renamed to a canvas.
+        text =
+          if is_nil(row.path) and CrdtBridge.shape(fresh.path) == :canvas and
+               CrdtBridge.converted_to(doc) == :canvas,
+             do: "",
+             else: doc_text(doc, state, row.path, stored)
+
+        text = or_board(text, doc, fresh)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},
@@ -12022,21 +12143,13 @@ defmodule Engram.Notes do
   end
 
   defp restore_decrypted(user, prior, refs, moved?) do
-    base_attrs = %{
-      content: prior.content,
-      title: prior.title,
-      tags: prior.tags,
-      content_hash: prior.content_hash,
-      mtime: FileTime.mtime(prior)
-    }
-
     folder = Helpers.extract_folder(prior.path)
 
     # A unique violation (a live note took the path after the plan) rolls
     # back this row only: `write_moved/3` writes under a savepoint.
     case move_note(
            prior,
-           base_attrs,
+           stored_attrs(prior),
            user,
            prior.path,
            folder,

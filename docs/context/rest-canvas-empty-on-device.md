@@ -123,6 +123,27 @@ node through the room, and the REST JSON is gone from the user's point of view.
   `canvas_shape_heal` off: a second repair could reuse clocks of client id 1
   that devices already hold (by reading, not reproduced).
 
+## A rename between `.canvas` and a text type (#3492)
+
+`Notes.rename_note` and `move_note` convert the doc in the write's own
+transaction (`CrdtBridge.convert_doc/4`), so the doc holds the text in the shape
+of the new type before a client can seed it.
+
+- The old half stays in the doc. The root map `engram_retyped` says which half
+  is the note's. For a canvas so marked, never read the `content` text: ask
+  `CanvasCodec.board_text/1`, not `CrdtBridge.body_of/1`. The change feed reads a
+  raw row with no path and projects it as text, so it asks the mark as well.
+- The mark holds the hash of the text at the conversion. A rename back of a note
+  nobody edited takes the other half as it stands, with edits made offline.
+- Known gap: an edit in the old shape that arrives after the conversion (an
+  offline device, a client not yet told) stays in the old half. It shows only
+  after a rename back of an unedited note. If the note was edited, a rename back
+  writes over that half, and its text goes to the note's history first
+  (`DriftedBody.keep_text/3`, by the hash of the left half in the mark).
+- Notes renamed before this fix are not repaired: a device may have seeded its
+  own copy and not sent it yet, and a second insert doubles the text. The guard
+  of #3491 (`BodyDrift.only_stored?/5`) keeps their text.
+
 ## Fix direction (as first written)
 Pick ONE door, do not patch per caller:
 - Server: on a canvas write in the merge path, seed/update the structural

@@ -810,10 +810,9 @@ defmodule Engram.Links.Rewriter do
 
   # `{edits, apply}`: what changes in `note`'s doc, and the write that does it.
   defp plan_doc(user, vault, note, doc, target) do
-    body = CrdtBridge.body_of(doc)
-
     case CrdtBridge.shape(note.path) do
       :text ->
+        body = CrdtBridge.body_of(doc)
         links = doc |> CrdtBridge.properties_of() |> PropertyLinks.occurrences()
         full_text = CrdtBridge.project_doc(doc)
         {properties, text} = plan_text(user, vault, links, full_text, body, target)
@@ -825,6 +824,7 @@ defmodule Engram.Links.Rewriter do
          end}
 
       :canvas ->
+        body = CanvasCodec.board_text(doc)
         cards = plan_cards(user, vault, CanvasCodec.nodes(doc), target)
         text = plan_json(user, vault, body, target)
 

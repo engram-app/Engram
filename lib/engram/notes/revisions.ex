@@ -129,6 +129,30 @@ defmodule Engram.Notes.Revisions do
   """
   @spec keep_drifted(Note.t(), String.t() | nil) :: :kept | :already | :full | :failed
   def keep_drifted(%Note{} = existing, hash) do
+    keep_once(existing, hash, fn ->
+      attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
+      insert_copy(existing, attrs, DateTime.utc_now())
+    end)
+  end
+
+  @doc "`keep_drifted/2` for `text` the row does not store."
+  @spec keep_drifted_text(Note.t(), User.t(), String.t()) :: :kept | :already | :full | :failed
+  def keep_drifted_text(%Note{} = note, %User{} = user, text) do
+    case Crypto.dek_content_hash_key(user) do
+      {:ok, key} ->
+        keep_once(note, Crypto.hmac_content_hash(key, text), fn ->
+          case keep_text(note, user, text, %{actor: "maintenance", origin: "drift"}) do
+            {:ok, _id} -> :ok
+            :error -> :error
+          end
+        end)
+
+      _ ->
+        :failed
+    end
+  end
+
+  defp keep_once(existing, hash, insert) do
     cond do
       claimed_from_history?(existing.id, hash) ->
         :already
@@ -142,9 +166,7 @@ defmodule Engram.Notes.Revisions do
         :full
 
       true ->
-        attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
-
-        case insert_copy(existing, attrs, DateTime.utc_now()) do
+        case insert.() do
           :ok -> :kept
           :error -> :failed
         end

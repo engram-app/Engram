@@ -296,8 +296,9 @@ defmodule Engram.Notes.BodyDrift do
 
     * `:canvas`: `board_lost?/2`, for a doc that never held a board.
     * `:text`: the row has a state and it holds no text, so the stored text was
-      never in the doc. A canvas renamed to a text type is such a row, with a
-      board in its doc or none (`CrdtBridge.shape/1` goes by path; #3490). Text
+      never in the doc. A canvas renamed to a text type before the rename
+      converted the doc (`CrdtBridge.convert_doc/4`, #3492) is such a row, with
+      a board in its doc or none (`CrdtBridge.shape/1` goes by path; #3490). Text
       the row's state holds and the doc does not was deleted by the user: an
       edit. A row with no state may have had its text in the tail alone.
   """
