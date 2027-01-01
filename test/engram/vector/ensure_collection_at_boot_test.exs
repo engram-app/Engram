@@ -29,6 +29,8 @@ defmodule Engram.Vector.EnsureCollectionAtBootTest do
   end
 
   test "creates the v5 payload indexes at boot, then stops", %{bypass: bypass} do
+    Engram.QdrantStub.stub_missing(bypass)
+
     Bypass.stub(bypass, "PUT", "/collections/:col", fn conn ->
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
@@ -43,17 +45,19 @@ defmodule Engram.Vector.EnsureCollectionAtBootTest do
   end
 
   test "a Qdrant outage at boot is logged and retried, not a crash", %{bypass: bypass} do
-    {:ok, calls} = Agent.start_link(fn -> 0 end)
-    Bypass.stub(bypass, "GET", "/collections/:col", &Plug.Conn.send_resp(&1, 503, "{}"))
+    {:ok, reads} = Agent.start_link(fn -> 0 end)
 
-    Bypass.stub(bypass, "PUT", "/collections/:col", fn conn ->
-      if Agent.get_and_update(calls, &{&1 + 1, &1 + 1}) == 1 do
-        Plug.Conn.send_resp(conn, 503, ~s({"status":"error"}))
-      else
-        conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(200, ~s({"result": true}))
-      end
+    Bypass.stub(bypass, "GET", "/collections/:col", fn conn ->
+      if Agent.get_and_update(reads, &{&1 + 1, &1 + 1}) == 1,
+        do: Plug.Conn.send_resp(conn, 503, "{}"),
+        else: Engram.QdrantStub.missing(conn)
+    end)
+
+    # Once: nothing was created while the read failed.
+    Bypass.expect_once(bypass, "PUT", "/collections/:col", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, ~s({"result": true}))
     end)
 
     log =
@@ -65,7 +69,7 @@ defmodule Engram.Vector.EnsureCollectionAtBootTest do
       end)
 
     assert log =~ "qdrant boot ensure_collection failed"
-    assert Agent.get(calls, & &1) == 2
+    assert Agent.get(reads, & &1) == 2
   end
 
   # A web node (#2148): another node sets the collection up. Retrying every

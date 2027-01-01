@@ -629,7 +629,7 @@ defmodule Engram.Workers.EmbedNoteTest do
     # 2026-05-24-embed-rate-limit-defenses.md: 1167 discards from free-tier
     # 3-RPM bucket).
     test "snoozes job when Voyage returns 429 rate-limit error", %{bypass: bypass, note: note} do
-      stub_qdrant(bypass)
+      stub_qdrant_optional(bypass)
 
       Engram.MockEmbedder
       |> expect(:embed_texts, fn _texts ->
@@ -669,7 +669,7 @@ defmodule Engram.Workers.EmbedNoteTest do
           else: Application.delete_env(:engram, :voyage_api_key)
       end)
 
-      stub_qdrant(bypass)
+      stub_qdrant_optional(bypass)
 
       # `expect` (not `expect_once`) because Req's default
       # `retry: :transient, max_retries: 3` retries 429 up to three times
@@ -727,7 +727,7 @@ defmodule Engram.Workers.EmbedNoteTest do
 
     test "returns {:error, _} for non-429 embed failures (preserves retry behavior)",
          %{bypass: bypass, note: note} do
-      stub_qdrant(bypass)
+      stub_qdrant_optional(bypass)
 
       Engram.MockEmbedder
       |> expect(:embed_texts, fn _texts ->
@@ -739,7 +739,7 @@ defmodule Engram.Workers.EmbedNoteTest do
 
     test "logs the per-attempt failure with note_id + bounded error_kind (not silent until discard)",
          %{bypass: bypass, note: note} do
-      stub_qdrant(bypass)
+      stub_qdrant_optional(bypass)
 
       Engram.MockEmbedder
       |> expect(:embed_texts, fn _texts ->

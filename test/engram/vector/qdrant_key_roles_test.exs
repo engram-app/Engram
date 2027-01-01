@@ -63,9 +63,6 @@ defmodule Engram.Vector.QdrantKeyRolesTest do
   defp answer(%{method: "GET", request_path: "/collections/" <> @col}, info),
     do: {200, %{result: info}}
 
-  defp answer(%{method: "PUT", request_path: "/collections/" <> @col}, _info),
-    do: {409, %{status: %{error: "already exists"}}}
-
   defp answer(%{request_path: path}, _info) do
     cond do
       path =~ "/points/scroll" -> {200, %{result: %{points: [], next_page_offset: nil}}}
@@ -157,7 +154,7 @@ defmodule Engram.Vector.QdrantKeyRolesTest do
 
     test "a create of the collection and of a payload index send the manage key", %{info: info} do
       keys("points", "manage", nil)
-      Agent.update(info, &Map.put(&1, "payload_schema", %{}))
+      Agent.update(info, fn _ -> :missing end)
 
       assert :ok = Qdrant.ensure_collection(@col, 1024)
 
@@ -240,12 +237,13 @@ defmodule Engram.Vector.QdrantKeyRolesTest do
 
   describe "a refused key" do
     test "a refused manage key is logged, and indexing goes on", %{info: info} do
-      complete_indexes(info)
+      # Something to change: a collection with every index gets no manage call.
+      Agent.update(info, &Map.put(&1, "payload_schema", %{}))
       keys("points", "wrong-key", nil)
 
       log = capture_log(fn -> assert :ok = Qdrant.ensure_collection(@col, 1024) end)
 
-      assert log =~ "qdrant refused the API key: call=ensure_collection status=403"
+      assert log =~ "qdrant refused the API key: call=create_payload_index status=403"
       # The key's value never reaches the log.
       refute log =~ "wrong-key"
     end
@@ -258,7 +256,7 @@ defmodule Engram.Vector.QdrantKeyRolesTest do
           assert {:error, {403, _}} = Qdrant.ensure_collection(@col, 1024)
         end)
 
-      assert log =~ "call=ensure_collection status=403"
+      assert log =~ "call=collection_info status=403"
     end
 
     test "a refused points key fails the collection check" do

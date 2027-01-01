@@ -44,12 +44,9 @@ defmodule Engram.Vector.QdrantEnsureCollectionMemoTest do
   test "repeated calls make exactly one network round trip", %{bypass: bypass} do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
 
-    Bypass.stub(bypass, "PUT", "/collections/memo_col", fn conn ->
+    Bypass.stub(bypass, "GET", "/collections/memo_col", fn conn ->
       Agent.update(counter, &(&1 + 1))
-
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, ~s({"result": true}))
+      existing(conn)
     end)
 
     for _ <- 1..25, do: assert(:ok = Qdrant.ensure_collection("memo_col", 1024))
@@ -64,19 +61,12 @@ defmodule Engram.Vector.QdrantEnsureCollectionMemoTest do
 
   test "a failure is NOT memoised — the next caller retries", %{bypass: bypass} do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
-    Bypass.stub(bypass, "GET", "/collections/flaky_col", &Plug.Conn.send_resp(&1, 500, "{}"))
 
-    Bypass.stub(bypass, "PUT", "/collections/flaky_col", fn conn ->
-      n = Agent.get_and_update(counter, fn n -> {n + 1, n + 1} end)
-
-      if n == 1 do
-        # First call fails, as a transient Qdrant blip would.
-        Plug.Conn.send_resp(conn, 500, ~s({"status":"error"}))
-      else
-        conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(200, ~s({"result": true}))
-      end
+    Bypass.stub(bypass, "GET", "/collections/flaky_col", fn conn ->
+      # First call fails, as a transient Qdrant blip would.
+      if Agent.get_and_update(counter, fn n -> {n + 1, n + 1} end) == 1,
+        do: Plug.Conn.send_resp(conn, 500, ~s({"status":"error"})),
+        else: existing(conn)
     end)
 
     assert {:error, _} = Qdrant.ensure_collection("flaky_col", 1024)
@@ -97,15 +87,10 @@ defmodule Engram.Vector.QdrantEnsureCollectionMemoTest do
   test "an unverified collection is NOT memoised", %{bypass: bypass} do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
 
-    Bypass.stub(bypass, "PUT", "/collections/unverified_col", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
-    end)
-
+    # There, but the answer carries no config to check.
     Bypass.stub(bypass, "GET", "/collections/unverified_col", fn conn ->
       Agent.update(counter, &(&1 + 1))
-      Plug.Conn.send_resp(conn, 500, ~s({"status":"error"}))
+      json(conn, %{result: %{}})
     end)
 
     assert :ok = Qdrant.ensure_collection("unverified_col", 1024)
@@ -119,12 +104,9 @@ defmodule Engram.Vector.QdrantEnsureCollectionMemoTest do
   test "a different collection or dims is a separate memo entry", %{bypass: bypass} do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
 
-    Bypass.stub(bypass, "PUT", "/collections/:col", fn conn ->
+    Bypass.stub(bypass, "GET", "/collections/:col", fn conn ->
       Agent.update(counter, &(&1 + 1))
-
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, ~s({"result": true}))
+      existing(conn)
     end)
 
     assert :ok = Qdrant.ensure_collection("col_a", 1024)
@@ -134,5 +116,16 @@ defmodule Engram.Vector.QdrantEnsureCollectionMemoTest do
     assert Agent.get(counter, & &1) == 3,
            "the memo key must include collection AND dims — collapsing them would skip\n" <>
              "creating a genuinely new collection, or skip a dimension change."
+  end
+
+  defp existing(conn) do
+    params = %{vectors: %{"dense" => %{size: 1024}}, sparse_vectors: %{"keyword" => %{}}}
+    json(conn, %{result: %{config: %{params: params}}})
+  end
+
+  defp json(conn, body) do
+    conn
+    |> Plug.Conn.put_resp_content_type("application/json")
+    |> Plug.Conn.send_resp(200, Jason.encode!(body))
   end
 end

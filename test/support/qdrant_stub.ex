@@ -49,6 +49,16 @@ defmodule Engram.QdrantStub do
   end
 
   @doc """
+  The collection is not there yet (`GET /collections/{col}` answers 404), so
+  `Qdrant.ensure_collection/2` goes on to create it.
+  """
+  def stub_missing(bypass, col \\ "engram_notes"),
+    do: Bypass.stub(bypass, "GET", "/collections/#{col}", &missing/1)
+
+  @doc "The answer `stub_missing/2` sends, for a catch-all stub."
+  def missing(conn), do: Plug.Conn.send_resp(conn, 404, ~s({"status":{"error":"Not found"}}))
+
+  @doc """
   A Qdrant write ack (`{"result": true}`), sent after reading the whole
   request body. A stub that answers first flakes on big writes: cowboy
   (Bypass) closes the connection once a handler answers with over 1 MB of

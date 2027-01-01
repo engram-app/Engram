@@ -1,6 +1,7 @@
 defmodule Engram.Vector.QdrantCollectionTest do
   use ExUnit.Case, async: true
 
+  alias Engram.QdrantStub
   alias Engram.ServiceConfig
   alias Engram.Vector.Qdrant
   alias Engram.Vector.QdrantLayout
@@ -22,7 +23,7 @@ defmodule Engram.Vector.QdrantCollectionTest do
 
     defp create_on(bypass, version) do
       test_pid = self()
-      Bypass.stub(bypass, "GET", "/collections/c1", &Plug.Conn.send_resp(&1, 500, "{}"))
+      QdrantStub.stub_missing(bypass, "c1")
 
       Bypass.stub(bypass, "GET", "/", fn conn ->
         conn
@@ -140,12 +141,6 @@ defmodule Engram.Vector.QdrantCollectionTest do
     test "version unknown: an existing collection is still verified", %{bypass: bypass} do
       Bypass.stub(bypass, "GET", "/", &Plug.Conn.send_resp(&1, 503, "{}"))
 
-      Bypass.stub(bypass, "PUT", "/collections/c1", fn conn ->
-        conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
-      end)
-
       Bypass.stub(bypass, "GET", "/collections/c1", fn conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
@@ -209,13 +204,8 @@ defmodule Engram.Vector.QdrantCollectionTest do
     })
   end
 
+  # One read and no create: an unstubbed PUT of the collection fails the test.
   defp expect_existing(bypass, col, payload_schema) do
-    Bypass.expect_once(bypass, "PUT", "/collections/#{col}", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
-    end)
-
     Bypass.expect_once(bypass, "GET", "/collections/#{col}", fn conn ->
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
@@ -235,6 +225,7 @@ defmodule Engram.Vector.QdrantCollectionTest do
 
   test "creates a collection with named dense + keyword sparse(idf)", %{bypass: bypass} do
     stub_indexes(bypass, "c1")
+    QdrantStub.stub_missing(bypass, "c1")
 
     Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -252,6 +243,7 @@ defmodule Engram.Vector.QdrantCollectionTest do
   test "creates a keyword payload index for every filtered field after create",
        %{bypass: bypass} do
     test_pid = self()
+    QdrantStub.stub_missing(bypass, "c1")
 
     Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
       Plug.Conn.send_resp(conn, 200, "{}")
@@ -288,6 +280,7 @@ defmodule Engram.Vector.QdrantCollectionTest do
   # 2 shards, all indexed when the last create returned).
   test "only the last payload index create waits", %{bypass: bypass} do
     test_pid = self()
+    QdrantStub.stub_missing(bypass, "c1")
 
     Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
       Plug.Conn.send_resp(conn, 200, "{}")
@@ -520,94 +513,54 @@ defmodule Engram.Vector.QdrantCollectionTest do
     end
   end
 
-  # H2 — 409 "already exists" must verify the collection shape, not blindly
-  # accept it. A legacy single-unnamed-vector collection would 400 every
-  # named-vector upsert/search silently without this guard.
+  # Another node created it between the read (404) and the create (409). The
+  # shape is verified, never accepted blindly: a legacy single-unnamed-vector
+  # collection would 400 every named-vector upsert/search silently.
+  defp lose_create_race(bypass, body) do
+    reads = :counters.new(1, [])
 
-  test "409 + named-shape GET → :ok (collection shape is compatible)", %{bypass: bypass} do
-    stub_indexes(bypass, "c1")
+    Bypass.expect(bypass, "GET", "/collections/c1", fn conn ->
+      :counters.add(reads, 1, 1)
+
+      if :counters.get(reads, 1) == 1 do
+        QdrantStub.missing(conn)
+      else
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, body)
+      end
+    end)
 
     Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
       |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
     end)
-
-    named_shape_body =
-      Jason.encode!(%{
-        result: %{
-          config: %{
-            params: %{
-              vectors: %{"dense" => %{size: 1024, distance: "Cosine"}},
-              sparse_vectors: %{"keyword" => %{modifier: "idf"}}
-            }
-          }
-        }
-      })
-
-    Bypass.expect_once(bypass, "GET", "/collections/c1", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, named_shape_body)
-    end)
-
-    assert :ok = Qdrant.ensure_collection("c1", 1024)
   end
 
-  # One of two servers down: no majority, so the create fails although the
-  # collection is there (`unless_existing/2`).
-  describe "a create the cluster has no majority for" do
-    setup %{bypass: bypass} do
-      stub_indexes(bypass, "c1")
+  defp params_body(params),
+    do: Jason.encode!(%{result: %{config: %{params: params}}})
 
-      Bypass.stub(bypass, "PUT", "/collections/c1", fn conn ->
-        Plug.Conn.send_resp(conn, 500, ~s({"status":{"error":"leader is not established"}}))
-      end)
-    end
+  test "409 + named-shape GET → :ok (collection shape is compatible)", %{bypass: bypass} do
+    stub_indexes(bypass, "c1")
+    lose_create_race(bypass, existing_body(%{}))
 
-    test "is no error while the collection reads back in the right shape", %{bypass: bypass} do
-      Bypass.stub(bypass, "GET", "/collections/c1", fn conn ->
-        conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(200, existing_body(%{}))
-      end)
-
-      assert :ok = Qdrant.ensure_collection("c1", 1024)
-    end
-
-    test "keeps its error when the collection is missing or unreadable", %{bypass: bypass} do
-      for status <- [404, 500] do
-        Bypass.stub(bypass, "GET", "/collections/c1", &Plug.Conn.send_resp(&1, status, "{}"))
-        assert {:error, {500, _}} = Qdrant.ensure_collection("c1", 1024)
-      end
-    end
+    assert :ok = Qdrant.ensure_collection("c1", 1024)
   end
 
   # The keyword vector can be dropped once kwsearch serves keyword reads
   # (docs/context/qdrant-keyword-vector-drop.md). Without the feed (self-host)
   # nothing else holds the keyword data, so a collection without it is still
   # refused.
-  test "409 + dense-only GET: accepted while the kwsearch feed is on, refused without it",
+  test "a dense-only collection: accepted while the kwsearch feed is on, refused without it",
        %{bypass: bypass} do
     stub_indexes(bypass, "c1")
 
-    Bypass.expect(bypass, "PUT", "/collections/c1", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
-    end)
-
     for sparse <- [%{}, nil] do
       body =
-        Jason.encode!(%{
-          result: %{
-            config: %{
-              params: %{
-                vectors: %{"dense" => %{size: 1024, distance: "Cosine"}},
-                sparse_vectors: sparse
-              }
-            }
-          }
+        params_body(%{
+          vectors: %{"dense" => %{size: 1024, distance: "Cosine"}},
+          sparse_vectors: sparse
         })
 
       Bypass.expect(bypass, "GET", "/collections/c1", fn conn ->
@@ -627,32 +580,80 @@ defmodule Engram.Vector.QdrantCollectionTest do
   end
 
   test "409 + legacy-shape GET → {:error, :incompatible_collection_schema}", %{bypass: bypass} do
-    Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
-    end)
-
     # Legacy: single unnamed-vector shape — top-level "size"/"distance" keys
     # inside "vectors", no "dense" sub-key, no "sparse_vectors".
-    legacy_shape_body =
-      Jason.encode!(%{
-        result: %{
-          config: %{
-            params: %{
-              vectors: %{"size" => 1024, "distance" => "Cosine"}
-            }
-          }
-        }
-      })
-
-    Bypass.expect_once(bypass, "GET", "/collections/c1", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, legacy_shape_body)
-    end)
+    lose_create_race(bypass, params_body(%{vectors: %{"size" => 1024, "distance" => "Cosine"}}))
 
     assert {:error, {:incompatible_collection_schema, "c1"}} =
              Qdrant.ensure_collection("c1", 1024)
+  end
+
+  # One of two servers down: a create gets no majority, and a queued one can
+  # disturb later reads. So none is sent unless the read says it is missing.
+  describe "read before create" do
+    setup %{bypass: bypass} do
+      stub_indexes(bypass, "c1")
+      puts = :counters.new(1, [])
+
+      Bypass.stub(bypass, "PUT", "/collections/c1", fn conn ->
+        :counters.add(puts, 1, 1)
+        Plug.Conn.send_resp(conn, 500, ~s({"status":{"error":"leader is not established"}}))
+      end)
+
+      %{puts: puts}
+    end
+
+    test "an existing collection gets one read and no create", %{bypass: bypass, puts: puts} do
+      Bypass.expect_once(bypass, "GET", "/collections/c1", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, existing_body(%{}))
+      end)
+
+      assert :ok = Qdrant.ensure_collection("c1", 1024)
+      assert :counters.get(puts, 1) == 0
+    end
+
+    test "a missing collection is created", %{bypass: bypass} do
+      QdrantStub.stub_missing(bypass, "c1")
+
+      Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
+        Plug.Conn.send_resp(conn, 200, "{}")
+      end)
+
+      assert :ok = Qdrant.ensure_collection("c1", 1024)
+    end
+
+    test "a failed create of a missing collection is its error", %{bypass: bypass} do
+      QdrantStub.stub_missing(bypass, "c1")
+      assert {:error, {500, _}} = Qdrant.ensure_collection("c1", 1024)
+    end
+
+    test "a failed read is an error, and nothing is created", %{bypass: bypass, puts: puts} do
+      Bypass.stub(bypass, "GET", "/collections/c1", &Plug.Conn.send_resp(&1, 503, "{}"))
+
+      assert {:error, {503, _}} = Qdrant.ensure_collection("c1", 1024)
+      assert :counters.get(puts, 1) == 0
+    end
+
+    test "no connection is an error" do
+      down = Bypass.open()
+      ServiceConfig.put_override(:qdrant_url, "http://localhost:#{down.port}")
+      Bypass.down(down)
+
+      assert {:error, %Req.TransportError{}} = Qdrant.ensure_collection("c1", 1024)
+    end
+
+    test "a refused read is an error, and nothing is created", %{bypass: bypass, puts: puts} do
+      for status <- [401, 403] do
+        Bypass.stub(bypass, "GET", "/collections/c1", &Plug.Conn.send_resp(&1, status, "{}"))
+
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {^status, _}} = Qdrant.ensure_collection("c1", 1024)
+        end)
+      end
+
+      assert :counters.get(puts, 1) == 0
+    end
   end
 end
