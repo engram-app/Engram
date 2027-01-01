@@ -19,9 +19,13 @@ SOURCE = ROOT / "openai-plugin"
 NAME = "engram-ai-memory"
 
 
-def manifest():
+def read_listing():
     listing = json.loads((SOURCE / "plugin.json").read_text())
-    interface = listing["extensions"]["com.openai"]["interface"]
+    return listing, listing["extensions"]["com.openai"]["interface"]
+
+
+def manifest():
+    listing, interface = read_listing()
     return {
         "name": NAME,
         "displayName": interface["displayName"],
@@ -30,6 +34,11 @@ def manifest():
         "privacyPolicyUrl": interface["privacyPolicyURL"],
         "keywords": listing["keywords"],
     }
+
+
+def readme():
+    prompts = "\n".join(f'- "{prompt}"' for prompt in read_listing()[1]["defaultPrompt"])
+    return (ROOT / "docs/skills-repo/README.md").read_text().replace("<!-- try-it -->", prompts)
 
 
 def servers():
@@ -43,7 +52,7 @@ def build(out):
         shutil.rmtree(out / name, ignore_errors=True)
     (out / ".claude-plugin").mkdir(parents=True)
     shutil.copytree(SOURCE / "skills", out / "skills")
-    shutil.copy(ROOT / "docs/skills-repo/README.md", out)
+    (out / "README.md").write_text(readme())
     shutil.copy(ROOT / "LICENSE", out)
     # The directory reads the icon only at the first submission.
     shutil.copy(ROOT / "docs/skills-repo/icon.png", out / ".claude-plugin")

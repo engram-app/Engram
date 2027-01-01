@@ -53,5 +53,11 @@ class SkillsRepo(unittest.TestCase):
         self.assertGreater(len(re.sub(r"```.*?```", "", readme, flags=re.S).split()), 40)
 
 
+    def test_try_it_lists_the_starter_prompts(self):
+        interface = json.loads((SOURCE / "plugin.json").read_text())["extensions"]["com.openai"]["interface"]
+        section = (self.out / "README.md").read_text().split("## Try it")[1].split("\n## ")[0]
+        self.assertEqual(re.findall(r'^- "(.*)"$', section, re.M), interface["defaultPrompt"])
+
+
 if __name__ == "__main__":
     unittest.main()
