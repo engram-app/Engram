@@ -87,6 +87,29 @@ stored gives exactly that text back (`Engram.Notes.BodyWrite`,
 - The engram-infra `service_flags/schema.json` needs the property first. That
   PR waits for the floor raise, so prod and staging cannot set the switch before it.
 
+`folder_copy_write_stop` (boolean, default OFF, DB row fallback on self-host)
+makes a note write leave out its own encrypted copy of the folder's path
+(`folder_ciphertext`, `folder_nonce`): the folder is the `folders` row the note
+points at (`Engram.Notes.FolderCopy`, #3052).
+
+- Before turning it on: the release that holds `FolderCopy` runs on every node
+  (its migration lets the two columns be NULL), and the rollback floor contains
+  the folder reader move (#3073, in `priv/release_floor_contains`). Releases at
+  that floor read a note without a copy and write one at its next save, so the
+  floor does not have to rise first.
+- Old copies are not emptied: one goes when its note is next moved, deleted or
+  restored. An edit in place keeps it.
+- Off: the next save of each note stores a copy again. Notes saved meanwhile read
+  right whatever the switch says.
+- The column drop (#3054) needs this on, and a floor at a release that no longer
+  names the columns.
+- What is given up: the bookkeeping canary compares the copy with the folder row.
+  For a note without one it only reports a deleted folder row, not a live but
+  wrong one. And the heal that places a note with no folder reference reads the
+  copy: `notes_live_folder_ref_check` keeps such a live note from being written, so
+  never drop that check while this is on.
+- The engram-infra `service_flags/schema.json` needs the property first.
+
 `body_stamp_backfill` (`off`, `dry_run` or `on`, default `off`, DB row fallback
 on self-host, as `body_write_stop`) does the same for notes saved before the
 write stop: it puts the stamp in place of the stored text of every note, live or

@@ -3,8 +3,8 @@ defmodule Engram.Notes.FolderEnvelopeReadsTest do
   # from the `folder_ciphertext` envelope, so T3 can stop writing it. A
   # note's folder is its path's (`Helpers.extract_folder/1`), and a folder
   # listing's is its `folder_ref_id` row's chain. Here the envelope does
-  # not open (the column is NOT NULL until T3/T4): every read still places
-  # the note.
+  # not open: every read still places the note. A note with no envelope at
+  # all: `Engram.Notes.FolderCopyTest`.
   use Engram.DataCase, async: false
 
   alias Engram.Fixtures

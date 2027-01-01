@@ -369,10 +369,9 @@ defmodule Engram.Notes.Note do
       [:user_id, :vault_id] ++
         address(changeset) ++
         [
-          # Not `:folder_hmac`: a note's folder is its `folder_ref_id`, and a
-          # later release stops writing the hash (R9). A marker still needs it.
-          :folder_ciphertext,
-          :folder_nonce,
+          # No `:folder_*`: a note's folder is its `folder_ref_id`, and a write
+          # may leave its copy out (`Engram.Notes.FolderCopy`). A marker needs
+          # all three.
           :content_ciphertext,
           :content_nonce,
           :title_ciphertext,

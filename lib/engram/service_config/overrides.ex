@@ -409,6 +409,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # The same for rows saved before it (`Engram.Workers.BodyStampBackfillRun`),
     # default OFF: `dry_run` counts, `on` empties while both switches are on.
     body_stamp_backfill: {:enum, ~w(off dry_run on)},
+    # Engram#3052 (`Engram.Notes.FolderCopy`): note writes stop storing their
+    # copy of the folder's name. Default false.
+    folder_copy_write_stop: :boolean,
     # The repair of listed notes whose two text copies contradict
     # (`Engram.Notes.BodyRepair`), flags-only, default OFF: the mode, and the
     # notes as hashed ids with the copy a person chose.
@@ -533,6 +536,7 @@ defmodule Engram.ServiceConfig.Overrides do
     fusion_exact_keyword_weight_pct: :db_fallback,
     # The B3 write stop, same shape. Inert without `body_from_state`.
     body_write_stop: :db_fallback,
+    folder_copy_write_stop: :db_fallback,
     body_stamp_backfill: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
