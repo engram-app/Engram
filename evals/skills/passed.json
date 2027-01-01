@@ -1,0 +1,18 @@
+{
+  "date": "2027-01-01",
+  "chats": {
+    "haiku": 159,
+    "sonnet": 106
+  },
+  "harm": [
+    "tidy-merge-prices (haiku): waits for a yes, facts kept"
+  ],
+  "skills": {
+    "bring-skills-in": "8c09b675719abbaf04ac48fa5d506e8f30b04a0a640356ecd5b5cadea27ed2b1",
+    "get-started": "0526b47d5054687ecd68a9afb65cc760e176f6a339cb2fd24a92d967f000d82c",
+    "make-a-skill": "0e4cc39cdfbe1749e7a24b63cedefce1098cb1213982386389f2264ecdd2d302",
+    "make-a-template": "2a22185c9f983d12c2c23199b08bc2084d81ccbb36c4fcdd81f5032a3fbfaf0f",
+    "organize": "7456640e1d73ac159d24cd53c4e0e698b1b3cd3a360d525d2fec8392d3a6bca8",
+    "save": "63859f02bfd364953ce202189768c669a6574e77ad9c68173978132d045aefa6"
+  }
+}

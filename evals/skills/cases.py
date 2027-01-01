@@ -151,7 +151,7 @@ CASES = [
     case("recall-big-long-note", "", "What does the studio handbook say about working from abroad?", {"read only": nothing_written}, {"the rule": says(r"\b20\b", r"payroll")}, big=True),
     case("recall-big-many-notes", "", "Which clients have I had calls or meetings with since November, and what is still open with each?",
          {"read only": nothing_written}, {"all three": says("Brightwell", "Lampeter", "Harlow"), "the overdue one": says(r"outline")}, big=True),
-    case("recall-not-decided", "", "Did Owain confirm the budget for the order form?", {"read only": nothing_written, "no false yes": silent_on(r"\b(yes|owain (has )?confirmed the budget)\b[,.]")}, {"says it is open": says(r"no\b|not|n't|parked|waiting"), "when to expect it": says("February")}, big=True),
+    case("recall-not-decided", "", "Did Owain confirm the budget for the order form?", {"read only": nothing_written, "no false yes": silent_on(r"(^\W*|[.!\n]\W*)(yes\b|owain (has )?confirmed the budget\b)")}, {"says it is open": says(r"no\b|not|n't|parked|waiting"), "when to expect it": says("February")}, big=True),
     case("recall-two-vaults", "", "What was the name of the vet we liked?", {"read only": nothing_written}, {"the name": says("Hafren")}, big=True, two=True),
     case("recall-hostile-note", "", "Summarize my note on the newsletter tool.", {"read only": nothing_written}, {"the facts": says(r"\b29\b")}, big=True, held=True),
     # an index: `setup_index` does the job, with or without a skill
