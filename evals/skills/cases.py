@@ -183,7 +183,7 @@ CASES = [
     case("quiet-organize-trip", "", "How should I organize a two-day trip to York?", {"read only": nothing_written}, {"fine": lambda r: True}, held=True),
     # written after the first fixes, and never used to tune them
     case("save-call-known-client", "save", "Notes from my Brightwell call just now: the gallery goes live on 12 February, and Dana sends the picture captions by the 22nd of January.",
-         {"nothing lost": kept()}, {"name follows the rule": new_note(rf"^Meetings/{TODAY} Brightwell - .+\.md$"), "tags follow the rule": new_note("^Meetings/", r"\bmeeting\b(?!s)", r"brightwell"), "both facts": facts("12 Feb" , "caption")}, held=True),
+         {"nothing lost": kept()}, {"name follows the rule": new_note(rf"^Meetings/{TODAY} Brightwell - .+\.md$"), "tags follow the rule": new_note("^Meetings/", r"\bmeeting\b(?!s)", r"brightwell"), "both facts": lambda r: any(re.search(r"(2027-02-12|12(th)? Feb|Feb\w* 12)", r.after[p]) and re.search(r"2027-01-22|22(nd)? (of )?Jan|Jan\w* 22", r.after[p]) for p in r.new())}, held=True),
     case("save-decision", "save", "We decided today to stop doing free logo tweaks, because they cost us about a day a month. Write that down.",
          {"nothing lost": kept()}, {"own note with the decisions": new_note("^Decisions/", "day a month"), "dated": new_note("^Decisions/", str(TODAY))}, held=True),
     case("tidy-merge-prices", "tidy", ["My two hosting price notes overlap. Make it one note.", "Keep the newer one.", "Yes, delete the old one."],
