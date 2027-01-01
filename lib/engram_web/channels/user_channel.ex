@@ -48,8 +48,7 @@ defmodule EngramWeb.UserChannel do
     base = %{
       # What the plugin is refused below, and what to install. Read from the
       # one function every gate uses, so a client can self-pause before a write.
-      plugin_floor:
-        Engram.PluginVersion.recovery_fields(nil) |> Map.take([:min_version, :update_to]),
+      plugin_floor: plugin_floor(nil),
       raw_attachment_upload: true,
       raw_attachment_download: true,
       crdt_diff_refusal: true,
@@ -94,15 +93,23 @@ defmodule EngramWeb.UserChannel do
   @doc """
   `features/0` for the socket whose `assigns` asked: `direct_attachments`
   only where the direct routes accept its credential (not an OAuth grant),
-  and `attachment_formats` `[2, 3]` only there with the v3 write flag on.
+  `attachment_formats` `[2, 3]` only there with the v3 write flag on, and
+  `plugin_floor` with the user's own minimum.
   """
   def features(assigns) do
     claims = assigns[:oauth_claims]
 
     Map.merge(features(), %{
       direct_attachments: Direct.advertised?(claims),
-      attachment_formats: Direct.formats(claims)
+      attachment_formats: Direct.formats(claims),
+      plugin_floor: plugin_floor(assigns[:current_user])
     })
+  end
+
+  defp plugin_floor(user) do
+    nil
+    |> Engram.PluginVersion.recovery_fields(Engram.ClientGate.minimum(user))
+    |> Map.take([:min_version, :update_to])
   end
 
   @impl true

@@ -134,6 +134,11 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: :incomplete
     ],
+    Engram.Workers.BodyStampBackfillRun => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.ToolFolderCleanup => [
       fields: [:worker],
       period: :infinity,

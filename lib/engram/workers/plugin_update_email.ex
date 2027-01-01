@@ -10,9 +10,9 @@ defmodule Engram.Workers.PluginUpdateEmail do
 
   alias Engram.Accounts
   alias Engram.Accounts.User
+  alias Engram.ClientGate
   alias Engram.Mailer
   alias Engram.PluginRefusals
-  alias Engram.PluginVersion
 
   @doc "Queues the email. Call it inside the transaction that claims the row."
   @spec enqueue!(Ecto.UUID.t(), String.t()) :: Oban.Job.t()
@@ -25,7 +25,7 @@ defmodule Engram.Workers.PluginUpdateEmail do
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"user_id" => user_id, "floor" => floor}} = job) do
     with true <- PluginRefusals.sending?(),
-         %{min: ^floor, show: version} <- PluginVersion.effective_minimum(),
+         %{min: ^floor, show: version} <- ClientGate.minimum(%{id: user_id}),
          %User{deleted_at: nil, email: email} = user when is_binary(email) <-
            Accounts.get_user_uncached(user_id) do
       user

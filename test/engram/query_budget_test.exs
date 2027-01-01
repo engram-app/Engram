@@ -137,7 +137,9 @@ defmodule Engram.QueryBudgetTest do
     # `notes_name_live` guard (1) and `PathWrites.contracted?/0` (5). A load
     # inside a transaction is cached only after it commits, so each of the
     # tool's five asks reads the catalog, once a minute per node.
-    "mcp read_notes oauth cold" => 28,
+    # +1 (29): the user's own plugin minimum (`ClientGate.minimum/1`,
+    # 2027-01-01), the same cached read as `account_paused`; warm it is an ETS hit.
+    "mcp read_notes oauth cold" => 29,
     # Each kept query required:
     #  1 rotation lock: a write reads it fresh from the DB (RotationGate).
     #  2, 3, 11 begin / tenant_enter / commit: the one tenant txn (RLS).

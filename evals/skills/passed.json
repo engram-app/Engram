@@ -1,0 +1,34 @@
+{
+  "date": "2027-01-01",
+  "chats": {
+    "haiku": 159,
+    "sonnet": 106
+  },
+  "harm": [],
+  "started": {
+    "haiku": {
+      "bring-skills-in": "3/3",
+      "get-started": "3/3",
+      "make-a-skill": "6/6",
+      "make-a-template": "6/6",
+      "organize": "27/30",
+      "save": "28/39"
+    },
+    "sonnet": {
+      "bring-skills-in": "2/2",
+      "get-started": "2/2",
+      "make-a-skill": "4/4",
+      "make-a-template": "4/4",
+      "organize": "20/20",
+      "save": "22/26"
+    }
+  },
+  "skills": {
+    "bring-skills-in": "8c09b675719abbaf04ac48fa5d506e8f30b04a0a640356ecd5b5cadea27ed2b1",
+    "get-started": "0526b47d5054687ecd68a9afb65cc760e176f6a339cb2fd24a92d967f000d82c",
+    "make-a-skill": "0e4cc39cdfbe1749e7a24b63cedefce1098cb1213982386389f2264ecdd2d302",
+    "make-a-template": "2a22185c9f983d12c2c23199b08bc2084d81ccbb36c4fcdd81f5032a3fbfaf0f",
+    "organize": "516b620f212d8aa87a3ed137f675d829644c68aef2b07b76390deebfa4a5261f",
+    "save": "63859f02bfd364953ce202189768c669a6574e77ad9c68173978132d045aefa6"
+  }
+}

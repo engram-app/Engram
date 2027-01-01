@@ -563,6 +563,15 @@ if v = System.get_env("QDRANT_STRICT_MEMORY_PERCENT"),
 if v = System.get_env("QDRANT_PREFLIGHT_MARGIN_POINTS"),
   do: config(:engram, :qdrant_preflight_margin_points, String.to_integer(v))
 
+# Copies of each shard a NEW collection is created with, for a Qdrant cluster
+# of two or more servers. Unset = not sent: the server's default, one copy.
+if v = System.get_env("QDRANT_REPLICATION_FACTOR") do
+  case Integer.parse(v) do
+    {copies, ""} when copies >= 1 -> config :engram, :qdrant_replication_factor, copies
+    _ -> raise "QDRANT_REPLICATION_FACTOR must be a whole number of at least 1"
+  end
+end
+
 # Auth provider selection: "local" (built-in email/password) or "clerk" (SaaS JWKS)
 # Default: local, so self-hosters get working auth with zero third-party config.
 # A prod boot that looks like SaaS must name it explicitly (RuntimeConfig).

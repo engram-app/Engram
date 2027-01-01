@@ -1576,12 +1576,12 @@
         "readOnlyHint": false,
         "title": "Delete"
       },
-      "description": "Delete up to 20 paths into trash. A folder with anything in it needs recursive. The reply's delete_op_id undoes the whole call through restore_deleted. A path that holds nothing succeeds with deleted: false.",
+      "description": "Delete up to 20 paths into trash. Did the user not ask for this delete, such as after a merge? Ask first. restore_deleted undoes it, with the reply's delete_op_id. A path that holds nothing succeeds with deleted: false.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "paths": {
-            "description": "Paths to delete. End one with / to mean a folder.",
+            "description": "End one with / to mean a folder.",
             "items": {
               "type": "string"
             },
@@ -1591,7 +1591,7 @@
           },
           "recursive": {
             "default": false,
-            "description": "Also delete everything inside the folders named",
+            "description": "Needed for a folder with anything in it",
             "type": "boolean"
           },
           "vault_id": {

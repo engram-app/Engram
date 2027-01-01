@@ -374,8 +374,12 @@ config :engram, Oban,
         # The index rebuild's state line, a no-op unless `rebuild_report` is on.
         {"45 0-9,11-23 * * *", Engram.Workers.RebuildReport},
         # Copies old stored bodies into version history while the `body_keep`
-        # flag says so. Not 10:30, the inactivity cleanup's.
-        {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},
+        # flag says so. Not 10:30, the inactivity cleanup's. Every other hour: a
+        # tick only starts a run, and the two walks share the minute.
+        {"30 0-8/2,12-22/2 * * *", Engram.Workers.BodyKeepRun},
+        # Empties old stored bodies the CRDT state gives back while the
+        # `body_stamp_backfill` flag says so.
+        {"30 1-23/2 * * *", Engram.Workers.BodyStampBackfillRun},
         # Deletes stored `node_modules`-like empty folders while the
         # `tool_folder_cleanup` flag says so. The hours ReconcileEmbeddings
         # leaves :02 free.
@@ -519,6 +523,15 @@ config :logger, :default_formatter,
     :saved,
     :why,
     :would_save,
+    # And of `Engram.Workers.BodyStampBackfillRun`.
+    :already_stamped,
+    :failed,
+    :failed_why,
+    :kept,
+    :kinds,
+    :no_body,
+    :stamped,
+    :would_stamp,
     :op_id,
     :cap,
     :category,

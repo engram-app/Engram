@@ -1862,9 +1862,9 @@ defmodule Engram.MCP.Tools do
     %{
       name: "delete_item",
       description:
-        "Delete up to #{Items.max_items()} paths into trash. A folder with anything in it needs " <>
-          "recursive. The reply's delete_op_id undoes the whole call through restore_deleted. A " <>
-          "path that holds nothing succeeds with deleted: false.",
+        "Delete up to #{Items.max_items()} paths into trash. Did the user not ask for this delete, " <>
+          "such as after a merge? Ask first. restore_deleted undoes it, with the reply's " <>
+          "delete_op_id. A path that holds nothing succeeds with deleted: false.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1873,12 +1873,12 @@ defmodule Engram.MCP.Tools do
             "items" => %{"type" => "string"},
             "minItems" => 1,
             "maxItems" => Items.max_items(),
-            "description" => "Paths to delete. End one with / to mean a folder."
+            "description" => "End one with / to mean a folder."
           },
           "recursive" => %{
             "type" => "boolean",
             "default" => false,
-            "description" => "Also delete everything inside the folders named"
+            "description" => "Needed for a folder with anything in it"
           }
         },
         "required" => ["paths"]

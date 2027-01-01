@@ -206,6 +206,17 @@ defmodule Engram.PluginRefusalsTest do
       assert :ok = run(user, "1.36.0")
     end
 
+    test "a user's own minimum is the one the email names", %{user: user} do
+      {:ok, _} = Engram.Admin.ClientLocks.require_plugin(user.id, "1.47.0", "r")
+
+      expect(Engram.Email.ProviderMock, :send, fn _to, _subject, html, _opts ->
+        assert html =~ "1.47.0"
+        :ok
+      end)
+
+      assert :ok = run(user, "1.47.0")
+    end
+
     test "sends nothing to a deleted account" do
       assert :ok = run(insert(:user, deleted_at: DateTime.utc_now()))
     end

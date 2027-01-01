@@ -126,6 +126,11 @@ item 4), so B4 cannot drop the column outright while any exist: it NULLs
 the projectable rows and the repack reclaims them, or the column stays
 until those kinds are projectable.
 
+**Decided 2027-01-01: the column stays.** `body_stamp_backfill`
+(`Engram.Notes.BodyStampBackfill`) empties it where the state gives the text
+back exactly, then the repack reclaims the space. The other notes keep their
+text there. No drop migration and no further floor raise.
+
 **Audit gate for both B3 (T4c, #3038) and B4 (T5b, #3039), added 2026-12-21:**
 `tail_only` in the prod drift audit is 0, or every such note is explained. A
 note with update-log rows and no CRDT state counts there, and its only copy can

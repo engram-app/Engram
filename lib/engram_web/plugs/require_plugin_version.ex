@@ -42,7 +42,7 @@ defmodule EngramWeb.Plugs.RequirePluginVersion do
     conn = assign(conn, :plugin_version, reported)
     obsidian? = conn |> get_req_header("user-agent") |> PluginVersion.obsidian_client?()
 
-    case Engram.ClientGate.plugin_version(reported, obsidian?) do
+    case Engram.ClientGate.plugin_version(conn.assigns[:current_user], reported, obsidian?) do
       :ok ->
         conn
 

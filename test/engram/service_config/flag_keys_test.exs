@@ -138,6 +138,17 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
         do: assert(key in Overrides.flags_only())
   end
 
+  test "the stamp backfill of old bodies is off by default, and a DB row can set it" do
+    assert {:ok, :body_stamp_backfill} = Overrides.flag_key("body_stamp_backfill")
+    refute :body_stamp_backfill in Overrides.flags_only()
+
+    for mode <- ~w(off dry_run on),
+        do: assert(:ok = Overrides.validate(:body_stamp_backfill, mode))
+
+    assert {:error, _} = Overrides.validate(:body_stamp_backfill, true)
+    assert Engram.ServiceConfig.get(:body_stamp_backfill, "off") == "off"
+  end
+
   test "the empty points' switches are flags-only, default off, the confirmation a typed one" do
     for key <- [:empty_point_skip, :empty_point_purge] do
       assert key in Overrides.flags_only()

@@ -582,11 +582,26 @@ defmodule Engram.Vector.QdrantLayout do
     # collection is not drift and boot never PATCHes it (Qdrant cannot
     # convert in place).
     dense = %{"size" => size, "distance" => "Cosine", "on_disk" => true, "datatype" => datatype}
-    body = Map.put(storage(version, false), "vectors", %{name => dense})
+
+    body =
+      version
+      |> storage(false)
+      |> Map.put("vectors", %{name => dense})
+      |> Map.merge(replication())
 
     if tenant_layout?(version),
       do: put_in(body, ["optimizers_config", "max_segment_size"], segment_kb),
       else: body
+  end
+
+  # Copies of each shard a NEW collection keeps (`QDRANT_REPLICATION_FACTOR`).
+  # Unset sends nothing: the server's own default. `diff/2` never compares it,
+  # so an existing collection keeps the factor it has.
+  defp replication do
+    case ServiceConfig.get(:qdrant_replication_factor) do
+      nil -> %{}
+      copies -> %{"replication_factor" => copies}
+    end
   end
 
   @doc """

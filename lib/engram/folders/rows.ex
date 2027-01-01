@@ -366,6 +366,14 @@ defmodule Engram.Folders.Rows do
       else: :ok
   end
 
+  @doc """
+  Whether the vault holds more folders than `cap`, counted as a create counts
+  them (rows no listing shows take no place). Runs inside the caller's tenant
+  transaction.
+  """
+  @spec over_cap?(Ecto.UUID.t(), Ecto.UUID.t(), non_neg_integer()) :: boolean()
+  def over_cap?(user_id, vault_id, cap), do: count_held(user_id, vault_id, cap + 1, 1) > cap
+
   # How many folders the vault holds against `limit`, before `missing` more.
   # A folder whose last note or file went away keeps its row, and no listing
   # shows it: such a row must not take a place the user cannot free. The rows
