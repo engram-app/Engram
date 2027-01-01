@@ -44,9 +44,7 @@ defmodule Engram.SealedWriteProbe do
     {"Engram.DataMigrations.NoteSizes", "note_bodies"} =>
       "sets content_ct to itself, under a row lock",
     {"Engram.DataMigrations.FolderTable", "folders"} =>
-      "gated/3: row lock on the user until commit, and dek_version compared",
-    {"Engram.DataMigrations.RootRefs", "folders"} =>
-      "FolderTable.gated/3: row lock on the user until commit, and dek_version compared"
+      "gated/3: row lock on the user until commit, and dek_version compared"
   }
 
   # What tests build their rows with; no code in lib/ calls it.

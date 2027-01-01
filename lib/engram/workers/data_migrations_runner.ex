@@ -39,7 +39,6 @@ defmodule Engram.Workers.DataMigrationsRunner do
     Engram.DataMigrations.NoteIndexState,
     Engram.DataMigrations.NoteSizes,
     Engram.DataMigrations.FolderTable,
-    Engram.DataMigrations.RootRefs,
     Engram.DataMigrations.KeyAliases,
     Engram.DataMigrations.PersonOriginBackfill,
     Engram.DataMigrations.EffectiveDates,

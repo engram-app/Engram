@@ -19,7 +19,7 @@ defmodule Engram.Release.NotesPathContract do
   DDL it checks, and defers when one fails (the ledger stays open, the next
   boot retries, boot continues):
 
-    * the `note_name`, `root_refs` and `note_name_key` ledgers are done:
+    * the `note_name` and `note_name_key` ledgers are done:
       until then O keeps release N's stored-key reads, which need the
       indexes this drops (a warning each boot, as release L's steps defer).
       Once the drop has run, `Engram.Notes.PathWrites.contracted?/0` latches
@@ -32,7 +32,9 @@ defmodule Engram.Release.NotesPathContract do
       this drops (a warning each boot);
     * no live note lacks a `name_key` (counted through the maintenance
       credential, `NotesPathExpand.count/2`): every live note must be
-      findable by its folder row and name once its path keys are gone.
+      findable by its folder row and name once its path keys are gone. The
+      key trigger leaves `name_key` NULL on a note with no folder reference,
+      so this also holds the drop for a root note that never got one.
 
   Then, in order, each statement once per boot (`BootStep.exec/3`): the
   `notes_derive_core_keys` function and trigger without the two link keys
@@ -46,7 +48,7 @@ defmodule Engram.Release.NotesPathContract do
   """
 
   alias Engram.DataMigrations
-  alias Engram.DataMigrations.{NoteName, NoteNameKey, RootRefs}
+  alias Engram.DataMigrations.{NoteName, NoteNameKey}
   alias Engram.Logger.Metadata
   alias Engram.Release.{BootStep, Floor, NotesPathExpand}
 
@@ -57,9 +59,9 @@ defmodule Engram.Release.NotesPathContract do
   @unkeyed "SELECT count(*) FROM notes WHERE deleted_at IS NULL AND kind = 'note' " <>
              "AND name_key IS NULL"
 
-  # The ledgers that make every live note findable by name: the S2 name fill,
-  # the S6 1b root folder references and the legacy notes' `name_key` fill.
-  @prior for m <- [NoteName, RootRefs, NoteNameKey], do: {m.name(), m.version()}
+  # The ledgers that make every live note findable by name: the S2 name fill
+  # and the legacy notes' `name_key` fill.
+  @prior for m <- [NoteName, NoteNameKey], do: {m.name(), m.version()}
 
   @doc "The `{name, version}` ledgers the drop waits for (see the moduledoc)."
   @spec prior() :: [{String.t(), pos_integer()}]

@@ -262,6 +262,30 @@ defmodule Engram.Release.NotesPathContractTest do
     refute ledger_done?()
   end
 
+  # Why the drop needs no ledger for root folder references: the key trigger
+  # leaves `name_key` NULL on a note with none, so the unkeyed count sees it.
+  test "defers, dropping nothing, while a live note has no folder reference" do
+    :ok = Engram.Fixtures.keyed_writes!()
+    note = committed_note!("x.md")
+    id = Ecto.UUID.dump!(note.id)
+    :ok = Engram.LegacyNullRefs.allow_committed!(:unboxed)
+
+    # Runs before the check goes back (LIFO): it was validated, so no NULL
+    # may remain.
+    on_exit(fn ->
+      unboxed(fn ->
+        Repo.query!("UPDATE notes SET folder_ref_id = vault_id WHERE id = $1", [id])
+      end)
+    end)
+
+    unboxed(fn -> Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [id]) end)
+
+    log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
+    assert log =~ "notes_path_contract unkeyed=1"
+    assert index("notes_path_live") == :valid
+    refute ledger_done?()
+  end
+
   test "defers, dropping nothing, without the name guard" do
     unboxed(fn -> Repo.query!("DROP INDEX #{NotesPathExpand.unique_index()}") end)
 
@@ -326,7 +350,7 @@ defmodule Engram.Release.NotesPathContractTest do
                    )
         end)
 
-      assert log =~ "notes_path_contract ledgers_open=note_name,root_refs,note_name_key"
+      assert log =~ "notes_path_contract ledgers_open=note_name,note_name_key"
       assert index("notes_path_live") == :valid
       assert "path_ci_hmac" in columns()
       refute ledger_done?()

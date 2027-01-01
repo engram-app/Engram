@@ -190,8 +190,6 @@
 66	test/engram/data_migrations/note_split_lock_test.exs
 44	test/engram/data_migrations/person_origin_backfill_test.exs
 92	test/engram/data_migrations/progress_log_test.exs
-93	test/engram/data_migrations/root_refs_fleet_test.exs
-1008	test/engram/data_migrations/root_refs_test.exs
 196	test/engram/data_migrations_test.exs
 2	test/engram/dead_columns_test.exs
 592	test/engram/delete_op_id_test.exs

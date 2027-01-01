@@ -263,8 +263,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # kill switch (ships off) and pace.
     note_path_blank: :boolean,
     note_path_blank_max_fixed: {:integer, 1..1_000_000},
-    # S6 step 1b: the root folder reference fill (`DataMigrations.RootRefs`).
-    root_refs: :boolean,
     # S6 step 6 phase 2: folder renames leave attachments in place (kill switch).
     attachment_write_stop: :boolean,
     # SaaS only (`Engram.Logs`): true, `POST /api/logs` writes no `client_logs`
@@ -505,7 +503,6 @@ defmodule Engram.ServiceConfig.Overrides do
     name_terms_backfill: :db_fallback,
     note_meta_backfill: :db_fallback,
     note_name_backfill: :db_fallback,
-    root_refs: :db_fallback,
     # The B1 body shadow compare's sample rate and kill switch: a reviewed
     # flags PR on prod and staging, a DB row on self-host.
     body_shadow_permille: :db_fallback,
