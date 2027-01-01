@@ -66,6 +66,34 @@ defmodule Engram.ObanQueueConfigTest do
     for {mod, queue} <- @own_queue_crons, do: assert(worker_queue(mod) == queue)
   end
 
+  # NoteCommitted runs after every note write, and `events` has 2 slots: a
+  # worker that may run for minutes holds a user's write behind it (prod
+  # 2026-12-23: RebuildDryRun there, NoteCommitted waited 28 s on average).
+  # Maintenance and rebuild work goes elsewhere. Listed here, not yet moved:
+  # FinalizeRevision (one note's pending copies), PurgeExports (one account's
+  # archives, at its deletion) and PersonOriginSync (its one-time backfill
+  # runs 100 users a job).
+  @long_on_note_committed_queue [
+    Engram.Workers.FinalizeRevision,
+    Engram.Workers.PersonOriginSync,
+    Engram.Workers.PurgeExports
+  ]
+
+  test "no long-running worker joins NoteCommitted's queue" do
+    queue = worker_queue(Engram.Workers.NoteCommitted)
+
+    long =
+      for mod <- ObanWorkers.all(),
+          worker_queue(mod) == queue,
+          # `:infinity` is an atom, which sorts above every number.
+          mod.timeout(%Oban.Job{args: %{}}) > :timer.minutes(2),
+          do: mod
+
+    assert Enum.sort(long) == Enum.sort(@long_on_note_committed_queue),
+           "a worker that can run over 2 minutes holds one of the 2 #{queue} slots " <>
+             "NoteCommitted waits for: put it on another queue"
+  end
+
   # CimdJwksRefresh: every 5 min, up to 4 vendor fetches in flight (#1974
   # review). On `maintenance` it would hold a slot most of every hour and push
   # the daily backstops behind it; on its own 1-slot queue a slow vendor delays

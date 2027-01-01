@@ -335,7 +335,7 @@ defmodule Engram.RebuildTest do
     # coordinator run seals.
     defp dry_run! do
       assert :ok = perform_job(RebuildDryRun, %{})
-      Oban.drain_queue(queue: :events)
+      Oban.drain_queue(queue: :rebuild)
       assert :ok = perform_job(RebuildDryRun, %{})
     end
 
