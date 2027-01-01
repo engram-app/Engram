@@ -43,8 +43,12 @@ defmodule Engram.Workers.BodyRepairRun do
   @doc "Queues a run when the flags ask for one that has not been done."
   @spec wake() :: :ok
   def wake do
-    if order() not in [:unknown, done()], do: {:ok, _} = Oban.insert(new(%{}))
-    :ok
+    if order() in [:unknown, done()] do
+      :ok
+    else
+      {:ok, _} = Oban.insert(new(%{}))
+      :ok
+    end
   end
 
   @impl Oban.Worker
