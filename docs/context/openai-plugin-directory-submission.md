@@ -66,12 +66,13 @@ OpenAI rescans the MCP server daily. Tool changes need no new ZIP. Metadata or s
 ### Skills
 `openai-plugin/skills/<name>/SKILL.md` (get-started, save, organize, make-a-template, make-a-skill, bring-skills-in) is the one source for every app:
 - **ChatGPT**: in the ZIP. OpenAI finds the folder by itself; `onboardingSkill` in `plugin.json` names the first one. "Check skills" is a required scan and can take up to 2 hours.
-- **Any app** (`npx skills add engram-app/skills`): `.github/workflows/sync-skills-repo.yml` copies the skills, the LICENSE and `docs/skills-repo/README.md` to the public `engram-app/skills` repo on merge. Never edit that repo by hand; a new skill also needs a README row.
-- **Claude**: `Engram.MCP.Skills` embeds the files at compile time and serves them over the MCP skills extension (beta), behind the `mcp_skills` flag, default off. Declared only in `server/discover` (revision 2026-07-28); `initialize` never names it. Test with `claude mcp add --transport http <name> <url>`, then View skills in `/mcp`.
+- **Any app** (`npx skills add engram-app/skills`): `.github/workflows/sync-skills-repo.yml` builds the public `engram-app/skills` repo on merge with `scripts/build_skills_repo.py`. Never edit that repo by hand; a new skill also needs a README row.
+- **Claude directory**: `engram-app/skills` is also a Claude plugin, `engram-ai-memory` (`engram` is another publisher's). Its manifest, server address and version come from `openai-plugin/`, and `docs/skills-repo/README.md` is the listing text. Claude's directory follows that repo's `main`, so a merge here is a new version there: raise `version` in `openai-plugin/plugin.json` with it. Submit at https://claude.ai/directory/manage, the server as an MCP connector first, then the plugin bundle (rules: https://claude.com/docs/plugins/submit).
+- **Claude, served by our server**: `Engram.MCP.Skills` embeds the files at compile time and serves them over the MCP skills extension (beta), behind the `mcp_skills` flag, default off. Declared only in `server/discover` (revision 2026-07-28); `initialize` never names it. Test with `claude mcp add --transport http <name> <url>`, then View skills in `/mcp`.
 
 Test a changed skill with `evals/skills/run.py` before it ships: CI fails until `evals/skills/passed.json` matches the skill texts. After a changed tool text, run `mix engram.mcp.tools_json --evals`.
 
-A new skill also goes in `@names` in `Engram.MCP.Skills`; `skills_test.exs` fails until it does. Raise `version` in `plugin.json` for every ZIP. Do not also bundle the skills in a Claude plugin: they would appear twice.
+A new skill also goes in `@names` in `Engram.MCP.Skills`; `skills_test.exs` fails until it does. Raise `version` in `plugin.json` for every ZIP. Keep `mcp_skills` off while the Claude plugin is listed: with both, each skill appears twice.
 
 ## Auth: reviewer login without codes
 OpenAI requires reviewer creds that "work immediately without MFA approval, email or SMS codes, magic links".

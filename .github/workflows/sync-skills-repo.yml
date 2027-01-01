@@ -1,8 +1,9 @@
 name: Sync skills to the public skills repo
 
-# engram-app/skills is what `npx skills add engram-app/skills` reads. The
-# source stays here (openai-plugin/skills, README in docs/skills-repo); this
-# replaces the copy on every change, so a deleted skill goes away there too.
+# engram-app/skills is our plugin in Claude's directory, and what
+# `npx skills add engram-app/skills` reads. The source stays here
+# (openai-plugin, README in docs/skills-repo); this replaces the copy on every
+# change, so a deleted skill goes away there too.
 #
 # The App (engram-infra-tf) is a ruleset bypass actor and in the push
 # allowlist on every repo, so it commits straight to main.
@@ -10,7 +11,8 @@ on:
   push:
     branches: [main]
     paths:
-      - "openai-plugin/skills/**"
+      - "openai-plugin/**"
+      - "scripts/build_skills_repo.py"
       - "docs/skills-repo/**"
       - "LICENSE"
   workflow_dispatch:
@@ -55,9 +57,7 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
-          rm -rf skills-repo/skills
-          cp -R openai-plugin/skills skills-repo/skills
-          cp docs/skills-repo/README.md LICENSE skills-repo/
+          python3 scripts/build_skills_repo.py skills-repo
           cd skills-repo
           git add -A
           if git diff --cached --quiet; then echo "Already up to date"; exit 0; fi
