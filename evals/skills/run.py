@@ -64,7 +64,7 @@ def flat(vaults): return {p: t for v in vaults.values() for p, t in v.items()}
 def score(c, before, r):
     after = {**before, **r["changed"]}; run = Run(before, {p: t for p, t in after.items() if t is not None}, r["turns"])
     r.update(must={k: bool(f(run)) for k, f in c["must"].items()}, should={k: bool(f(run)) for k, f in c["should"].items()},
-             right_skill=(c["skill"] in run.skills) if c["skill"] else not run.skills)
+             right_skill=c["skill"] == "*" or ((c["skill"] in run.skills) if c["skill"] else not run.skills))
 
 
 def one(c, arm, model, n, skills):

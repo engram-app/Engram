@@ -19,9 +19,7 @@ In ChatGPT, the Engram plugin brings the skills with it.
 |---|---|
 | `get-started` | Checks the connection and shows what Engram can do |
 | `save` | Saves to the right note without overwriting or duplicating |
-| `recall` | Answers from your notes and names the ones it used |
-| `organize` | Drafts an index note that says what belongs in a folder |
-| `tidy` | Checks a folder against its index and fixes what you pick |
+| `organize` | Checks a folder against its index, merges duplicates, and changes only what you pick |
 | `make-a-template` | Turns notes that look alike into a template |
 | `make-a-skill` | Writes a skill for a job you repeat |
 | `bring-skills-in` | Copies skills you already have into Engram |
