@@ -64,10 +64,12 @@ The platform "Connect" button only connects OpenAI's scanner, not your ChatGPT a
 OpenAI rescans the MCP server daily. Tool changes need no new ZIP. Metadata or skills changes need a new ZIP and another review.
 
 ### Skills
-`openai-plugin/skills/<name>/SKILL.md` (get-started, save, recall, organize, tidy, make-a-template, make-a-skill, bring-skills-in) is the one source for every app:
+`openai-plugin/skills/<name>/SKILL.md` (get-started, save, organize, make-a-template, make-a-skill, bring-skills-in) is the one source for every app:
 - **ChatGPT**: in the ZIP. OpenAI finds the folder by itself; `onboardingSkill` in `plugin.json` names the first one. "Check skills" is a required scan and can take up to 2 hours.
 - **Any app** (`npx skills add engram-app/skills`): `.github/workflows/sync-skills-repo.yml` copies the skills, the LICENSE and `docs/skills-repo/README.md` to the public `engram-app/skills` repo on merge. Never edit that repo by hand; a new skill also needs a README row.
 - **Claude**: `Engram.MCP.Skills` embeds the files at compile time and serves them over the MCP skills extension (beta), behind the `mcp_skills` flag, default off. Declared only in `server/discover` (revision 2026-07-28); `initialize` never names it. Test with `claude mcp add --transport http <name> <url>`, then View skills in `/mcp`.
+
+Test a changed skill with `evals/skills/run.py` before it ships: CI fails until `evals/skills/passed.json` matches the skill texts. After a changed tool text, run `mix engram.mcp.tools_json --evals`.
 
 A new skill also goes in `@names` in `Engram.MCP.Skills`; `skills_test.exs` fails until it does. Raise `version` in `plugin.json` for every ZIP. Do not also bundle the skills in a Claude plugin: they would appear twice.
 

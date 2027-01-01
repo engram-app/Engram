@@ -1,0 +1,767 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List Vaults"
+    },
+    "description": "List the vaults this connection can use and what each is for. Other tools take a name or ID as vault_id.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_vaults",
+    "title": "List Vaults"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Search Notes"
+    },
+    "description": "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "created_after": {
+          "description": "ISO 8601, inclusive",
+          "type": "string"
+        },
+        "created_before": {
+          "description": "Same",
+          "type": "string"
+        },
+        "diversity": {
+          "description": "0 most relevant, 1 most varied",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "fields": {
+          "description": "Frontmatter filters; all must match. eq, in: exact. gt to lte: numbers or ISO dates. after, before: ISO dates. missing: no filterable value. list_properties has the names.",
+          "items": {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "op": {
+                "default": "eq",
+                "enum": [
+                  "eq",
+                  "in",
+                  "gt",
+                  "gte",
+                  "lt",
+                  "lte",
+                  "after",
+                  "before",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "folder": {
+          "description": "With a query, can miss notes in subfolders",
+          "type": "string"
+        },
+        "limit": {
+          "default": 5,
+          "description": "Results, 1 to 20",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "default": "hybrid",
+          "description": "keyword: exact terms, code. vector: meaning. hybrid: both.",
+          "enum": [
+            "hybrid",
+            "keyword",
+            "vector"
+          ],
+          "type": "string"
+        },
+        "properties": {
+          "description": "Which to show",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "query": {
+          "description": "Omit to list recent notes",
+          "type": "string"
+        },
+        "similar_to": {
+          "description": "Note path. Not with query.",
+          "type": "string"
+        },
+        "tags": {
+          "description": "Notes must carry these tags",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "description": "Frontmatter type, any case",
+          "type": "string"
+        },
+        "updated_after": {
+          "description": "Same",
+          "type": "string"
+        },
+        "updated_before": {
+          "description": "Same. Can miss the last hour of edits.",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Vault name or ID. Omit to search every vault.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "search_notes",
+    "title": "Search Notes"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List Properties"
+    },
+    "description": "List the tags and frontmatter fields used in a vault, with note counts, value kinds, ranges and the most used values. Use it for the tags and fields filters of search_notes.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "next_cursor from the last reply",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_properties",
+    "title": "List Properties"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List Folder Contents"
+    },
+    "description": "List the notes, attachments and subfolders directly in one folder, after its index. With recursive, also every folder below it, with note counts.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "next_cursor from the last reply",
+          "type": "string"
+        },
+        "folder": {
+          "description": "Folder path. Omit for the vault root.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Notes per page: default 200, at most 1000",
+          "type": "integer"
+        },
+        "properties": {
+          "description": "Which to show",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "recursive": {
+          "description": "Include every folder below",
+          "type": "boolean"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_folder",
+    "title": "List Folder Contents"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Set Up Folder Index"
+    },
+    "description": "Call first to write or improve a folder's index (a note: what belongs there, how notes are written) or to organize it. Returns facts and steps; saves nothing.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "Omit for the whole vault",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "setup_index",
+    "title": "Set Up Folder Index"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read Notes"
+    },
+    "description": "Read 1 to 20 notes in full. An attachment path returns its download address. For a long note, outline returns its headings and section one heading's part. A path with nothing there is reported and does not fail the call.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "next_cursor from the last reply; keep the other arguments",
+          "type": "string"
+        },
+        "format": {
+          "default": "text",
+          "description": "text: a text block. json: structuredContent, for programs. both: twice.",
+          "enum": [
+            "both",
+            "text",
+            "json"
+          ],
+          "type": "string"
+        },
+        "include_links": {
+          "default": false,
+          "description": "Add backlinks, links out, attachments and broken links. Can trail an edit by a minute.",
+          "type": "boolean"
+        },
+        "outline": {
+          "default": false,
+          "description": "Headings only, no text",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Note paths, e.g. [\"Health/A.md\"]",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "section": {
+          "description": "Heading without #, subsections included. One path only.",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "name": "read_notes",
+    "title": "Read Notes"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Create Note"
+    },
+    "description": "Create a note from a title. Engram picks the best folder unless one is given, and creates the folder if needed. Never overwrites: fails if the path is taken. To choose the exact path use write_note.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "Markdown",
+          "type": "string"
+        },
+        "suggested_folder": {
+          "description": "Folder the user named. Omit to let Engram choose.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Title for the new note",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "create_note",
+    "title": "Create Note"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Write Note"
+    },
+    "description": "Create a note at an exact path, or replace all of its text. Replacing needs base_hash from a full read_notes read, and writes nothing if the note changed since. For part of a note use edit_note or append_to_note.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_hash": {
+          "description": "content_hash from read_notes. Required when the note exists.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Full markdown",
+          "type": "string"
+        },
+        "path": {
+          "description": "Full path, e.g. \"Health/New Note.md\"",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "write_note",
+    "title": "Write Note"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Append to Note"
+    },
+    "description": "Add text at the end of a note, or at the top. Creates a missing note, headed # <name>. Repeating the call adds the text again.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_hash": {
+          "description": "content_hash from read_notes: refuse if the note changed since",
+          "type": "string"
+        },
+        "path": {
+          "description": "Note path",
+          "type": "string"
+        },
+        "position": {
+          "default": "end",
+          "description": "start: above the text, below any frontmatter",
+          "enum": [
+            "end",
+            "start"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "Markdown to add",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "append_to_note",
+    "title": "Append to Note"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Edit Note"
+    },
+    "description": "Change part of a note: replace_text swaps exact text, replace_section replaces what is under a heading, insert_section adds under one. Writes nothing if there is no match. For properties use update_frontmatter.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_hash": {
+          "description": "content_hash from read_notes: refuse if the note changed since",
+          "type": "string"
+        },
+        "content": {
+          "description": "Sections: markdown",
+          "type": "string"
+        },
+        "expected_replacements": {
+          "description": "replace_text: fail unless this many match",
+          "type": "integer"
+        },
+        "find": {
+          "description": "replace_text: exact text",
+          "type": "string"
+        },
+        "heading": {
+          "description": "Sections: heading without #",
+          "type": "string"
+        },
+        "level": {
+          "default": 2,
+          "description": "Sections: heading level",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "description": "How to edit",
+          "enum": [
+            "replace_text",
+            "replace_section",
+            "insert_section"
+          ],
+          "type": "string"
+        },
+        "occurrence": {
+          "default": 0,
+          "description": "replace_text: 0 first, 1 second, -1 all",
+          "minimum": -1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Note path",
+          "type": "string"
+        },
+        "position": {
+          "default": "end",
+          "description": "insert_section: top or end of the section",
+          "enum": [
+            "start",
+            "end"
+          ],
+          "type": "string"
+        },
+        "replace": {
+          "description": "replace_text: new text",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "edit_note",
+    "title": "Edit Note"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Update Frontmatter"
+    },
+    "description": "Change a note's frontmatter (Obsidian properties, tags included) without touching the body. Name each property once, in set, unset, add or remove. The note must exist; a missing block is created. Tags in the body are not changed.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "add": {
+          "additionalProperties": {
+            "type": "array"
+          },
+          "description": "Values to add to list properties, e.g. {\"tags\": [\"work\"]}",
+          "type": "object"
+        },
+        "base_hash": {
+          "description": "content_hash from read_notes: refuse if the note changed since",
+          "type": "string"
+        },
+        "path": {
+          "description": "Note path",
+          "type": "string"
+        },
+        "remove": {
+          "additionalProperties": {
+            "type": "array"
+          },
+          "description": "Values to take out of list properties",
+          "type": "object"
+        },
+        "set": {
+          "description": "Properties to create or replace, e.g. {\"status\": \"done\"}. Dates as YYYY-MM-DD.",
+          "type": "object"
+        },
+        "unset": {
+          "description": "Properties to remove",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "update_frontmatter",
+    "title": "Update Frontmatter"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Move or Rename"
+    },
+    "description": "Rename or move notes, attachments and folders, up to 20 at once. Folders move whole. Links to a moved note are updated. Never overwrites: an item whose new path is taken fails, and the others still move.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "description": "What to move. End one with / to mean a folder.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "to": {
+          "description": "The new path, or a folder ending in / to move into",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paths",
+        "to"
+      ],
+      "type": "object"
+    },
+    "name": "move_item",
+    "title": "Move or Rename"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Delete"
+    },
+    "description": "Delete up to 20 paths into trash. Did the user not ask for this delete, such as after a merge? Ask first. restore_deleted undoes it, with the reply's delete_op_id.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "description": "End one with / to mean a folder.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "recursive": {
+          "default": false,
+          "description": "Needed for a folder with anything in it",
+          "type": "boolean"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "name": "delete_item",
+    "title": "Delete"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Restore Deleted"
+    },
+    "description": "Undo a delete_item call: everything it removed comes back at its old path. Skips and lists items whose path is taken or trash time has passed, and any attachment stored under a .md or .canvas name.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "op_id": {
+          "description": "delete_op_id from delete_item",
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "type": "object"
+    },
+    "name": "restore_deleted",
+    "title": "Restore Deleted"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Upload Attachment"
+    },
+    "description": "Add files to a vault folder: any type except executables, .md and .canvas. Source user returns a one-time link, or an upload box where the app shows one, for the user to add files; it lasts 15 minutes. Source agent is only for a client that can send its own HTTP requests with this connection's credential; Claude and ChatGPT chats cannot.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "Folder for the files, \"\" for the root. Required with source user.",
+          "type": "string"
+        },
+        "max_files": {
+          "description": "source user: default 50",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_total_bytes": {
+          "description": "source user: default 1 GiB",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "default": "user",
+          "description": "Who sends the file",
+          "enum": [
+            "user",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "vault_id": {
+          "description": "Name or ID. Required if several.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "upload_attachment",
+    "title": "Upload Attachment"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Send Feedback"
+    },
+    "description": "Tell the Engram team about a bug, an idea or a missing capability, when the user asks or an Engram tool fell short. Cannot be taken back. Never include note content, titles, paths or personal data.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "description": "missing_capability: no tool did what was needed",
+          "enum": [
+            "bug",
+            "idea",
+            "confusing",
+            "love",
+            "missing_capability"
+          ],
+          "type": "string"
+        },
+        "initiated_by": {
+          "description": "user if they asked for this",
+          "enum": [
+            "user",
+            "model"
+          ],
+          "type": "string"
+        },
+        "message": {
+          "description": "What happened",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "Tool it is about",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "initiated_by"
+      ],
+      "type": "object"
+    },
+    "name": "send_feedback",
+    "title": "Send Feedback"
+  }
+]

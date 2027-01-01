@@ -9,7 +9,7 @@ A skill is a note with the steps for one job. It is not a record of what happene
 
 ## 1. Get the steps
 
-Take them from this conversation, or from notes the user names. Ask only what you cannot tell from there, one question at a time:
+Take them from this conversation or from the user's notes. Unless the steps are in this conversation, call `search_notes` for the job before you ask for them, and open the notes those link to. Ask only what you cannot tell from there, one question at a time:
 
 - what the job is, and what the user says when they want it done
 - what the result looks like when it is right

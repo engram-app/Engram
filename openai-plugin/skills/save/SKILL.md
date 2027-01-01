@@ -5,11 +5,14 @@ description: Saves information to the user's Engram notes without duplicates or 
 
 # Save to Engram
 
-The user reads and edits these notes too. Keep one note per topic, in their structure, and never lose text they wrote.
+The user reads and edits these notes too. Keep their structure, and never lose text they wrote.
 
 ## 1. Look before you write
 
-Call `search_notes` with the topic. If a note on it exists, change that note instead of making a second one. If you are not sure it is the same topic, ask the user.
+Call `search_notes` with the topic. Then decide which of these it is:
+
+- **Something that is true now**, such as a time, a price, a setting or a preference: if a note on it exists, change that note instead of making a second one. If you are not sure it is the same topic, ask the user.
+- **Something that happened**, such as a call, a meeting or a decision: look for the folder that keeps those, and make a new note there, also when the client or project has a note of its own. Add to a running list or log if that is how the user keeps them.
 
 With more than one vault, pass `vault_id` on every call. If the user did not say which vault, use the one where related notes are. If there are none, ask.
 
