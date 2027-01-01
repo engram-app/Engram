@@ -3,11 +3,30 @@ defmodule Engram.LegacyDisplay do
   The retired `chunk_points.display_ct` envelope, as indexing wrote it before
   12-03: the chunk text and heading in ONE envelope bound to the point id.
   `Engram.Notes.ChunkPoint` no longer names the column (SQL phase 2, C1), so
-  tests seed and read it by table name until the contract release drops it.
+  tests seed and read it by table name. The boot step
+  `Engram.Release.DisplayContract` drops it, so a test database has no such
+  column; a boot that refused the drop still does. `column!/1` puts a test on
+  that shape.
   """
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Repo
+
+  @doc """
+  `setup {Engram.LegacyDisplay, :column!}`: the column as it was before the
+  drop, in the test's own transaction. It locks `chunk_points` until the
+  test ends: sync suites only.
+  """
+  def column!(_context) do
+    [column | _] = restore_statements()
+    Repo.query!(column)
+    :ok
+  end
+
+  @doc "The drop migration's own `down` statements."
+  def restore_statements do
+    Engram.MigrationFile.load!("20270101120100_drop_chunk_points_display_ct_drops.exs").restore_statements()
+  end
 
   @doc "The envelope the old writer sealed: `<<nonce_len::8, nonce, ct>>`."
   @spec envelope(binary(), term(), <<_::256>>, Ecto.UUID.t()) :: binary()

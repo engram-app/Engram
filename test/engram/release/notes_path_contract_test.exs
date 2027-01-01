@@ -315,7 +315,7 @@ defmodule Engram.Release.NotesPathContractTest do
           steps =
             Enum.reject(
               Engram.Release.boot_steps(),
-              &(&1.name in ["chunks_contract", "index_contract"])
+              &(&1.name in ["chunks_contract", "index_contract", "display_contract"])
             )
 
           assert {"notes_path_contract", :deferred} =

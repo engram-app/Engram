@@ -61,14 +61,6 @@ defmodule Engram.Release.ChunksContract do
 
   @table_exists "SELECT to_regclass('public.chunks') IS NOT NULL"
 
-  # Without a maintenance credential the copy runs as the migrator, which
-  # FORCE RLS filters to nothing unless it is a superuser (a self-host's
-  # usual setup) or BYPASSRLS: then the copy and its work-left probe would
-  # both see zero rows and the drop would lose every uncopied row. Defer
-  # instead (an error line) until the operator sets a maintenance credential
-  # or migrates as a superuser.
-  @migrator_sees_all "SELECT NOT row_security_active('public.chunks'::regclass)"
-
   @doc "The ledger name."
   def name, do: "chunks_contract"
 
@@ -124,21 +116,26 @@ defmodule Engram.Release.ChunksContract do
     {ledger, version} = @copy_ledger
 
     cond do
-      DataMigrations.done?(ledger, version) -> :ok
+      DataMigrations.done?(ledger, version) ->
+        :ok
+
       # A rerun after the table drop (the function drop deferred): nothing to copy.
-      not table?(session) -> close_copy()
-      not sees_every_tenant?(session) -> waiting("copy_blind", :rls_filters_migrator)
-      true -> copy_rest(session, copy, left, @first_id, 0)
+      not table?(session) ->
+        close_copy()
+
+      # Blind, the copy and its work-left probe would see zero rows and the
+      # drop would lose every uncopied row: defer until the operator sets a
+      # maintenance credential or migrates as a superuser.
+      not BootStep.sees_every_tenant?(session, "chunks") ->
+        waiting("copy_blind", :rls_filters_migrator)
+
+      true ->
+        copy_rest(session, copy, left, @first_id, 0)
     end
   end
 
   defp table?(session) do
     match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @table_exists))
-  end
-
-  defp sees_every_tenant?(session) do
-    Application.get_env(:engram, :maintenance_repo_enabled, false) or
-      match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @migrator_sees_all))
   end
 
   # Copy batches along the `chunks` primary key (the cursor), each with its

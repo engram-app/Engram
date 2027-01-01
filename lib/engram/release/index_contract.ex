@@ -3,15 +3,17 @@ defmodule Engram.Release.IndexContract do
   SQL phase 2 T2a's owner-run boot step (Engram#3045), the contract of the
   T1a indexes: the drops at boot, the key swap in the index window (`swap_keys/1`).
   `Engram.Release.migrate/0` runs the step after the migrations (ledger
-  `index_contract` v1, flag `index_contract`, never fails boot:
+  `index_contract` v2, flag `index_contract`, never fails boot:
   `Engram.Release.BootStep`). On when the flag is absent; off when the flags
   source cannot be read, because the next boot cannot undo a drop.
 
-  The step is the two drops of migration 20261222150000 (`DROP INDEX
-  CONCURRENTLY`, no table lock). `notes_reconcile_due_v2` and
-  `chunk_points_note_id_position_index` go only while their replacement
-  (`notes_reconcile_due_v3`, `chunk_points_note_position_cover`) is valid;
-  otherwise the step defers.
+  The step is the drops of migrations 20261222150000 and (version 2, T4b,
+  Engram#3054) 20270101120000 (`DROP INDEX CONCURRENTLY`, no table lock).
+  `notes_reconcile_due_v2`, `chunk_points_note_id_position_index` and
+  `notes_folder_live` go only while their replacement
+  (`notes_reconcile_due_v3`, `chunk_points_note_position_cover`,
+  `notes_folder_ref_live_id`) is valid; otherwise the step defers. Version 2
+  reruns version 1's drops, which are no-ops once done.
 
   The `*_link_keys_stale_index`es are not dropped (the bookkeeping drain
   probes are served by them); the W1 window reindexes them
@@ -39,11 +41,15 @@ defmodule Engram.Release.IndexContract do
 
   alias Engram.Release.BootStep
 
-  @migration_file "priv/repo/migrations/20261222150000_index_contract_drops.exs"
+  @migration_files [
+    "priv/repo/migrations/20261222150000_index_contract_drops.exs",
+    "priv/repo/migrations/20270101120000_drop_notes_folder_live_drops.exs"
+  ]
 
   @replacements %{
     "notes_reconcile_due_v2" => "notes_reconcile_due_v3",
-    "chunk_points_note_id_position_index" => "chunk_points_note_position_cover"
+    "chunk_points_note_id_position_index" => "chunk_points_note_position_cover",
+    "notes_folder_live" => "notes_folder_ref_live_id"
   }
 
   @swaps [
@@ -73,7 +79,7 @@ defmodule Engram.Release.IndexContract do
   def step do
     %BootStep{
       name: name(),
-      version: 1,
+      version: 2,
       flag: :index_contract,
       on_unreadable: false,
       apply: &contract/1
@@ -100,9 +106,9 @@ defmodule Engram.Release.IndexContract do
     end
   end
 
-  @doc "The migration's `@statements`, in order."
+  @doc "The migrations' `@statements`, in order."
   @spec statements() :: [String.t(), ...]
-  def statements, do: BootStep.migration_statements(@migration_file)
+  def statements, do: Enum.flat_map(@migration_files, &BootStep.migration_statements/1)
 
   @doc "The primary key swaps, `[%{table, key, cover, cols}]`."
   def swaps, do: @swaps

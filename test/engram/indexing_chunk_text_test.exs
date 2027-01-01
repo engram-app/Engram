@@ -16,6 +16,7 @@ defmodule Engram.IndexingChunkTextTest do
   alias Engram.Notes.ChunkPoint
 
   setup :verify_on_exit!
+  setup {Engram.LegacyDisplay, :column!}
 
   @path "Health/Iron Panel.md"
 

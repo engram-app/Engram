@@ -1,0 +1,24 @@
+# Phase-3 data migration results this pair accepts other than `done`. Every
+# other result fails. Written from the code of 0.131.2, NOT yet checked by a
+# run. What NEW changes that OLD's migrations could meet: one column of
+# `chunk_points` and its partial index, one index of `notes`. None of them
+# names either.
+#
+# Format: <shape|*> <name before any ':'> <class> <reason>
+* index_versions skipped-done-noreverify done; reads live notes only
+* crdt_state_seed skipped-done-noreverify done; seeds CRDT state from note content
+* envelope_format skipped-done-noreverify done; envelopes of note content
+* link_resolution_keys_unicode_17.0.0 skipped-done-noreverify done; link key stamps on candidates and edges
+* note_split skipped-done-noreverify done; note row split
+* note_index_state skipped-done-noreverify done; fills note_index_state
+* note_sizes skipped-done-noreverify done; body size columns
+* folder_table skipped-done-noreverify closed in phase 1 as in prod; folder rows
+* note_name skipped-done-noreverify closed in phase 1 as in prod; note names
+* note_effective_dates skipped-done-noreverify done (by OLD's @reboot runner or earlier); date columns
+* name_terms skipped-done-noreverify closed by OLD's @reboot runner and its BackfillNameTerms chain before the loop; names only
+* key_aliases skipped-disabled runs only while the vector rebuild mode is on
+* person_origin_backfill skipped-disabled needs the analytics keys; touches no note table
+* note_meta skipped-disabled note_meta_backfill defaults off; live notes only
+* canvas_shape skipped-disabled canvas_shape_heal defaults off; canvas notes only
+* note_path_blank skipped-disabled note_path_blank defaults off; note path columns only
+* attachment_reseal skipped-disabled attachment_reseal defaults off; attachments only

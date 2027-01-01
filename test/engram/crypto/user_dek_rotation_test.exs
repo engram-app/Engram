@@ -514,6 +514,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
   # Every row's `slice_sum` is keyed by the DEK. Left out of the rotation, it
   # stops matching once the key flips and search shows the hit as stale.
   describe "rotate_user/1 - chunk text" do
+    setup {Engram.LegacyDisplay, :column!}
+
     # SQL phase 2, C1 (T3): the rotation no longer re-keys the retired
     # `display_ct` envelope, which used to re-sum the row's checksum. The
     # widened slice-sum sweep re-sums it from the note content like every
