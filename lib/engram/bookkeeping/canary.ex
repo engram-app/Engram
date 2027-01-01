@@ -129,7 +129,8 @@ defmodule Engram.Bookkeeping.Canary do
   # the note's decrypted folder envelope, never `notes.folder_hmac`, which a
   # note may not carry (R9): one decrypt per sampled note with a reference.
   # A folder moved without a cascade leaves its notes' envelope stale, so
-  # under a moved chain only "live, same vault" is asserted (the join).
+  # under a moved chain only "live, same vault" is asserted (the join); so it
+  # is for a note with no envelope (`Engram.Notes.FolderCopy`).
   defp wrong_note_refs(repo, ids) do
     from(n in "notes",
       as: :a,
@@ -150,8 +151,12 @@ defmodule Engram.Bookkeeping.Canary do
       }
     )
     |> repo.all()
-    |> count_wrong_by_user(repo, fn row, dek ->
-      Rows.decrypt_field(dek, :notes, :folder, row.id, row.dek_version, row.ct, row.nonce)
+    |> count_wrong_by_user(repo, fn
+      %{ct: nil}, _dek ->
+        {:ok, nil}
+
+      row, dek ->
+        Rows.decrypt_field(dek, :notes, :folder, row.id, row.dek_version, row.ct, row.nonce)
     end)
   end
 
@@ -204,9 +209,9 @@ defmodule Engram.Bookkeeping.Canary do
     end)
   end
 
-  # Per sampled user, the rows whose decrypted folder (`folder_of.(row, dek)`)
-  # is not their folder row's path. A folder that does not decrypt is not
-  # judged here (the drain's warning owns it).
+  # Per sampled user, the rows whose decrypted folder (`folder_of.(row, dek)`,
+  # nil when the row stores none) is not their folder row's path. A folder
+  # that does not decrypt is not judged here (the drain's warning owns it).
   defp count_wrong_by_user(rows, repo, folder_of) do
     rows
     |> Enum.group_by(& &1.user_id)
@@ -268,6 +273,7 @@ defmodule Engram.Bookkeeping.Canary do
     do: if(row.ref not in [nil, Rows.root_id(row.vault_id)], do: :path_mismatch)
 
   defp wrong_ref(%{folder_live?: false}, _folder, _info), do: :deleted_folder_ref
+  defp wrong_ref(_row, nil, _info), do: nil
 
   # A live row whose chain does not open (an undecryptable name, a dead
   # ancestor) is not judged here, as a folder that does not decrypt is not.

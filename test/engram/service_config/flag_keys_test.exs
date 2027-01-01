@@ -344,6 +344,15 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute Engram.Notes.BodyWrite.on?()
   end
 
+  # Engram#3052: a note write's folder copy, same shape as the body write stop.
+  test "the folder copy write stop is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :folder_copy_write_stop} = Overrides.flag_key("folder_copy_write_stop")
+    refute :folder_copy_write_stop in Overrides.flags_only()
+    assert :ok = Overrides.validate(:folder_copy_write_stop, true)
+    assert {:error, _} = Overrides.validate(:folder_copy_write_stop, "on")
+    refute Engram.Notes.FolderCopy.stop?()
+  end
+
   # `name_reads` and `canvas_shape_heal` each shipped without a flag key, so
   # a flags PR could not flip them (the parser drops unknown keys). Every
   # DataMigration's kill switch, the ServiceConfig key its `enabled?/0`

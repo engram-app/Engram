@@ -20,6 +20,12 @@ Q3: NOT VALID on a self-host that still had such rows, validated in prod); a
 root item's reference is the vault's root row (below), or NULL for an
 attachment and for rows older releases wrote.
 
+A note row also holds an encrypted copy of its folder's path
+(`folder_ciphertext`, `folder_nonce`). No reader needs it, and with
+`folder_copy_write_stop` on (default off, `service-flags.md`) note writes leave
+it NULL (`Engram.Notes.FolderCopy`). Do not read a note's folder from it.
+Markers keep theirs: it is the marker's own name.
+
 ## The root row (S6 step 1, Engram#2523)
 
 `Rows.root_id(vault_id)` is the vault's own id: the root row has that id,

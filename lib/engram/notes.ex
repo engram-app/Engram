@@ -42,6 +42,7 @@ defmodule Engram.Notes do
     EffectiveDates,
     Enqueue,
     FlatFields,
+    FolderCopy,
     Frontmatter,
     HardDelete,
     Helpers,
@@ -13105,14 +13106,14 @@ defmodule Engram.Notes do
   defp stored_path?(%Note{path_ciphertext: nil, path_hmac: nil} = stored, filter_key, path),
     do:
       stored.dek_version == Crypto.row_version_aad_bound() and stored.path in [nil, path] and
-        is_binary(stored.folder_ciphertext) and is_binary(stored.folder_ref_id) and
+        FolderCopy.settled?(stored) and is_binary(stored.folder_ref_id) and
         NameKeys.current?(stored.name_stamp, nil, stored.name_nonce) and
         stored.name_hmac == Name.hmac(filter_key, Name.of_path(path))
 
   defp stored_path?(%Note{} = stored, filter_key, path),
     do:
       stored.dek_version == Crypto.row_version_aad_bound() and
-        is_binary(stored.path_ciphertext) and is_binary(stored.folder_ciphertext) and
+        is_binary(stored.path_ciphertext) and FolderCopy.settled?(stored) and
         stored.path_hmac == Crypto.hmac_field(filter_key, path)
 
   @doc false
@@ -13307,13 +13308,6 @@ defmodule Engram.Notes do
         Crypto.aad_for_row(:notes, :title, note_id)
       )
 
-    {folder_ct, folder_n} =
-      Envelope.encrypt(
-        folder,
-        dek,
-        Crypto.aad_for_row(:notes, :folder, note_id)
-      )
-
     {tags_ct, tags_n} =
       Envelope.encrypt(
         :erlang.term_to_binary(tags || []),
@@ -13328,13 +13322,8 @@ defmodule Engram.Notes do
       title_nonce: title_n
     ] ++
       path_kw(dek, filter_key, note_id, path, row) ++
+      FolderCopy.columns(folder, dek, Crypto.aad_for_row(:notes, :folder, note_id)) ++
       [
-        folder_ciphertext: folder_ct,
-        folder_nonce: folder_n,
-        # A note carries no folder hash (release Q2): nothing at or above the
-        # rollback floor reads one; its folder is its `folder_ref_id`. A
-        # marker keeps its hash (`marker_row/3`).
-        folder_hmac: nil,
         tags_ciphertext: tags_ct,
         tags_nonce: tags_n,
         tags_hmac: Enum.map(tags || [], &Crypto.hmac_field(filter_key, &1)),
@@ -13351,15 +13340,9 @@ defmodule Engram.Notes do
   defp phase_b_path_folder_for(user, %RowFormat{} = format, path, folder, row \\ :live) do
     dek = Crypto.dek!(user)
     filter_key = Crypto.filter_key!(user)
-    folder_aad = RowFormat.aad(format, :notes, :folder)
-    {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad)
 
     path_kw(dek, filter_key, format.id, path, row, RowFormat.aad(format, :notes, :path)) ++
-      [
-        folder_ciphertext: folder_ct,
-        folder_nonce: folder_n,
-        folder_hmac: nil
-      ]
+      FolderCopy.columns(folder, dek, RowFormat.aad(format, :notes, :folder))
   end
 
   # Every column a note's path derives, from one encryption of it: the path
