@@ -8,13 +8,17 @@ defmodule Engram.Workers.BodyRepairRun do
 
   It shares the tick of `Engram.Workers.BodyDriftAuditRun`, which queues it
   (`wake/0`): the cron table has no free minute. One job, one at a time
-  fleet-wide. A list holds hashed ids, so it reads the ids of the notes table in
-  pages until every listed note is found; only those notes are opened. A job
-  killed half way starts over: a note it had repaired counts `same`.
+  fleet-wide. A list holds hashed ids, so it walks the notes
+  (`Engram.Notes.NoteWalk`) and opens only the listed ones, in 20 s hops of one
+  snoozed job, its place in `Engram.Maintenance.Cursor`. A deploy resumes it; a
+  hop killed half way walks its notes again, and a note it had repaired then
+  counts `same`. Not `Engram.Notes.NoteRun`: that runs a flag of two modes, and
+  this order is a mode of three with a list.
 
   Loki, all with `mode`: one `body repair note` line per listed note, with its
-  `outcome` and, where its copies differ, the facts; then `body repair done`
-  with the outcomes counted, or `body repair stopped`.
+  `outcome` and, where its copies differ, the facts; `body repair progress` each
+  hop; then `body repair done` with the outcomes counted. A listed hash with no
+  line counts there as `not_found`.
   """
   use Oban.Worker,
     queue: :crdt_backfill,
@@ -22,28 +26,33 @@ defmodule Engram.Workers.BodyRepairRun do
     max_attempts: 5,
     unique: Engram.Jobs.unique(__MODULE__)
 
-  import Ecto.Query
-
+  alias Engram.Backfill.PacedChain
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{BodyRepair, Note, NoteScan}
-  alias Engram.{Repo, ServiceConfig}
+  alias Engram.Notes.{BodyRepair, NoteWalk}
+  alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
 
   require Logger
 
   @cursor "body_repair"
-  @label "body repair"
-  @page 5_000
-  @budget_ms 120_000
-  @retry_s 60
+  @page 1_000
+  @hop_ms 20_000
+  @gap_s 10
+  @walk %{
+    label: "body repair",
+    counts: [:met, :gone, :not_listed, :failed],
+    failed: :failed,
+    failed_line: "failed",
+    whys: %{failed: :why}
+  }
   @modes %{"dry_run" => :dry_run, "on" => :on, "undo" => :undo}
 
   @doc "Queues a run when the flags ask for one that has not been done."
   @spec wake() :: :ok
   def wake do
-    if order() in [:unknown, done()] do
+    if order() in [:unknown, done(Cursor.get(@cursor))] do
       :ok
     else
       {:ok, _} = Oban.insert(new(%{}))
@@ -58,14 +67,14 @@ defmodule Engram.Workers.BodyRepairRun do
   def perform(%Oban.Job{}), do: run()
 
   @doc false
-  # Options: `page:`, and those of `NoteScan.hold/3`.
+  # Options: those of `NoteWalk.advance/4`, plus `:hop_ms`.
   def run(opts \\ []) do
-    order = order()
+    row = Cursor.get(@cursor)
 
-    cond do
-      order in [:unknown, done()] -> :ok
-      order == :off -> Cursor.reset(@cursor)
-      true -> repair(order, opts)
+    case order() do
+      :unknown -> :ok
+      :off -> if row, do: Cursor.reset(@cursor), else: :ok
+      order -> if done(row) == order, do: :ok, else: hop(order, place(row, order), opts)
     end
   end
 
@@ -81,88 +90,80 @@ defmodule Engram.Workers.BodyRepairRun do
     end
   end
 
-  # The order the last finished run had, `:off` with none.
-  defp done do
-    case Cursor.get(@cursor) do
-      %{"mode" => mode, "notes" => list} -> {mode, list}
-      _ -> :off
-    end
-  end
+  # The order the finished run had, `:off` with no run.
+  defp done(nil), do: :off
+  defp done(%{"state" => "done", "mode" => mode, "notes" => list}), do: {mode, list}
+  defp done(_running), do: nil
 
-  defp repair({mode, list} = order, opts) do
+  # Where the run of `order` is. Another order starts at the first note.
+  defp place(%{"mode" => mode, "notes" => list, "snapshot" => snapshot}, {mode, list}),
+    do: snapshot
+
+  defp place(_row, _order), do: NoteWalk.new(@walk)
+
+  defp hop({mode, list} = order, snapshot, opts) do
     {:ok, entries} = BodyRepair.parse(list)
     listed = Map.new(entries, &{&1.hmac, &1})
-    by = DateTime.add(DateTime.utc_now(), @budget_ms, :millisecond)
+    {hop_ms, opts} = Keyword.pop(opts, :hop_ms, @hop_ms)
+    deadline = PacedChain.deadline(hop_ms)
 
-    with :ok <- NoteScan.guard(),
-         {:ok, found} <- find(nil, listed, [], by, opts),
-         {:ok, outcomes} <- each(found, order) do
-      missing = Map.keys(listed) -- Enum.map(found, fn {entry, _} -> entry.hmac end)
-      Enum.each(missing, &log_note(mode, &1, {:not_found, []}))
-      counts = Enum.frequencies(outcomes ++ Enum.map(missing, fn _ -> :not_found end))
-      log("done", mode, outcomes: labels(counts))
-      Cursor.put(@cursor, %{"mode" => mode, "notes" => list})
-    else
-      {:error, :no_maintenance_repo = reason} ->
+    # Both asked after every note.
+    hooks = [
+      continue?: fn -> order() == order end,
+      stop?: fn -> PacedChain.past?(deadline) end
+    ]
+
+    note = fn user, vault, id -> note(mode, listed[HMAC.hash_id(id)], user, vault, id) end
+
+    case NoteWalk.advance(@walk, snapshot, note, hooks ++ Keyword.put_new(opts, :batch, @page)) do
+      {:walked, snapshot} ->
+        log("done", mode, outcomes: Metadata.labels(outcomes(snapshot, map_size(listed))))
+        store(order, "done", snapshot)
+
+      {:stopped, snapshot} ->
+        log("progress", mode, outcomes: Metadata.labels(outcomes(snapshot, nil)))
+        :ok = store(order, "running", snapshot)
+        {:snooze, @gap_s}
+
+      {:error, reason} ->
         Logger.error(
           "body repair cannot run",
           Metadata.with_category(:error, :data, reason: reason)
         )
 
         {:cancel, reason}
-
-      stopped ->
-        log("stopped", mode, reason: reason(stopped))
-        {:snooze, @retry_s}
     end
   end
 
-  defp reason({:late, reason}), do: reason
-  defp reason(:stop), do: :flag_changed
+  defp note(_mode, nil, _user, _vault, _id), do: :not_listed
 
-  # `{entry, note_id}` of every listed note, by one walk of the ids.
-  defp find(_after, listed, found, _by, _opts) when length(found) == map_size(listed),
-    do: {:ok, found}
-
-  defp find(last, listed, found, by, opts) do
-    with :ok <- NoteScan.hold(opts, @label, by) do
-      case ids(last, NoteScan.positive(opts, :page, @page)) do
-        [] ->
-          {:ok, found}
-
-        ids ->
-          hits = for id <- ids, entry = listed[HMAC.hash_id(id)], do: {entry, id}
-          find(List.last(ids), listed, found ++ hits, by, opts)
-      end
-    end
+  defp note(mode, entry, user, vault, id) do
+    {outcome, facts} = BodyRepair.run(user, vault, id, entry, @modes[mode])
+    log("note", mode, [note_hmac: entry.hmac, outcome: outcome] ++ facts)
+    outcome
   end
 
-  defp ids(last, page) do
-    query = from(n in Note, where: n.kind == "note", order_by: n.id, limit: ^page, select: n.id)
-    query = if last, do: where(query, [n], n.id > ^last), else: query
-    Repo.cross_tenant(fn -> Repo.maintenance().all(query) end)
+  # What became of the listed notes. `listed`: how many there are, once every
+  # note was met.
+  defp outcomes(snapshot, listed) do
+    counts =
+      for {name, n} when is_integer(n) and n > 0 <- snapshot,
+          name not in ["met", "gone", "not_listed"],
+          into: %{},
+          do: {name, n}
+
+    missing = if listed, do: listed - Enum.sum(Map.values(counts)), else: 0
+    if missing > 0, do: Map.update(counts, "not_found", missing, &(&1 + missing)), else: counts
   end
 
-  # The flags are read again before every note.
-  defp each(found, {mode, _list} = order) do
-    ids = Enum.map(found, &elem(&1, 1))
-    entries = Map.new(found, fn {entry, id} -> {id, entry} end)
-
-    from(n in Note, where: n.id in ^ids, select: {n.user_id, n.vault_id, n.id})
-    |> NoteScan.owned()
-    |> Enum.reduce_while({:ok, []}, fn {user, vault, id}, {:ok, outcomes} ->
-      if order() == order do
-        {outcome, _facts} = result = BodyRepair.run(user, vault, id, entries[id], @modes[mode])
-        log_note(mode, entries[id].hmac, result)
-        {:cont, {:ok, [outcome | outcomes]}}
-      else
-        {:halt, :stop}
-      end
-    end)
+  defp store({mode, list}, state, snapshot) do
+    Cursor.put(@cursor, %{
+      "mode" => mode,
+      "notes" => list,
+      "state" => state,
+      "snapshot" => snapshot
+    })
   end
-
-  defp log_note(mode, hmac, {outcome, facts}),
-    do: log("note", mode, [note_hmac: hmac, outcome: outcome] ++ facts)
 
   defp log(what, mode, metadata) do
     Logger.info(
@@ -170,7 +171,4 @@ defmodule Engram.Workers.BodyRepairRun do
       Metadata.with_category(:info, :data, [mode: mode] ++ metadata) |> Metadata.ship_to_loki()
     )
   end
-
-  defp labels(counts),
-    do: counts |> Enum.sort() |> Enum.map_join(" ", fn {name, n} -> "#{name}=#{n}" end)
 end

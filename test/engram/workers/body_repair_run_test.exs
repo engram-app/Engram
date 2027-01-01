@@ -325,7 +325,7 @@ defmodule Engram.Workers.BodyRepairRunTest do
       # The pair's second row fails; the first alone is no pair.
       Repo.query!("""
       ALTER TABLE note_revisions ADD CONSTRAINT no_repair_copy
-      CHECK (actor <> 'body_repair_result') NOT VALID
+      CHECK (actor NOT IN ('body_repair', 'body_repair_result')) NOT VALID
       """)
 
       assert outcome!("on", entry) == "copy_failed"
@@ -415,6 +415,200 @@ defmodule Engram.Workers.BodyRepairRunTest do
     end
   end
 
+  describe "the review's probes" do
+    # A state whose body is `text`, CRs included, beside that stored text.
+    defp two!(user, vault, path, state, stored) do
+      id = make(user, vault, path, "")
+      {:ok, doc} = CrdtBridge.doc_from_state(nil)
+      Yex.Text.insert(Yex.Doc.get_text(doc, CrdtBridge.text_name()), 0, state)
+      {:ok, update} = Yex.encode_state_as_update(doc)
+      state!(user, id, update)
+      {:ok, enc} = Crypto.encrypt_note_fields(%{content: stored}, user, id)
+      Engram.Fixtures.write_note_body!(id, Map.take(enc, [:content_ciphertext, :content_nonce]))
+      {:ok, key} = Crypto.dek_content_hash_key(user)
+      hash = Crypto.hmac_content_hash(key, stored)
+
+      Repo.with_tenant!(user.id, fn ->
+        Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^id),
+          set: [content_hash: hash]
+        )
+      end)
+
+      id
+    end
+
+    # A device's edit that only the update log holds.
+    defp log!(user, vault, id, edit) do
+      {:ok, state} = Crypto.decrypt_crdt_state(raw(user, id), user)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      {:ok, vector} = Yex.encode_state_vector(doc)
+      edit.(Yex.Doc.get_text(doc, CrdtBridge.text_name()))
+      {:ok, update} = Yex.encode_state_as_update(doc, vector)
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, id)
+      row = Engram.Fixtures.opaque_tail_row!(user.id, vault.id, id)
+
+      Repo.update_all(
+        from(t in Engram.Notes.CrdtUpdateLog, where: t.id == ^row.id),
+        [set: [update_ciphertext: ct, update_nonce: nonce]],
+        skip_tenant_check: true
+      )
+    end
+
+    defp die_before_write!(entry) do
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :before_expected_lock -> raise "killed"
+        _ -> :ok
+      end)
+
+      assert outcome!("on", entry) == "failed"
+      Application.delete_env(:engram, :checkpoint_interleave_hook)
+    end
+
+    for side <- ["stored", "state"] do
+      test "undo of a #{side} repair that wrote nothing writes nothing", %{user: u, vault: v} do
+        id = cut!(u, v)
+        die_before_write!(entry!(id, unquote(side)))
+        before = raw(u, id)
+        assert outcome!("undo", HMAC.hash_id(id)) == "copy_missing"
+        assert raw(u, id) == before
+
+        # Nor after a checkpoint made the copies one: no repair did that.
+        {:ok, doc} = CrdtBridge.doc_from_state(@cut)
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, doc)
+        before = raw(u, id)
+        assert outcome!("undo", HMAC.hash_id(id)) == "copy_missing"
+        assert raw(u, id) == before
+      end
+
+      test "a CRLF note, side #{side}: repaired in LF, and undone", %{user: u, vault: v} do
+        cut = "x\u{FFFD}y\r\nb\u{FFFD}c"
+        id = two!(u, v, "crlf.md", cut, "x😀y\r\nb😀c")
+        log = run!("dry_run", [HMAC.hash_id(id)])
+        assert field(log, "replacement_only") == "true"
+
+        {won, lost} =
+          if unquote(side) == "stored",
+            do: {"x😀y\nb😀c", "x\u{FFFD}y\nb\u{FFFD}c"},
+            else: {"x\u{FFFD}y\nb\u{FFFD}c", "x😀y\nb😀c"}
+
+        assert outcome!("on", entry!(id, unquote(side))) == "repaired"
+        assert {:ok, %{content: read}} = Notes.get_note_by_id(u, v, id)
+        assert String.replace(read, "\r", "") == won
+        assert outcome!("undo", HMAC.hash_id(id)) == "undone"
+        assert {:ok, %{content: read}} = Notes.get_note_by_id(u, v, id)
+        assert String.replace(read, "\r", "") == lost
+      end
+
+      for reads <- [true, false] do
+        test "side #{side}, body_from_state #{reads}: links and index follow, as does undo",
+             %{user: u, vault: v} do
+          ServiceConfig.put_override(:body_from_state, unquote(reads))
+          id = cut!(u, v)
+          entry = entry!(id, unquote(side))
+
+          {won, lost} =
+            if unquote(side) == "stored", do: {@stored, @cut_reads}, else: {@cut_reads, @stored}
+
+          for {mode, listed, outcome, text} <- [
+                {"on", entry, "repaired", won},
+                {"undo", HMAC.hash_id(id), "undone", lost}
+              ] do
+            # Indexed under the hash the write will leave: the embed would skip it.
+            {:ok, key} = Crypto.dek_content_hash_key(u)
+            hash = Crypto.hmac_content_hash(key, text)
+            row = from(n in Engram.Notes.Note, where: n.id == ^id)
+
+            Repo.with_tenant!(u.id, fn ->
+              {1, _} = Engram.Notes.IndexState.update_all(row, set: [embed_hash: hash])
+            end)
+
+            Repo.query!("DELETE FROM oban_jobs")
+            assert outcome!(mode, listed) == outcome
+
+            assert [_one] =
+                     all_enqueued(worker: Engram.Workers.NoteCommitted, args: %{note_id: id})
+
+            assert %{content_hash: ^hash, embed_hash: nil} =
+                     Repo.with_tenant!(u.id, fn -> Repo.one(row) end)
+          end
+        end
+      end
+    end
+
+    test "a note open on a device is repaired, and undone before its next checkpoint",
+         %{user: u, vault: v} do
+      id = cut!(u, v)
+      entry = entry!(id, "stored")
+      {:ok, _} = CrdtRegistry.ensure_started(u.id, v.id, id)
+      assert outcome!("on", entry) == "repaired"
+      assert %{rows: [[n]]} = Repo.query!("SELECT count(*) FROM crdt_update_log")
+      assert n > 0
+      assert outcome!("undo", HMAC.hash_id(id)) == "undone"
+      CrdtRegistry.terminate_room(id)
+      assert {:ok, %{content: @cut_reads}} = Notes.get_note_by_id(u, v, id)
+    end
+
+    test "undo leaves a note whose log holds an edit, readable or not", %{user: u, vault: v} do
+      id = cut!(u, v)
+      assert outcome!("on", entry!(id, "stored")) == "repaired"
+      before = raw(u, id)
+      Engram.Fixtures.opaque_tail_row!(u.id, v.id, id)
+      assert outcome!("undo", HMAC.hash_id(id)) == "changed_since"
+      Repo.query!("DELETE FROM crdt_update_log")
+
+      log!(u, v, id, &Yex.Text.insert(&1, 0, "typed "))
+
+      assert outcome!("undo", HMAC.hash_id(id)) == "changed_since"
+      assert raw(u, id) == before
+    end
+
+    test "undo continues a log that wrote the same text again", %{user: u, vault: v} do
+      id = cut!(u, v)
+      assert outcome!("on", entry!(id, "stored")) == "repaired"
+
+      log!(u, v, id, fn text ->
+        length = Yex.Text.length(text)
+        Yex.Text.delete(text, 0, length)
+        Yex.Text.insert(text, 0, @stored)
+      end)
+
+      assert outcome!("undo", HMAC.hash_id(id)) == "undone"
+      CrdtRegistry.terminate_room(id)
+      assert {:ok, %{content: @cut_reads}} = Notes.get_note_by_id(u, v, id)
+    end
+
+    test "a log that cannot be read is not an empty note", %{user: u, vault: v} do
+      id = two!(u, v, "empty.md", "x\u{FFFD}y", "")
+      assert outcome!("on", entry!(id, "state")) == "repaired"
+      Engram.Fixtures.opaque_tail_row!(u.id, v.id, id)
+      assert outcome!("undo", HMAC.hash_id(id)) == "changed_since"
+    end
+
+    test "the walk keeps its place between hops and over a killed one", %{user: u, vault: v} do
+      ids = for n <- 1..3, do: cut!(u, v, "#{n}.md")
+      flags("on", Enum.map(ids, &entry!(&1, "stored")))
+      :ok = Cursor.reset("body_repair")
+      one = [hop_ms: -1, pause_ms: 0]
+
+      log =
+        capture_log(fn ->
+          assert {:snooze, _} = BodyRepairRun.run(one)
+          assert %{"state" => "running", "snapshot" => %{"met" => 1}} = Cursor.get("body_repair")
+          first = Cursor.get("body_repair")
+          assert {:snooze, _} = BodyRepairRun.run(one)
+          # Killed before it stored its place.
+          :ok = Cursor.put("body_repair", first)
+          assert :ok = BodyRepairRun.run()
+        end)
+
+      assert log =~ ~r/body repair done.*outcomes="?repaired=2 same=1/ or
+               log =~ ~r/outcomes="?repaired=2 same=1/
+
+      assert Enum.all?(ids, &(copies(u, &1, "a.md") == {@stored, @stored}))
+      assert capture_log(fn -> assert :ok = BodyRepairRun.run() end) == ""
+    end
+  end
+
   describe "undo" do
     test "an edit after the repair wins", %{user: u, vault: v} do
       id = cut!(u, v)
@@ -461,7 +655,7 @@ defmodule Engram.Workers.BodyRepairRunTest do
          %{user: u, vault: v} do
       ids = for n <- 1..3, do: cut!(u, v, "#{n}.md")
       gone = HMAC.hash_id(Ecto.UUID.generate())
-      log = run!("dry_run", [gone | Enum.map(ids, &HMAC.hash_id/1)], page: 1)
+      log = run!("dry_run", [gone | Enum.map(ids, &HMAC.hash_id/1)], batch: 1)
       assert log =~ ~r/outcomes="?not_found=1 would_repair=3/
     end
 
@@ -476,7 +670,9 @@ defmodule Engram.Workers.BodyRepairRunTest do
       end)
 
       log = capture_log(fn -> assert {:snooze, _} = BodyRepairRun.run() end)
-      assert log =~ "body repair stopped"
+      assert log =~ "body repair progress"
+      assert :ok = BodyRepairRun.run()
+      assert Cursor.get("body_repair") == nil
       assert Enum.count(ids, &(copies(u, &1, "a.md") == {@stored, @stored})) == 1
     end
   end

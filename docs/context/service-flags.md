@@ -133,17 +133,25 @@ right copy of each.
    (the audit's tick, :37, not in hour 10).
 2. Read the facts. Text: `replacement_only` (true: one character for each U+FFFD
    and nothing else), `changed_state`, `changed_body`, `edited_after` (`no` for
-   text). Canvas: `fields` counts what differs, `other` is a key outside the JSON
+   text; CR is not compared). Canvas: `fields` counts what differs, `other` is a key outside the JSON
    Canvas standard, and `edited_after=unknown`: a device's edit from before
    Engram#2737 never reached the stored copy, so that copy may be the OLDER one.
    Ask the owner. In text, the stored emoji can be a neighbour the user
    deleted, not the one they kept.
 3. `on` with `<note_hmac>:<seen>:stored` or `:state` per note, `seen` from step 1.
    A note whose row moved counts `changed_since`: start at step 1 for it.
-4. Done when `body repair done` shows `repaired` for each. `not_confirmed`: look
-   at the note, its two texts are in version history.
-5. `undo` with the same hashes puts the replaced text back, unless the note was
-   edited since.
+4. Done when `body repair done` shows `repaired` for each. `not_found`: that many
+   listed hashes match no note (the ones without a line). `not_confirmed`: look at
+   the note, its two texts are in version history.
+5. A device that was offline during a `stored` repair keeps its old file: the text
+   hash did not change, so its catch-up skips the row. Ask the user to open or
+   edit the note on that device.
+6. `undo` with the same hashes puts the replaced text back, unless the note was
+   edited since. `copy_missing`: no repair of that note finished.
+
+A repair or undo of a markdown note stores its line endings as LF. Each repaired
+note gets a `drift` version, so the key rotation of that user is refused until
+Engram#1713.
 
 A run happens once per change of either key. The engram-infra
 `service_flags/schema.json` needs both properties first.

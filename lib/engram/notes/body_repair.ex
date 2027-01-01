@@ -37,24 +37,43 @@ defmodule Engram.Notes.BodyRepair do
 
   ## What `:on` does
 
-  Keeps both texts in version history as a linked pair and reads them back,
-  then writes the chosen text through `Notes.upsert_note/4`, so devices get it,
-  only if the row is still the one read. Then reads both copies again. `:undo`
-  writes the replaced text of the newest pair back, unless the note was edited
-  after the repair. It restores the text, not the old CRDT state.
+  Keeps both texts in version history as a linked pair (`RevisionPair`) and
+  reads them back, then writes the chosen text through `Notes.upsert_note/4`, only
+  if the row is still the one read. Then reads both copies again. The write
+  rebuilds the note's links and search index, whose text may be the other one.
+  `:undo` writes the replaced text of the newest repair back, unless the note was
+  edited after it. It restores the text, not the old CRDT state. A repair that
+  died before its write left a pair under another actor, which `:undo` never
+  takes; one that died right after it, before the pair was marked, cannot be
+  undone here (both texts are in history).
+
+  Markdown texts are compared without CR, and a save stores LF.
+
+  ## Devices
+
+  A connected device gets the repaired note. One that was offline, and had
+  recorded the stored text's hash, skips the row at its next catch-up: after a
+  `stored` repair the hash is the same, and the plugin takes an equal hash for
+  an equal file. Its file stays as it is until the note is opened or edited
+  there. The server has no small way to make it look: the hash must name the
+  text, and a new lineage (`CrdtGeneration`) is a compaction.
+
+  ## Key rotation
+
+  The replaced text is kept as a `drift` version, which refuses the rotation of
+  that user's key until #1713.
 
   Outcomes: `would_repair`, `repaired`, `would_undo`, `undone`, `same`,
   `not_judged` (`:on` without `seen` and a side), `changed_since`,
   `edit_waiting`, `hash_not_stored` (the stored body is not the last text a save
   wrote), `not_restorable` (a save cannot hold the chosen text whole),
-  `copy_failed`, `copy_missing`, `not_confirmed` (written, but it does not read
+  `copy_failed`, `copy_missing`, `copy_unreadable`, `not_confirmed` (written, but it does not read
   back as chosen: look at it), `trashed`, `not_found`, `rotation_locked`,
   `unreadable`, `failed`.
   """
-  import Ecto.Query
-
   alias Engram.Crypto
-  alias Engram.Crypto.{HMAC, RotationGate, RotationInProgressError}
+  alias Engram.Crypto.HMAC
+  alias Engram.Logger.Metadata
   alias Engram.{Notes, Repo}
 
   alias Engram.Notes.{
@@ -63,15 +82,18 @@ defmodule Engram.Notes.BodyRepair do
     CrdtPersistence,
     DriftedBody,
     DriftReason,
+    LineEndings,
     Location,
     Note,
     NoteScan,
     Revision,
-    Revisions
+    RevisionPair
   }
 
   @max_listed 100
   @entry ~r/\A([0-9a-f]{64})(?::([0-9a-f]{16}):(stored|state))?\z/
+  # The chosen text before its write, and after: only the second can be undone.
+  @pending_actor "body_repair"
   @result_actor "body_repair_result"
   @replacement "\u{FFFD}"
   # Standard JSON Canvas fields. Any other key is the user's: `other`.
@@ -115,18 +137,20 @@ defmodule Engram.Notes.BodyRepair do
   end
 
   defp gated(user, vault, note_id, entry, mode) do
-    RotationGate.gated(fn ->
-      case read(user, vault, note_id) do
-        {:ok, seen} when mode == :undo -> undo(seen)
-        {:ok, seen} -> judge(seen, entry, mode)
-        {:error, outcome} -> {outcome, []}
-      end
-    end)
-  rescue
-    RotationInProgressError -> {:rotation_locked, []}
+    answer =
+      RevisionPair.gated(fn ->
+        case read(user, vault, note_id) do
+          {:ok, seen} when mode == :undo -> undo(seen)
+          {:ok, seen} -> judge(seen, entry, mode)
+          {:error, outcome} -> outcome
+        end
+      end)
+
+    if is_atom(answer), do: {answer, []}, else: answer
   end
 
-  # One read of the note: the row, both texts, and whether an edit waits.
+  # One read of the note: the row, both texts, and the text with the log's tail
+  # (`current`, nil when a row of it cannot be read).
   defp read(user, vault, note_id) do
     with %Note{deleted_at: nil} = raw <- NoteScan.read_note(user, vault, note_id),
          nil <- vault.deleted_at,
@@ -143,6 +167,7 @@ defmodule Engram.Notes.BodyRepair do
          vault: vault,
          note: Location.with_shown_path(user, note),
          state: state,
+         current: current(state, user, note, tail, derived),
          derived: derived,
          stored: stored || "",
          kind: kind,
@@ -157,6 +182,15 @@ defmodule Engram.Notes.BodyRepair do
     end
   end
 
+  defp current(_state, _user, _note, [], derived), do: derived
+
+  defp current(state, user, note, tail, _derived) do
+    case CrdtPersistence.strict_doc(state, user, note.id, tail) do
+      {:ok, doc} -> CrdtBridge.project(doc, Location.with_shown_path(user, note).path)
+      {:error, _} -> nil
+    end
+  end
+
   # Every write of either copy takes a fresh nonce, and every edit a seq.
   defp seen(raw) do
     [raw.id, raw.seq, raw.content_hash, raw.content_nonce, raw.crdt_state_nonce]
@@ -167,7 +201,7 @@ defmodule Engram.Notes.BodyRepair do
 
   defp judge(seen, entry, mode) do
     cond do
-      seen.derived == seen.stored -> {:same, []}
+      same?(seen, seen.derived, seen.stored) -> {:same, []}
       seen.waiting -> {:edit_waiting, facts(seen)}
       not hash_of_stored?(seen) -> {:hash_not_stored, facts(seen)}
       mode == :dry_run -> {:would_repair, facts(seen)}
@@ -193,30 +227,23 @@ defmodule Engram.Notes.BodyRepair do
     end
   end
 
-  defp undo(seen) do
-    case pair(seen) do
-      {:ok, replaced, chosen} ->
-        cond do
-          same?(seen, seen.derived, replaced) and seen.stored == seen.derived -> {:same, []}
-          seen.waiting or not same?(seen, seen.derived, chosen) -> {:changed_since, []}
-          not restorable?(seen, replaced) -> {:not_restorable, []}
-          true -> {write(seen, replaced, :undone), []}
-        end
+  defp undo(%{user: user, note: note} = seen) do
+    case tenant(user, fn -> pair(note, user, @result_actor) end) do
+      {:copy, outcome} ->
+        outcome
 
-      :none ->
-        {:copy_missing, []}
+      {:ok, texts} ->
+        undone =
+          RevisionPair.undo(seen.kind, seen.current, texts,
+            restorable?: &restorable?(seen, &1),
+            write: &write(seen, &1, :undone)
+          )
+
+        if undone == :same_as_before, do: :same, else: undone
     end
   end
 
-  # Byte for byte; a canvas is rendered by the codec, so there the same data.
-  defp same?(%{kind: :text}, a, b), do: a == b
-
-  defp same?(%{kind: :canvas}, a, b) do
-    case {Engram.Json.decode(a), Engram.Json.decode(b)} do
-      {{:ok, x}, {:ok, y}} -> x == y
-      _ -> a == b
-    end
-  end
+  defp same?(%{kind: kind}, a, b), do: RevisionPair.same?(kind, a, b)
 
   # The save, tried on a doc of its own.
   defp restorable?(seen, text) do
@@ -235,59 +262,48 @@ defmodule Engram.Notes.BodyRepair do
     end
   end
 
-  defp doc(%{state: state, note: note}),
-    do: CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note))
+  # The doc a write continues: the state, and a tail that changes no text (the
+  # room's log of the repair, when undone before the next checkpoint).
+  defp doc(%{state: state, note: note, user: user} = seen) do
+    with {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note)) do
+      replay? = seen.waiting and seen.current != nil
+      replay = fn -> CrdtPersistence.replay_tail(doc, user, note.id, note.vault_id) end
+      _ = if replay?, do: tenant(user, replay)
+      {:ok, doc}
+    end
+  end
 
   # Both texts in history, linked, and read back. A run that died before its
   # write left the pair: it is used again, not doubled.
-  defp kept?(seen, replaced, chosen) do
-    match?({:ok, ^replaced, ^chosen}, pair(seen)) or
-      (keep(seen, replaced, chosen) == :ok and
-         match?({:ok, ^replaced, ^chosen}, pair(seen)))
-  end
-
-  defp keep(%{user: user, note: note}, replaced, chosen) do
-    Repo.with_tenant!(user.id, fn ->
+  defp kept?(%{user: user, note: note}, replaced, chosen) do
+    tenant(user, fn ->
+      reads? = fn -> pair(note, user, @pending_actor) == {:ok, {replaced, chosen}} end
       # `drift`: retention skips it, and it may be the only copy.
-      with {:ok, id} <-
-             Revisions.keep_text(note, user, replaced, %{actor: "maintenance", origin: "drift"}),
-           {:ok, _} <-
-             Revisions.keep_text(note, user, chosen, %{
-               actor: @result_actor,
-               origin: "edit",
-               restored_from_id: id
-             }),
-           do: :ok
+      old = {replaced, %{actor: "maintenance", origin: "drift"}}
+      new = {chosen, %{actor: @pending_actor, origin: "edit"}}
+
+      reads?.() or (match?({:ok, _}, RevisionPair.keep(note, user, old, new)) and reads?.())
     end)
   end
 
-  # `{:ok, replaced, chosen}` of the note's newest repair.
-  defp pair(%{user: user, note: note}) do
-    Repo.with_tenant!(user.id, fn ->
-      newest =
-        from(chosen in Revision,
-          join: replaced in Revision,
-          on: replaced.id == chosen.restored_from_id and replaced.note_id == chosen.note_id,
-          where: chosen.note_id == ^note.id and chosen.actor == @result_actor,
-          order_by: [desc: chosen.id],
-          limit: 1,
-          select: {replaced, chosen}
-        )
+  defp pair(note, user, actor),
+    do: note.id |> RevisionPair.newest(actor) |> RevisionPair.read(user)
 
-      with {replaced, chosen} <- Repo.one(newest),
-           {:ok, old} <- Revisions.read_text(replaced, user),
-           {:ok, new} <- Revisions.read_text(chosen, user) do
-        {:ok, old, new}
-      else
-        _ -> :none
-      end
+  # The repair is written: its pair can be undone.
+  defp written(%{user: user, note: note}) do
+    tenant(user, fn ->
+      with %Revision{} = chosen <- RevisionPair.newest(note.id, @pending_actor),
+           do: chosen |> Ecto.Changeset.change(actor: @result_actor) |> Repo.update!()
     end)
   end
+
+  defp tenant(user, fun), do: Repo.with_tenant!(user.id, fun)
 
   # `expected_note:` refuses the write unless the locked row is the one read.
   # Merged into the state's own doc, so nothing of the stored body is taken for
   # text the writer left alone. `force:`: the chosen text may be the one a
-  # reader sees already, while the other copy is not.
+  # reader sees already, while the other copy is not. `reindex:`: for the same
+  # reason the hash may not change, while the index holds the other text.
   defp write(%{user: user, vault: vault, note: note} = seen, text, done) do
     {:ok, doc} = doc(seen)
 
@@ -295,25 +311,30 @@ defmodule Engram.Notes.BodyRepair do
       actor: "maintenance",
       expected_note: note,
       merge_doc: doc,
-      current_text: seen.derived,
-      force: true
+      current_text: seen.current,
+      force: true,
+      reindex: true
     ]
 
     case Notes.upsert_note(user, vault, %{"path" => note.path, "content" => text}, opts) do
-      {:ok, _} -> if confirmed?(seen, text), do: done, else: :not_confirmed
-      {:error, :stale_note} -> :changed_since
-      _ -> :failed
+      {:ok, _} ->
+        _ = if done == :repaired, do: written(seen)
+        if confirmed?(seen, text), do: done, else: :not_confirmed
+
+      {:error, :stale_note} ->
+        :changed_since
+
+      _ ->
+        :failed
     end
   end
 
-  # Both copies, read again from the database.
+  # Both copies, and the text with the log's tail: an open note's room logs the
+  # repair itself, so a tail is an edit only if it reads otherwise.
   defp confirmed?(%{user: user, vault: vault, note: note} = seen, text) do
     case read(user, vault, note.id) do
-      {:ok, now} ->
-        not now.waiting and now.derived == now.stored and same?(seen, now.derived, text)
-
-      _ ->
-        false
+      {:ok, now} -> Enum.all?([now.derived, now.stored, now.current], &same?(seen, &1, text))
+      _ -> false
     end
   end
 
@@ -335,8 +356,8 @@ defmodule Engram.Notes.BodyRepair do
 
     [
       replacement_only: replacement_only?(derived, stored),
-      changed_state: labels(state),
-      changed_body: labels(body)
+      changed_state: Metadata.labels(state),
+      changed_body: Metadata.labels(body)
     ]
   end
 
@@ -347,7 +368,7 @@ defmodule Engram.Notes.BodyRepair do
       # `same`: a REST or MCP write from before #2737 stored the body, and the
       # state's cards are a device's. Which came last is not known.
       board_text: board_text(CrdtBridge.body_of(doc), stored),
-      fields: labels(fields(derived, stored))
+      fields: Metadata.labels(fields(derived, stored))
     ]
   end
 
@@ -363,8 +384,10 @@ defmodule Engram.Notes.BodyRepair do
   @spec replacement_only?(String.t(), String.t()) :: boolean()
   def replacement_only?(derived, stored) do
     String.contains?(derived, @replacement) and
-      characters_match?(String.codepoints(derived), String.codepoints(stored))
+      characters_match?(points(derived), points(stored))
   end
+
+  defp points(text), do: text |> LineEndings.to_lf() |> String.codepoints()
 
   defp characters_match?([@replacement | a], [_ | b]), do: characters_match?(a, b)
   defp characters_match?([c | a], [c | b]), do: characters_match?(a, b)
@@ -409,7 +432,4 @@ defmodule Engram.Notes.BodyRepair do
 
   defp add(acc, _name, 0), do: acc
   defp add(acc, name, n), do: Map.update(acc, name, n, &(&1 + n))
-
-  defp labels(counts),
-    do: counts |> Enum.sort() |> Enum.map_join(" ", fn {name, n} -> "#{name}=#{n}" end)
 end

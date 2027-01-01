@@ -1138,6 +1138,8 @@ defmodule Engram.Notes do
       `CanvasCodec` cannot parse as given (the row keeps the bytes, the doc is
       untouched) instead of `{:error, {:invalid_canvas, rule}}`. For the
       user's own sync clients and maintenance rewrites of stored bytes.
+    * `reindex: true`: queue the links and embed jobs though the text's hash did
+      not change, and rebuild the note's index from its text.
     * `broadcast_from: pid` — emit the `note_changed` broadcast via
       `Endpoint.broadcast_from/4` so the given subscriber (the pushing
       channel process) is excluded. Channel pushes pass `self()`; HTTP
@@ -3099,8 +3101,13 @@ defmodule Engram.Notes do
   defp commit_content(other, _user, _opts, _recording), do: other
 
   defp commit_content(written, prev_hash, note, user, opts, recording) do
+    # `reindex:` the index may hold another text under this very hash
+    # (`Engram.Notes.BodyRepair`), which an embed would take for done.
+    reindex? = Keyword.get(opts, :reindex, false)
+    _ = if reindex?, do: 1 = Engram.Indexing.flag_notes_for_rebuild([note.id], Repo)
+
     _ =
-      if prev_hash != note.content_hash do
+      if reindex? or prev_hash != note.content_hash do
         NoteCommitted.insert!(
           note.id,
           user.id,
