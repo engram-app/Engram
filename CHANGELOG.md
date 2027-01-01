@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.140.2](https://github.com/engram-app/Engram/compare/0.140.1...0.140.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* run rebuild dry run off the events queue ([#3505](https://github.com/engram-app/Engram/issues/3505)) ([6a5205f](https://github.com/engram-app/Engram/commit/6a5205f585905bbb36caba67a04aa00a324b6a39))
+
 ## [0.140.1](https://github.com/engram-app/Engram/compare/0.140.0...0.140.1) (2027-01-01)
 
 
