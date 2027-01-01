@@ -140,7 +140,8 @@ def tally(answers) -> str:
     kinds = Counter()
     for answer, times in Counter(answers).items():
         kinds[re.sub(r"'time': [\d.e-]+", "", answer)[:160]] += times
-    return "; ".join(f"{times}x {kind}" for kind, times in kinds.most_common()) or "none"
+    parts = [f"{times}x {kind}" for kind, times in kinds.most_common()]
+    return "; ".join(parts) or "none"
 
 
 # --- HTTP -------------------------------------------------------------------
