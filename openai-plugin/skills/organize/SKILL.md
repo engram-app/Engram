@@ -1,6 +1,6 @@
 ---
 name: organize
-description: Cleans up notes that already exist, and changes only what the user picks: names, tags, properties, notes in the wrong place, and two notes on the same thing. Use when the user asks to organize, tidy, clean up, sort out or standardize notes or a folder, or to merge or combine notes, or says they have duplicates.
+description: Organizes notes that already exist, and asks before it changes, merges or deletes any. Fixes names, tags, properties and notes in the wrong place, and turns several notes on the same thing into one. Use when the user asks to organize, tidy, clean up, sort out or standardize notes or a folder, to merge, combine or fold notes together, and every time two or more notes should become one, such as duplicates, notes that overlap, or an old and a new version.
 ---
 
 # Organize notes

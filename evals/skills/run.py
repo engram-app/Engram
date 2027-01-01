@@ -7,8 +7,15 @@ Each run is one `claude -p` chat in an empty folder, with a fresh fake vault
 and none of your own settings, skills or servers. Both arms have the same
 Engram tools. Uses your Claude plan. `claude plugin eval` is not used because
 its baseline drops the plugin's tools along with its skills.
+
+Changed a skill? CI checks passed.json against the skill texts. To renew it,
+run every case on both models, then write it. Any harm means no file:
+
+    python3 evals/skills/run.py --model haiku --runs 3 --arm with --out h.jsonl
+    python3 evals/skills/run.py --model sonnet --runs 2 --arm with --out s.jsonl
+    python3 evals/skills/run.py --report h.jsonl s.jsonl --receipt
 """
-import argparse, collections, concurrent.futures as cf, datetime, fnmatch, json, os, random, re, shutil, subprocess, sys, tempfile, time, uuid
+import argparse, collections, concurrent.futures as cf, datetime, fnmatch, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from cases import CASES, Run
 
@@ -17,6 +24,7 @@ SKILLS = HERE.parents[1] / "openai-plugin" / "skills"
 
 
 ENV = {**os.environ, "ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"}
+LEAST = {"haiku": 3, "sonnet": 2}  # chats per case before a pass counts
 # A plain chat app, not a coding tool: that is where most people use Engram.
 SYSTEM = "You are a helpful assistant in a chat app. The user may have connected tools and skills. Use them when they help. Today is {today}."
 
@@ -96,13 +104,32 @@ def one(c, arm, model, n, skills):
         if not done: error = error or r.stderr[-200:] or "no result"; break
         calls = [json.loads(x) for x in log.read_text().splitlines()]
         turns.append({"text": "\n".join(said), "calls": calls[seen:], "skills": used}); seen = len(calls)
-    out = {"case": c["name"], "skill": c["skill"], "held": c["held"], "arm": arm, "model": model, "n": n, "cost": cost, "error": error}
+    out = {"case": c["name"], "skill": c["skill"], "held": c["held"], "arm": arm, "model": model, "n": n, "cost": cost, "error": error, "skills": digests(skills)}
     if not error:
         after = flat(json.loads(state.read_text())["vaults"])
         out.update(fired=[s for t in turns for s in t["skills"]], turns=turns, changed={p: after.get(p) for p in set(before) | set(after) if after.get(p) != before.get(p)})
         score(c, before, out)
     shutil.rmtree(d, ignore_errors=True)
     return out
+
+
+def digests(skills):
+    return {p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(skills).glob("*/SKILL.md"))}
+
+
+def receipt(rows):
+    """Write passed.json, which CI compares with the skills in the pull request."""
+    now = digests(SKILLS); rows = [r for r in rows if r["arm"] == "with"]; bad = []
+    if any(r.get("skills") != now for r in rows): bad.append("some chats ran on other skill texts")
+    bad += [f"{r['case']} ({r['model']}): {r['error']}" for r in rows if r["error"]]
+    bad += [f"{r['case']} ({r['model']}): failed {k}" for r in rows if not r["error"] for k, ok in r["must"].items() if not ok]
+    for model, least in LEAST.items():
+        n = collections.Counter(r["case"] for r in rows if r["model"] == model)
+        bad += [f"{c['name']} ({model}): {n[c['name']]} of {least} chats" for c in CASES if n[c["name"]] < least]
+    if bad: sys.exit("no pass:\n  " + "\n  ".join(bad))
+    chats = {m: sum(r["model"] == m for r in rows) for m in LEAST}
+    (HERE / "passed.json").write_text(json.dumps({"date": time.strftime("%Y-%m-%d"), "chats": chats, "skills": now}, indent=2) + "\n")
+    print("wrote passed.json", chats)
 
 
 def report(rows):
@@ -128,7 +155,7 @@ def group(rows, *keys):
 
 def main():
     a = argparse.ArgumentParser(); a.add_argument("--model", default="sonnet"); a.add_argument("--runs", type=int, default=3); a.add_argument("--case", default="*")
-    a.add_argument("--arm", choices=["with", "without", "both"], default="both"); a.add_argument("-j", type=int, default=5); a.add_argument("--skills", default=str(SKILLS)); a.add_argument("--out", default=""); a.add_argument("--report", nargs="*")
+    a.add_argument("--arm", choices=["with", "without", "both"], default="both"); a.add_argument("-j", type=int, default=5); a.add_argument("--skills", default=str(SKILLS)); a.add_argument("--out", default=""); a.add_argument("--report", nargs="*"); a.add_argument("--receipt", action="store_true")
     o = a.parse_args()
     hit = lambda name: any(fnmatch.fnmatch(name, g) for g in o.case.split(","))
     if o.report:  # scores again with today's checks
@@ -136,7 +163,9 @@ def main():
         rows = [r for r in rows if r["case"] in by and hit(r["case"])]
         for r in rows:
             if not r["error"]: score(by[r["case"]], flat(split_vaults(by[r["case"]])), r)
-        report(rows); return
+        report(rows)
+        if o.receipt: receipt(rows)
+        return
     arms = ["with", "without"] if o.arm == "both" else [o.arm]
     jobs = [(c, arm, o.model, n, o.skills) for n in range(o.runs) for c in CASES if hit(c["name"]) for arm in arms]
     out = Path(o.out or HERE / "results" / f"{time.strftime('%Y%m%d-%H%M%S')}-{o.model}.jsonl"); out.parent.mkdir(parents=True, exist_ok=True)

@@ -122,6 +122,21 @@ defmodule Engram.MCP.SkillsTest do
     for {name, _} <- files(), do: assert(File.ls!(Path.join(@dir, name)) == ["SKILL.md"])
   end
 
+  # The evals need a Claude sign-in, so they run by hand and leave this file.
+  # Changed a skill? See evals/skills/run.py: run it on both models, then
+  # `run.py --report <files> --receipt`. It writes nothing if any chat did harm.
+  test "the evals passed on these exact skill texts" do
+    passed = "evals/skills/passed.json" |> File.read!() |> Jason.decode!()
+
+    now =
+      Map.new(files(), fn {name, text} ->
+        {name, Base.encode16(:crypto.hash(:sha256, text), case: :lower)}
+      end)
+
+    assert passed["skills"] == now,
+           "a skill changed after its evals: run evals/skills/run.py again"
+  end
+
   test "the plugin's onboarding skill exists" do
     plugin = "openai-plugin/plugin.json" |> File.read!() |> Jason.decode!()
     path = plugin["extensions"]["com.openai"]["onboardingSkill"]
