@@ -87,6 +87,7 @@ defmodule Engram.Notes.CanvasHeal do
     CrdtRegistry,
     Note,
     NoteBody,
+    RevisionPair,
     Revisions
   }
 
@@ -401,13 +402,9 @@ defmodule Engram.Notes.CanvasHeal do
              Crypto.hmac_content_hash(key, before),
              Crypto.hmac_content_hash(key, board)
            ) do
-      keep = &Revisions.keep_text(raw, user, &1, &2)
-
-      with {:ok, id} <- keep.(before, %{actor: @actor, origin: "baseline"}),
-           {:ok, _} <-
-             keep.(board, %{actor: @result_actor, origin: "edit", restored_from_id: id}) do
-        :ok
-      end
+      replaced = {before, %{actor: @actor, origin: "baseline"}}
+      chosen = {board, %{actor: @result_actor, origin: "edit"}}
+      with {:ok, _} <- RevisionPair.keep(raw, user, replaced, chosen), do: :ok
     else
       true -> :ok
       error -> error
