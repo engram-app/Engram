@@ -69,6 +69,7 @@ defmodule Engram.MCP.SkillsTest do
   test "a skill that changes many notes waits for a yes" do
     text = Map.new(files())
     assert text["organize"] =~ "Change nothing the user has not picked"
+    assert text["organize"] =~ "If it is not offered, draft the index yourself"
     assert text["make-a-template"] =~ "It never drops or invents any"
   end
 
@@ -85,6 +86,7 @@ defmodule Engram.MCP.SkillsTest do
     text = Map.new(files())
     assert text["save"] =~ "only what you just wrote"
     assert text["organize"] =~ "ask before you delete"
+    assert text["organize"] =~ ~r/Read both in full with `include_links`.*ask before you delete/s
     assert text["make-a-template"] =~ "Keep every property"
     assert text["make-a-template"] =~ "add them only after a yes"
   end
@@ -136,6 +138,20 @@ defmodule Engram.MCP.SkillsTest do
 
     assert passed["skills"] == now,
            "a skill changed after its evals: run evals/skills/run.py again"
+  end
+
+  test "the evals give the AI the real tool texts" do
+    Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+    listed = Mix.Tasks.Engram.Mcp.ToolsJson.eval_tools() |> Jason.encode!() |> Jason.decode!()
+
+    assert "evals/skills/tools.json" |> File.read!() |> Jason.decode!() == listed,
+           "evals/skills/tools.json is stale. Run: mix engram.mcp.tools_json --evals"
+  end
+
+  # It also protects a merge that no skill started for.
+  test "the delete tool says to ask first" do
+    delete = Enum.find(Tools.wire_list(), &(&1["name"] == "delete_item"))
+    assert delete["description"] =~ "such as after a merge? Ask first."
   end
 
   test "the plugin's onboarding skill exists" do

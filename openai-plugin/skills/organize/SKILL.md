@@ -1,6 +1,6 @@
 ---
 name: organize
-description: Organizes notes that already exist, and asks before it changes, merges or deletes any. Fixes names, tags, properties and notes in the wrong place, and turns several notes on the same thing into one. Use when the user asks to organize, tidy, clean up, sort out or standardize notes or a folder, to merge, combine or fold notes together, and every time two or more notes should become one, such as duplicates, notes that overlap, or an old and a new version.
+description: Organizes notes that already exist, and asks before it changes, merges or deletes any. Fixes names, tags, properties and notes in the wrong place, and turns several notes on the same thing into one. Use when the user asks to organize, tidy, clean up, sort out or standardize notes or a folder, to merge, combine or fold notes together, and every time two or more notes should become one, such as duplicates, notes that overlap, an old and a new version, or two notes where the user wants only one.
 ---
 
 # Organize notes
@@ -9,7 +9,7 @@ One folder at a time. Change nothing the user has not picked.
 
 For two or more notes on the same thing, go straight to "Merge notes" below.
 
-If the user wants an index, or rules for where notes go, call `setup_index` and follow what it says instead of these steps.
+If the user wants an index, or rules for where notes go, and `setup_index` is offered, call it and follow what it says instead of these steps. If it is not offered, draft the index yourself as in step 1, show it, and save it after a yes.
 
 ## 1. Find the rules
 
@@ -53,9 +53,9 @@ If many notes break the same rule, the rule may be wrong. Offer to change the in
 
 "Sort that out" is not a yes to a delete. Stop and ask at both points, even when the answer looks clear.
 
-1. Read both in full, following `next_cursor`. Tell the user what only one of them says and where they disagree, and **ask which one stays**. Change nothing yet.
+1. Read both in full with `include_links`, following `next_cursor`. Keep the list of notes that link to each: after a delete you cannot get it. Tell the user what only one of them says and where they disagree, and **ask which one stays**. Change nothing yet.
 2. Add what only the other one says, text and properties, to the one that stays. Show the result, and **ask before you delete** the other with `delete_item`.
-3. Point links to the deleted note at the one that stays. `include_links` lists them.
+3. In each note that linked to the deleted one, change the link with `edit_note` to the one that stays.
 
 ## 5. Report
 

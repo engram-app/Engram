@@ -15,6 +15,10 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
   Usage: `mix engram.mcp.tools_json [path]` (default `mcp-tools.json`).
   Regenerate and commit whenever a tool definition changes; CI fails when the
   committed file is stale.
+
+  `mix engram.mcp.tools_json --evals [path]` writes the list the skill evals
+  give the AI (default `evals/skills/tools.json`): what prod lists, so with
+  `mcp_vault_index` on.
   """
 
   use Mix.Task
@@ -27,6 +31,14 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
     api_rps_cap trash_retention_days)a
 
   @impl Mix.Task
+  def run(["--evals" | argv]) do
+    Mix.Task.run("compile")
+    Application.put_env(:engram, :mcp_vault_index, true)
+    path = List.first(argv) || "evals/skills/tools.json"
+    File.write!(path, Engram.Json.encode!(eval_tools(), pretty: true) <> "\n")
+    Mix.shell().info("wrote #{path}")
+  end
+
   def run(argv) do
     Mix.Task.run("compile")
     path = List.first(argv) || @default_path
@@ -44,6 +56,13 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
 
     File.write!(path, json <> "\n")
     Mix.shell().info("wrote #{path}")
+  end
+
+  @doc "What a model reads of each tool, as listed right now."
+  @spec eval_tools() :: [map()]
+  def eval_tools do
+    for tool <- Engram.MCP.Tools.wire_list(),
+        do: Map.take(tool, ~w(name title description inputSchema annotations))
   end
 
   # Atom keys come out in another order on another VM, which fails CI's check

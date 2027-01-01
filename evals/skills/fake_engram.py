@@ -1,12 +1,13 @@
 """A fake Engram MCP server over stdio, for skill evals.
 
 Keeps a vault in one JSON file and logs every call, so a test can compare the
-notes before and after. Tool texts come from tools.json (the live tool list);
+notes before and after. Tool texts come from tools.json (`mix engram.mcp.tools_json --evals`);
 reply shapes and error wording copy the live server. Search is plain word
 overlap, so it shows whether an AI searches, not how good Engram's search is.
 """
 import hashlib, json, re, sys, uuid
 import yaml
+from notes import split
 
 STATE, LOG, TOOLS = sys.argv[1:4]
 LAG = {"search_indexing_starts_in_seconds": 2, "search_note": "search_notes sees this change once indexing starts, at least 2s from now; use read_notes to read it until then."}
@@ -20,14 +21,6 @@ class Err(Exception):
 def h(t): return hashlib.sha256(t.encode()).hexdigest()
 def folder(p): return p.rsplit("/", 1)[0] if "/" in p else ""
 def title(p): return p.rsplit("/", 1)[-1].removesuffix(".md")
-
-
-def split(text):
-    m = re.match(r"^---\n(.*?)\n---\n?", text, re.S)
-    if not m: return {}, text
-    try: fm = yaml.safe_load(m[1])
-    except yaml.YAMLError: fm = None
-    return (fm, text[m.end():]) if isinstance(fm, dict) else ({}, text)
 
 
 def join(fm, body):
@@ -110,7 +103,7 @@ class Vault:
         q = words(a.get("query") or "")
         for n in names:
             for p, t in self.s["vaults"][n].items():
-                fm, body = split(t)
+                fm, body, _ = split(t)
                 f = (a.get("folder") or "").strip("/")
                 if f and not (folder(p) == f or p.startswith(f + "/")): continue
                 if any(x not in tags(t) for x in a.get("tags") or []): continue
@@ -186,8 +179,7 @@ class Vault:
         made = p not in v
         if made: v[p] = f"# {title(p)}\n"
         else: self.check(a, p, v)
-        fm = re.match(r"^---\n.*?\n---\n?", v[p], re.S)
-        cut = fm.end() if fm else 0
+        cut = split(v[p])[2]
         if a.get("position") == "start": v[p] = v[p][:cut] + a["text"] + "\n" + v[p][cut:]
         else: v[p] = v[p].rstrip("\n") + "\n" + a["text"] + "\n"
         return self.with_index(v, p, {"created": made, "path": p, **LAG}) if made else {"created": made, "path": p, **LAG}
@@ -230,7 +222,7 @@ class Vault:
         named = [k for x in ("set", "add", "remove") for k in (a.get(x) or {})] + list(a.get("unset") or [])
         for k in named:
             if named.count(k) > 1: raise Err(f"{k} is named more than once; use one of set, unset, add or remove")
-        fm, body = split(v[p]); fm = dict(fm)
+        fm, body, _ = split(v[p]); fm = dict(fm)
         as_list = lambda k: (x if isinstance(x := fm.get(k) or [], list) else [x])
         fm.update(a.get("set") or {})
         for k, x in (a.get("add") or {}).items(): fm[k] = as_list(k) + [y for y in x if y not in as_list(k)]

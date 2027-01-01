@@ -3573,6 +3573,10 @@ jobs:
       - name: PyYAML is available
         run: python3 -c 'import yaml' || python3 -m pip install --quiet --break-system-packages pyyaml==6.0.3
 
+      # No chats and no model: it tests the checks and the pass rule.
+      - name: Skill eval checks can fail
+        run: python3 evals/skills/test_evals.py
+
       - name: Forbid TODO*.md files
         run: |
           set -euo pipefail

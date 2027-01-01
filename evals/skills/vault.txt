@@ -111,6 +111,16 @@ tags: [playbook]
 3. Watch the error log for ten minutes.
 
 If it goes wrong, follow [[Rolling back]].
+=== Playbooks/Quoting a new client.md
+---
+tags: [playbook]
+---
+
+# Quoting a new client
+
+1. Ask how many sites they run.
+2. Add hosting for each site, see [[Hosting price 2025]].
+3. Send the quote within two days.
 === Playbooks/Rolling back.md
 ---
 tags: [playbook]
