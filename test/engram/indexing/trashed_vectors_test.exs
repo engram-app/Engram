@@ -17,7 +17,7 @@ defmodule Engram.Indexing.TrashedVectorsTest do
 
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
-  alias Engram.Indexing.TrashedVectors
+  alias Engram.Indexing.{TrashedVectors, VectorCache}
   alias Engram.KeywordIndex.Stats
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Notes
@@ -436,8 +436,11 @@ defmodule Engram.Indexing.TrashedVectorsTest do
     args
   end
 
-  # Restores the note and runs the index job the restore queues.
+  # Restores the note and runs the index job the restore queues. Without the
+  # 24 h text cache: a note embedded longer ago than that has no row in it, and
+  # a hit would hide what the restore itself reuses.
   defp restore!(ctx, note) do
+    Repo.delete_all(VectorCache.Entry, @skip)
     Repo.delete_all(from(j in Oban.Job, where: j.worker == "Engram.Workers.EmbedNote"), @skip)
     restore_rows!(ctx, note)
     assert_enqueued(worker: EmbedNote, args: %{note_id: note.id})
