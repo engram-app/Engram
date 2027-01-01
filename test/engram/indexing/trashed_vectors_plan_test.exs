@@ -8,8 +8,11 @@ defmodule Engram.Indexing.TrashedVectorsPlanTest do
   alias Engram.{Fixtures, Notes, QueryPlan, QueryRecorder, Repo, ServiceConfig}
   alias Engram.Indexing.TrashedVectors
 
-  # Many times the vault's own trash, so a walk through it cannot look bounded.
+  # Many times the vault's own trash, so a walk through either cannot look
+  # bounded: the owner's trash elsewhere, and the vault's live notes (without
+  # them any index on the vault reads the same 21 rows).
   @elsewhere 3_000
+  @live 3_000
 
   defp trash!(user, vault, copies, hours) do
     at = DateTime.add(DateTime.utc_now(:second), -hours, :hour)
@@ -24,6 +27,9 @@ defmodule Engram.Indexing.TrashedVectorsPlanTest do
   test "a newer pile in the owner's other vault is not read" do
     {:ok, user} = Fixtures.user_with_dek_fixture()
     [vault, other] = for _ <- 1..2, do: insert(:vault, user: user)
+    attrs = %{"path" => "live.md", "content" => "x"}
+    {:ok, live} = Notes.upsert_note(user, vault, attrs, actor: "api")
+    Fixtures.clone_note!(live.id, @live)
     trash!(user, vault, 20, 5)
     trash!(user, other, @elsewhere, 1)
     QueryPlan.fresh!("notes")
