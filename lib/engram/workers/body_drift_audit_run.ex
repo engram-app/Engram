@@ -85,6 +85,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   alias Engram.Notes.{BodyDriftAudit, LeftoverProperties}
   alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
+  alias Engram.Workers.BodyRepairRun
 
   require Logger
 
@@ -125,7 +126,11 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   def timeout(_job), do: :timer.minutes(5)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{}), do: run()
+  def perform(%Oban.Job{}) do
+    # Its tick is this one: no cron minute is free.
+    :ok = BodyRepairRun.wake()
+    run()
+  end
 
   @doc false
   # Options are `BodyDriftAudit.advance/2`'s, plus `:hop_ms`.

@@ -162,7 +162,7 @@ defmodule Engram.Notes.NoteRun do
   defp log(run, what, %{"snapshot" => snapshot} = row) do
     spec = run.walk.spec()
     counts = for key <- spec.counts, do: {key, Map.fetch!(snapshot, to_string(key))}
-    whys = for key <- NoteWalk.tallies(spec), do: {key, by_reason(snapshot[to_string(key)])}
+    whys = for key <- NoteWalk.tallies(spec), do: {key, Metadata.labels(snapshot[to_string(key)])}
 
     Logger.info(
       "#{spec.label} #{what}",
@@ -175,7 +175,4 @@ defmodule Engram.Notes.NoteRun do
       )
     )
   end
-
-  defp by_reason(counts),
-    do: counts |> Enum.sort() |> Enum.map_join(" ", fn {k, n} -> "#{k}=#{n}" end)
 end

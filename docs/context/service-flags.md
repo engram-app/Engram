@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `new_access_email`, `plugin_update_email`, `welcome_email`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense4_shadow` (a number from 0 to 1), `dense4_check`, `dense_vector_drop`, `dense_vector_drop_confirm`, `empty_point_skip`, `empty_point_purge`, `empty_point_purge_confirm`, `trashed_vectors_keep_hours`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `body_repair`, `body_repair_notes`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `new_access_email`, `plugin_update_email`, `welcome_email`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense4_shadow` (a number from 0 to 1), `dense4_check`, `dense_vector_drop`, `dense_vector_drop_confirm`, `empty_point_skip`, `empty_point_purge`, `empty_point_purge_confirm`, `trashed_vectors_keep_hours`, and the other DataMigration kill switches
 (`attachment_name_key`, `attachment_reseal` with its `_scope`, `_per_s` and `_undo`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -121,6 +121,40 @@ next :30 of an odd UTC hour). Always `dry_run` first.
 - Disk: vacuum can reuse the space of the emptied copies. The table gets smaller
   only by the `note_bodies` repack (`dropped-column-toast-residue.md`).
 - The engram-infra `service_flags/schema.json` needs the property first.
+
+`body_repair` (`off`, `dry_run`, `on` or `undo`, default `off`) with
+`body_repair_notes` (a list, default empty), both flags-only, repair the notes
+whose two text copies contradict (Engram#3395; cause and rules:
+`Engram.Notes.BodyRepair`). Only listed notes are touched, and a person picks the
+right copy of each.
+
+1. `dry_run` with a list of `note_hmac` values from the audit's `body drift audit
+   mismatch` lines. Each note logs one `body repair note` line within the hour
+   (the audit's tick, :37, not in hour 10).
+2. Read the facts. Text: `replacement_only` (true: one character for each U+FFFD
+   and nothing else), `changed_state`, `changed_body`, `edited_after` (`no` for
+   text; CR is not compared). Canvas: `fields` counts what differs, `other` is a key outside the JSON
+   Canvas standard, and `edited_after=unknown`: a device's edit from before
+   Engram#2737 never reached the stored copy, so that copy may be the OLDER one.
+   Ask the owner. In text, the stored emoji can be a neighbour the user
+   deleted, not the one they kept.
+3. `on` with `<note_hmac>:<seen>:stored` or `:state` per note, `seen` from step 1.
+   A note whose row moved counts `changed_since`: start at step 1 for it.
+4. Done when `body repair done` shows `repaired` for each. `not_found`: that many
+   listed hashes match no note (the ones without a line). `not_confirmed`: look at
+   the note, its two texts are in version history.
+5. A device that was offline during a `stored` repair keeps its old file: the text
+   hash did not change, so its catch-up skips the row. Ask the user to open or
+   edit the note on that device.
+6. `undo` with the same hashes puts the replaced text back, unless the note was
+   edited since. `copy_missing`: no repair of that note finished.
+
+A repair or undo of a markdown note stores its line endings as LF. Each repaired
+note gets a `drift` version, so the key rotation of that user is refused until
+Engram#1713.
+
+A run happens once per change of either key. The engram-infra
+`service_flags/schema.json` needs both properties first.
 
 `body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
 stored note body not proven equal to what the CRDT state projects into version

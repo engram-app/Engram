@@ -570,7 +570,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   defp changed(:text, text, stored) do
     %{state: state, body: body} = DriftReason.changed(text, stored)
-    %{changed_state: labels(state), changed_body: labels(body)}
+    %{changed_state: Metadata.labels(state), changed_body: Metadata.labels(body)}
   end
 
   defp changed(:canvas, _text, _stored), do: %{}
@@ -1166,9 +1166,9 @@ defmodule Engram.Notes.BodyDriftAudit do
       frontmatter_lost_number_text: snapshot["frontmatter_lost_number_text"],
       frontmatter_lost_other_text: snapshot["frontmatter_lost_other_text"],
       unreadable: errors(snapshot),
-      classes: labels(snapshot["classes"]),
-      drift_reasons: labels(snapshot["reasons"]),
-      error_reasons: labels(snapshot["errors"])
+      classes: Metadata.labels(snapshot["classes"]),
+      drift_reasons: Metadata.labels(snapshot["reasons"]),
+      error_reasons: Metadata.labels(snapshot["errors"])
     ] ++ Enum.map(@at_risk, &{&1, snapshot[to_string(&1)]})
   end
 
@@ -1183,6 +1183,4 @@ defmodule Engram.Notes.BodyDriftAudit do
   @doc "How many of those mismatch with no known cause."
   @spec tail_unexplained(map()) :: non_neg_integer()
   def tail_unexplained(%{"tail" => tail}), do: tail["unexplained"]
-
-  defp labels(counts), do: Enum.map_join(Enum.sort(counts), " ", fn {k, n} -> "#{k}=#{n}" end)
 end
