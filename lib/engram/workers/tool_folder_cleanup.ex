@@ -214,7 +214,12 @@ defmodule Engram.Workers.ToolFolderCleanup do
       rows ->
         counts = run |> clean_rows(user, vault, rows, over?, opts) |> Map.put("vaults", 1)
         why = rows |> Map.new(& &1.root) |> Map.values() |> Enum.frequencies()
-        log("vault", run, counts, vault_id: HMAC.hash_id(to_string(vault.id)), why: said(why))
+
+        log("vault", run, counts,
+          vault_id: HMAC.hash_id(to_string(vault.id)),
+          why: Metadata.labels(why)
+        )
+
         counts
     end
   end
@@ -351,11 +356,8 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   defp log(what, run, counts, meta) do
     Logger.info(
-      String.trim("tool folder cleanup #{what} #{said(counts)}"),
+      String.trim("tool folder cleanup #{what} #{Metadata.labels(counts)}"),
       DataMigration.progress_metadata([mode: run["mode"], op_id: run["op_id"]] ++ meta)
     )
   end
-
-  defp said(counts),
-    do: counts |> Enum.sort() |> Enum.map_join(" ", fn {k, n} -> "#{k}=#{n}" end)
 end
