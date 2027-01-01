@@ -474,7 +474,7 @@ defmodule Engram.Vector.Qdrant do
   defp instrument(op, fun) when is_atom(op) and is_function(fun, 0) do
     :telemetry.span([:engram, :qdrant, :request], %{op: op}, fn ->
       result = fun.()
-      _ = with {:error, {status, _body}} <- result, do: log_refused(op, status)
+      _ = with {:error, reason} <- result, do: log_refused(op, refused_status(reason))
       {result, %{op: op, status: qdrant_status(result)}}
     end)
   end
@@ -491,6 +491,11 @@ defmodule Engram.Vector.Qdrant do
   end
 
   defp log_refused(_what, _status), do: :ok
+
+  # Scroll and facet tag their errors with the call.
+  defp refused_status({status, _body}), do: status
+  defp refused_status({_tag, status, _body}), do: status
+  defp refused_status(_reason), do: nil
 
   defp qdrant_status(:ok), do: :ok
   defp qdrant_status({:ok, _}), do: :ok
@@ -965,6 +970,11 @@ defmodule Engram.Vector.Qdrant do
         else
           {:error, {:incompatible_collection_schema, col}}
         end
+
+      # The points key is refused, or the collection is not there: every upsert
+      # would fail the same way, after its embedding was paid for.
+      {:error, {status, _}} = error when status in [401, 403, 404] ->
+        error
 
       _ ->
         # Couldn't read collection info — don't block indexing on a transient

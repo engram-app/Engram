@@ -57,6 +57,9 @@ defmodule Engram.Vector.QdrantKeyRolesTest do
 
   defp answer(%{method: "GET", request_path: "/"}, _info), do: {200, %{version: @version}}
 
+  defp answer(%{method: "GET", request_path: "/collections/" <> @col}, :missing),
+    do: {404, %{status: %{error: "doesn't exist"}}}
+
   defp answer(%{method: "GET", request_path: "/collections/" <> @col}, info),
     do: {200, %{result: info}}
 
@@ -256,6 +259,35 @@ defmodule Engram.Vector.QdrantKeyRolesTest do
         end)
 
       assert log =~ "call=ensure_collection status=403"
+    end
+
+    test "a refused points key fails the collection check" do
+      for manage <- ["manage", nil] do
+        keys("wrong-key", manage, nil)
+        capture_log(fn -> assert {:error, {403, _}} = Qdrant.ensure_collection(@col, 1024) end)
+      end
+    end
+
+    test "a missing collection fails the check without a usable manage key", %{info: info} do
+      Agent.update(info, fn _ -> :missing end)
+
+      for manage <- ["wrong-key", nil] do
+        keys("points", manage, nil)
+        capture_log(fn -> assert {:error, {404, _}} = Qdrant.ensure_collection(@col, 1024) end)
+      end
+    end
+
+    test "a refused scroll and facet are logged" do
+      keys("wrong-key", "manage", nil)
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:qdrant_scroll, 403, _}} = Qdrant.scroll(@col, filter: %{}, limit: 1)
+          assert {:error, {:qdrant_facet, 403, _}} = Qdrant.facet_values(@col, "u")
+        end)
+
+      assert log =~ "call=scroll status=403"
+      assert log =~ "call=facet status=403"
     end
 
     test "a refused points key is logged for a search and a server page" do

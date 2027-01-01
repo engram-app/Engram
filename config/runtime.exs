@@ -369,10 +369,6 @@ if config_env() != :test do
     config :engram, :qdrant_collection, System.get_env("QDRANT_COLLECTION")
   end
 
-  if qdrant_api_key = System.get_env("QDRANT_API_KEY") do
-    config :engram, :qdrant_api_key, qdrant_api_key
-  end
-
   # Binary quantization — requires AVX2+ CPU. Disable on older hardware.
   if System.get_env("QDRANT_BINARY_QUANTIZATION") == "false" do
     config :engram, :qdrant_binary_quantization, false
@@ -421,16 +417,16 @@ case System.get_env("QDRANT_ACTIVE_CLUSTER") do
     :ok
 end
 
-# Optional keys per kind of call (`Engram.Vector.Qdrant.api_key/1`). Unset or
-# blank = QDRANT_API_KEY. Never a refusal to boot.
-case System.get_env("QDRANT_API_KEY_POINTS") do
-  blank when blank in [nil, ""] -> :ok
-  key -> config :engram, :qdrant_api_key_points, key
-end
-
-case System.get_env("QDRANT_API_KEY_MANAGE") do
-  blank when blank in [nil, ""] -> :ok
-  key -> config :engram, :qdrant_api_key_manage, key
+# One key for every call, and optional ones per kind of call that fall back to
+# it (`Engram.Vector.Qdrant.api_key/1`). Blank = unset. Never a refusal to boot.
+for {var, name} <- [
+      {"QDRANT_API_KEY", :qdrant_api_key},
+      {"QDRANT_API_KEY_POINTS", :qdrant_api_key_points},
+      {"QDRANT_API_KEY_MANAGE", :qdrant_api_key_manage}
+    ],
+    key = System.get_env(var),
+    key != "" do
+  config :engram, [{name, key}]
 end
 
 # false = never PATCH the collection config (boot reconcile and the poller).
