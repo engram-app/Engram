@@ -75,7 +75,7 @@ def test_search_fails_when_no_server_answers(down):
 
 def test_search_is_not_sent_again_after_an_answer(server):
     up, seen = server(503, 200)
-    assert qp.Client([up]).search("{}").startswith("503")
+    assert qp.Client([up]).search("{}").startswith("up: 503")
     assert len(seen) == 1
 
 

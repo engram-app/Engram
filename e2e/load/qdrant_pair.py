@@ -16,14 +16,15 @@ with what the app sends. Steps:
   3. search p50/p95 of `solo` and the pair at the same request rates
   4. stop pair-1 under traffic, start it, check that it catches up
   5. kill -9 pair-0 under traffic, so pair-1 serves what it just caught up on
+  6. stop pair-1 once more and ask for collection changes while it is down.
+     Failed searches are recorded here, not required to be zero: nobody should
+     change a collection then, and this shows what it costs
 
 Not covered: Qdrant Cloud's load balancer. The client here takes the servers in
 turn and, like the app, tries once more when a connection is refused or closed.
 It is harsher than a load balancer when a server goes (it keeps sending there)
 and like one with a readiness check when it returns: nothing until /readyz says
-200. Before that a server answers searches with 500, which the report shows. If
-Cloud sends traffic that early, searches fail there: the plan's live restart
-(engram-infra#2726) has to show it.
+200. The report also says what a server answers before that.
 """
 
 from __future__ import annotations
@@ -211,14 +212,17 @@ class Client:
         path = f"/collections/{COL}/points/query?timeout={SEARCH_TIMEOUT - 1}"
         servers = self._servers()
         for _ in range(SEARCH_ATTEMPTS):
+            node = next(servers)
             try:
-                status, answer = next(servers).call("POST", path, body, SEARCH_TIMEOUT)
+                status, answer = node.call("POST", path, body, SEARCH_TIMEOUT)
             except ConnectionError as error:
-                failure = repr(error)
+                failure = f"{node.label}: {error!r}"
                 continue
             except OSError as error:
-                return repr(error)
-            return None if status == 200 else f"{status} {str(answer)[:200]}"
+                return f"{node.label}: {error!r}"
+            if status == 200:
+                return None
+            return f"{node.label}: {status} {str(answer)[:200]}"
         return failure
 
     def write(
@@ -566,7 +570,7 @@ def paced(
     """Searches at a fixed rate, timed from when each was due, so a server that
     falls behind shows its queue."""
     rng = random.Random(7)
-    due, times, failures = time.monotonic(), [], []
+    due, times, failures, failed_at = time.monotonic(), [], [], []
     end = due + seconds
 
     def one(at: float, body: str) -> None:
@@ -574,6 +578,7 @@ def paced(
         times.append((time.monotonic() - at) * 1000)
         if failure:
             failures.append(failure)
+            failed_at.append(time.monotonic())
 
     with ThreadPoolExecutor(32) as pool:
         while due < end and not (stop and stop.is_set()):
@@ -581,7 +586,7 @@ def paced(
             time.sleep(max(0.0, due - time.monotonic()))
             pool.submit(one, due, body)
             due += 1 / rate
-    return {"times": times, "failures": failures}
+    return {"times": times, "failures": failures, "failed_at": failed_at}
 
 
 def latency(
@@ -590,7 +595,7 @@ def latency(
     for client in setups.values():
         paced(client, 4, 15)  # warm the page cache
     for rate in rates:
-        runs = {name: {"times": [], "failures": []} for name in setups}
+        runs = {name: {"times": [], "failures": [], "failed_at": []} for name in setups}
         # There and back, so a neighbour job's load does not hit one setup only.
         for name in [*setups, *reversed(setups)]:
             run = paced(setups[name], rate, seconds / 2)
@@ -686,9 +691,11 @@ def outage(
     first: int,
     seconds: float,
     report: Report,
+    changes: bool = False,
 ) -> None:
-    """`how`: `stop` is an update's restart, `kill` a crash."""
-    label = f"{how} {down.label}"
+    """`how`: `stop` is an update's restart, `kill` a crash. `changes`: also ask
+    for collection changes while it is down."""
+    label = f"{how} {down.label}{' with changes' if changes else ''}"
     other = next(node for node in pair if node is not down)
     client = Client(pair)
     stop = threading.Event()
@@ -712,7 +719,7 @@ def outage(
         other.call("GET", f"/collections/{COL}")[0] == 200,
         f"{label}: the collection still reads back",
     )
-    if how == "stop":
+    if changes:
         cluster_changes(other, report)
     down_for = time.monotonic() - went_down
     ready, early = stack.restart(down)
@@ -741,11 +748,22 @@ def outage(
         f"{down_for:.0f} s, caught up {caught_up:.0f} s after its start",
     )
     failures = searches["failures"]
-    report.check(
-        searches["times"] and not failures, f"{label}: no search failed",
+    said = (
         f"{len(searches['times'])} searches, {len(failures)} failed {tally(failures)}, "
-        f"p95 {percentile(searches['times'], 95):.0f} ms, slowest {max(searches['times']):.0f} ms",
-    )  # fmt: skip
+        f"p95 {percentile(searches['times'], 95):.0f} ms, slowest {max(searches['times']):.0f} ms"
+    )
+    if changes:
+        report.fact(f"{label}: searches", said)
+    else:
+        ok = bool(searches["times"]) and not failures
+        report.check(ok, f"{label}: no search failed", said)
+    if failures:
+        first_at, last_at = min(searches["failed_at"]), max(searches["failed_at"])
+        report.fact(
+            f"{label}: failed searches, seconds after it went down",
+            f"{first_at - went_down:.0f} to {last_at - went_down:.0f}; "
+            f"started again at {down_for:.0f}, ready at {down_for + ready:.0f}",
+        )
     write_failures = [failure for writer in writers for failure in writer.failures]
     report.check(
         acked_down > 0 and not write_failures, f"{label}: no write lost",
@@ -853,8 +871,11 @@ def run(args: argparse.Namespace, report: Report) -> None:
 
         # Ids far above the loaded ones, apart per outage.
         outage(stack, pair, pair[1], "stop", 10_000_000, args.outage_seconds, report)
-        late_changes(pair[0], report)
         outage(stack, pair, pair[0], "kill", 20_000_000, args.outage_seconds, report)
+        outage(
+            stack, pair, pair[1], "stop", 30_000_000, args.outage_seconds, report, True
+        )
+        late_changes(pair[0], report)
         for node in pair:
             killed = sh("docker", "inspect", "-f", "{{.State.OOMKilled}}", node.name)
             report.check(killed == "false", f"{node.label} never ran out of memory")
