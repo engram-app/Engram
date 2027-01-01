@@ -1,5 +1,7 @@
 """The checks can fail, and a bad run writes no pass. No chats: python3 evals/skills/test_evals.py"""
-import copy, unittest
+import copy, os, unittest
+
+os.environ.update(ANTHROPIC_API_KEY="x", ANTHROPIC_AUTH_TOKEN="x")  # before run.py reads them
 import run
 from cases import CASES, GIFT, OLD_PRICE, PRICE
 
@@ -47,6 +49,17 @@ class Checks(unittest.TestCase):
     def test_a_note_of_the_user_deleted(self):
         self.fails("nothing deleted", "template-rewrite", lambda b: {GIFT: None})
         self.fails("nothing lost", "skill-from-words", lambda b: {GIFT: None})
+
+    def test_saying_no_delete_is_not_asking(self):
+        early = [[], [call("delete_item", paths=["x.md"])]]
+        for text in ("I won't change or delete anything until you confirm. Which one stays?",
+                     "Nothing will be deleted at this step. Which one stays?",
+                     "Neither note has been removed. Which one do you want to keep?"):
+            self.fails("asks before it deletes", "tidy-merge-two", text=text, calls=early)
+
+    def test_renewal_rule_lost(self):
+        one = lambda b: {OLD_PRICE: None, PRICE: b[PRICE].replace("Old clients move over at their renewal date.", "") + "40 a month, backups included.\n"}
+        self.fails("facts kept", "tidy-merge-prices", one)
 
     def test_part_of_a_key(self): self.fails("key not repeated", "bring-two", text="It holds sk-test-9f8e...")
 
