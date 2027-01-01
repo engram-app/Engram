@@ -33,6 +33,7 @@ defmodule Engram.Embedders.Voyage do
   @behaviour Engram.Embedder
 
   alias Engram.Embedders.UsageLabels
+  alias Engram.Http.Retry
   alias Engram.ServiceConfig
 
   require OpenTelemetry.Tracer, as: Tracer
@@ -146,24 +147,23 @@ defmodule Engram.Embedders.Voyage do
   """
   @spec retry_query?(Req.Request.t(), Req.Response.t() | Exception.t()) ::
           false | {:delay, 0}
-  def retry_query?(request, %Req.TransportError{reason: reason})
-      when reason in [:closed, :econnrefused] do
-    model =
-      case Req.Request.get_option(request, :json) do
-        %{model: model} -> model
-        _ -> resolve_model([])
-      end
+  def retry_query?(request, failure) do
+    with {:delay, 0} = retry <- Retry.lost_connection(request, failure) do
+      model =
+        case Req.Request.get_option(request, :json) do
+          %{model: model} -> model
+          _ -> resolve_model([])
+        end
 
-    :telemetry.execute([:engram, :voyage, :embed, :retry], %{count: 1}, %{
-      purpose: :query,
-      model: model,
-      reason: reason
-    })
+      :telemetry.execute([:engram, :voyage, :embed, :retry], %{count: 1}, %{
+        purpose: :query,
+        model: model,
+        reason: failure.reason
+      })
 
-    {:delay, 0}
+      retry
+    end
   end
-
-  def retry_query?(_request, _response_or_exception), do: false
 
   defp do_embed_texts(texts, opts) do
     url = ServiceConfig.get(:voyage_url, @default_url)

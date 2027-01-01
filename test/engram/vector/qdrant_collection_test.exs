@@ -3,6 +3,7 @@ defmodule Engram.Vector.QdrantCollectionTest do
 
   alias Engram.ServiceConfig
   alias Engram.Vector.Qdrant
+  alias Engram.Vector.QdrantLayout
 
   setup do
     bypass = Bypass.open()
@@ -66,6 +67,61 @@ defmodule Engram.Vector.QdrantCollectionTest do
       assert indexes["u"] == %{"type" => "uuid", "is_tenant" => true, "on_disk" => true}
       assert indexes["vault_id"]["enable_hnsw"] == false
       refute Map.has_key?(indexes, "note_id")
+    end
+
+    test "QDRANT_REPLICATION_FACTOR adds the copies to a new collection, and nothing else",
+         %{bypass: bypass} do
+      {today, _} = create_on(bypass, "1.19.2")
+      refute Map.has_key?(today, "replication_factor")
+
+      two = Bypass.open()
+      ServiceConfig.put_override(:qdrant_url, "http://localhost:#{two.port}")
+      ServiceConfig.put_override(:qdrant_replication_factor, 2)
+      Bypass.stub(two, "PATCH", "/collections/c1", &Plug.Conn.send_resp(&1, 200, "{}"))
+      {create, _} = create_on(two, "1.19.2")
+      assert create == Map.put(today, "replication_factor", 2)
+    end
+
+    # e2e/load/qdrant_pair.py (the two-server proof, no Elixir there) builds its
+    # collection and its searches from this file, so it cannot drift from prod's.
+    test "the two-server proof uses the layout and the search this app sends",
+         %{bypass: bypass} do
+      path = "test/support/fixtures/qdrant/prod_layout.json"
+
+      for {key, value} <- [dense4_create: true, legacy_filter_fields: false],
+          do: ServiceConfig.put_override(key, value)
+
+      {create, indexes} = create_on(bypass, "1.19.2")
+
+      search =
+        Qdrant.search_body(List.duplicate(0.0, 1024),
+          user_id: "11111111-1111-4111-8111-111111111111",
+          using: "dense4_512",
+          limit: 40
+        )
+
+      # What the first reconcile adds to the create body on Qdrant Cloud.
+      reconcile =
+        "1.19.2"
+        |> Version.parse!()
+        |> QdrantLayout.desired(nil, true, :cloud, true)
+        |> Map.take(["hnsw_config", "strict_mode_config"])
+
+      layout =
+        %{
+          create: create,
+          indexes: indexes,
+          reconcile: reconcile,
+          search: Map.put(search, :query, [])
+        }
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      if System.get_env("UPDATE_QDRANT_LAYOUT"),
+        do: File.write!(path, Jason.encode!(layout, pretty: true) <> "\n")
+
+      assert path |> File.read!() |> Jason.decode!() == layout,
+             "stale #{path}: run this test once with UPDATE_QDRANT_LAYOUT=1"
     end
 
     test "version unknown: a missing collection is not created (next boot retries)",
@@ -496,6 +552,35 @@ defmodule Engram.Vector.QdrantCollectionTest do
     end)
 
     assert :ok = Qdrant.ensure_collection("c1", 1024)
+  end
+
+  # One of two servers down: no majority, so the create fails although the
+  # collection is there (`unless_existing/2`).
+  describe "a create the cluster has no majority for" do
+    setup %{bypass: bypass} do
+      stub_indexes(bypass, "c1")
+
+      Bypass.stub(bypass, "PUT", "/collections/c1", fn conn ->
+        Plug.Conn.send_resp(conn, 500, ~s({"status":{"error":"leader is not established"}}))
+      end)
+    end
+
+    test "is no error while the collection reads back in the right shape", %{bypass: bypass} do
+      Bypass.stub(bypass, "GET", "/collections/c1", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, existing_body(%{}))
+      end)
+
+      assert :ok = Qdrant.ensure_collection("c1", 1024)
+    end
+
+    test "keeps its error when the collection is missing or unreadable", %{bypass: bypass} do
+      for status <- [404, 500] do
+        Bypass.stub(bypass, "GET", "/collections/c1", &Plug.Conn.send_resp(&1, status, "{}"))
+        assert {:error, {500, _}} = Qdrant.ensure_collection("c1", 1024)
+      end
+    end
   end
 
   # The keyword vector can be dropped once kwsearch serves keyword reads

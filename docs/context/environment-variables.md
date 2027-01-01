@@ -142,6 +142,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `QDRANT_STRICT_DISK_PERCENT` | 85 | Static strict-mode disk limit, used only when volume or collection size is unknown. |
 | `QDRANT_STRICT_MEMORY_PERCENT` | 85 | Static strict-mode memory limit, used only when `QDRANT_MEMORY_LIMIT_BYTES` is unset. |
 | `QDRANT_PREFLIGHT_MARGIN_POINTS` | 5 | EmbedNote pauses this many points below each strict-mode limit. |
+| `QDRANT_REPLICATION_FACTOR` | unset (the server's default, one copy) | Copies of each shard a **new** collection is created with, for a Qdrant cluster of two or more servers. Never changes an existing collection. |
 
 ## Search / Reranker
 

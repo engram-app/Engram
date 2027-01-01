@@ -16,7 +16,8 @@ defmodule Engram.QdrantRuntimeConfigTest do
     {"QDRANT_MEMORY_RESERVE_BYTES", :qdrant_memory_reserve_bytes},
     {"QDRANT_STRICT_DISK_PERCENT", :qdrant_strict_disk_percent},
     {"QDRANT_STRICT_MEMORY_PERCENT", :qdrant_strict_memory_percent},
-    {"QDRANT_PREFLIGHT_MARGIN_POINTS", :qdrant_preflight_margin_points}
+    {"QDRANT_PREFLIGHT_MARGIN_POINTS", :qdrant_preflight_margin_points},
+    {"QDRANT_REPLICATION_FACTOR", :qdrant_replication_factor}
   ]
 
   @cluster_vars ~w(QDRANT_ACTIVE_CLUSTER QDRANT_URL_V2 QDRANT_API_KEY_V2)
@@ -57,6 +58,15 @@ defmodule Engram.QdrantRuntimeConfigTest do
     test "#{var} is read as an integer" do
       System.put_env(unquote(var), "42")
       assert engram(unquote(key)) == 42
+    end
+  end
+
+  test "QDRANT_REPLICATION_FACTOR refuses anything but a whole number of at least 1" do
+    assert engram(:qdrant_replication_factor) == nil
+
+    for bad <- ["0", "-1", "two", "2x", ""] do
+      System.put_env("QDRANT_REPLICATION_FACTOR", bad)
+      assert_raise RuntimeError, ~r/QDRANT_REPLICATION_FACTOR must be/, &read_runtime/0
     end
   end
 

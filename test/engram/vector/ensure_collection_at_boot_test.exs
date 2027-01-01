@@ -42,6 +42,7 @@ defmodule Engram.Vector.EnsureCollectionAtBootTest do
 
   test "a Qdrant outage at boot is logged and retried, not a crash", %{bypass: bypass} do
     {:ok, calls} = Agent.start_link(fn -> 0 end)
+    Bypass.stub(bypass, "GET", "/collections/:col", &Plug.Conn.send_resp(&1, 503, "{}"))
 
     Bypass.stub(bypass, "PUT", "/collections/:col", fn conn ->
       if Agent.get_and_update(calls, &{&1 + 1, &1 + 1}) == 1 do
