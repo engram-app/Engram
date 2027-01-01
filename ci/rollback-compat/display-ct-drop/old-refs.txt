@@ -1,0 +1,5 @@
+# Rollback targets of the display_ct drop (Engram#3054). Dispatch with
+# old_ref=targets and checks=display-ct-drop: the floor, and the release
+# before NEW.
+release-v0.131.2
+latest-release

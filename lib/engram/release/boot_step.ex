@@ -529,6 +529,21 @@ defmodule Engram.Release.BootStep do
   @spec bad(Path.t()) :: no_return()
   defp bad(path), do: raise("#{path}: expected one @statements list of string literals")
 
+  @doc """
+  Whether `cross_tenant/2` reads every tenant's rows of `table` (public
+  schema). Without a maintenance credential it runs as the migrator, which
+  FORCE RLS filters to nothing unless it is a superuser or BYPASSRLS: a check
+  for rows left would then see none and let a drop through.
+  """
+  @spec sees_every_tenant?(session(), String.t()) :: boolean()
+  def sees_every_tenant?(session, table) do
+    Application.get_env(:engram, :maintenance_repo_enabled, false) or
+      match?(
+        {:ok, %{rows: [[true]]}},
+        query(session, "SELECT NOT row_security_active(to_regclass($1))", ["public." <> table])
+      )
+  end
+
   # A hot table's stall bound (see `short_lock_wait/2`).
   @short_lock_timeout "1s"
 

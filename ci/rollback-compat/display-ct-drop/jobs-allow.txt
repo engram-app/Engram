@@ -1,0 +1,3 @@
+# Phase-3 OLD background jobs this pair accepts failing. Same format and
+# reason as chunks-drop/jobs-allow.txt: <shape|*> <worker> <error kind> <reason>
+* Engram.Workers.EmbedNote Elixir.Req.TransportError this stack has no vector store, so every embed attempt fails to connect (embed_attempt_failed with this error_kind for the job's note)

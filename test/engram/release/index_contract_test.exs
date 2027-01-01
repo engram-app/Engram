@@ -22,18 +22,19 @@ defmodule Engram.Release.IndexContractTest do
   alias Engram.Release.IndexWindow
   alias Engram.Repo
 
-  @dropped ~w(notes_reconcile_due_v2 chunk_points_note_id_position_index)
+  @dropped ~w(notes_reconcile_due_v2 chunk_points_note_id_position_index notes_folder_live)
   @covers ~w(name_terms_key_cover chunk_points_point_id_cover)
   @kept ~w(notes_reconcile_due_v3 chunk_points_note_position_cover attachments_folder_ref_live
            attachments_name_key_live
            note_links_link_keys_stale_index attachments_link_keys_stale_index
-           vault_daily_metrics_user_id_index notes_user_id_vault_id_folder_hmac_index)
+           vault_daily_metrics_user_id_index notes_user_id_vault_id_folder_hmac_index
+           notes_folder notes_folder_marker notes_folder_ref_live_id)
   @tables ~w(name_terms chunk_points)
   @swap_step "index_key_swap"
   @ledgers ["index_contract", @swap_step]
 
   # `mix test` builds the DB through `Engram.Release.migrate/0`, which runs
-  # the boot step: the test DB starts in the POST state, without these two.
+  # the boot step: the test DB starts in the POST state, without these.
   # Each test puts them back (as the migrations' `down` does) and exit
   # returns the DB to the post state, the way ChunksContractTest does.
   @old_indexes [
@@ -45,7 +46,12 @@ defmodule Engram.Release.IndexContractTest do
          AND (embed_budget_parked IS NOT TRUE OR embed_hash IS DISTINCT FROM content_hash)
      """},
     {"chunk_points_note_id_position_index",
-     "CREATE UNIQUE INDEX chunk_points_note_id_position_index ON chunk_points (note_id, position)"}
+     "CREATE UNIQUE INDEX chunk_points_note_id_position_index ON chunk_points (note_id, position)"},
+    {"notes_folder_live",
+     """
+     CREATE INDEX notes_folder_live ON notes (vault_id, folder_id) INCLUDE (id, user_id)
+       WHERE deleted_at IS NULL AND kind = 'note'
+     """}
   ]
 
   defp unboxed(fun), do: Sandbox.unboxed_run(Repo, fun)
@@ -86,7 +92,7 @@ defmodule Engram.Release.IndexContractTest do
 
         Repo.query!(
           "SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY($1) AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = indexname)",
-          [@covers ++ ["notes_reconcile_due_v3"]]
+          [@covers ++ ["notes_reconcile_due_v3", "notes_folder_ref_live_id"]]
         ).rows
       end)
 
@@ -97,7 +103,7 @@ defmodule Engram.Release.IndexContractTest do
       end
     end)
 
-    assert length(defs) == 3, "test DB lacks the T1a indexes: #{inspect(defs)}"
+    assert length(defs) == 4, "test DB lacks the replacement indexes: #{inspect(defs)}"
 
     on_exit(fn ->
       unboxed(fn ->
@@ -129,7 +135,11 @@ defmodule Engram.Release.IndexContractTest do
       end)
 
       Engram.DataMigrations.reset_cache()
-      :ok = unboxed(fn -> Engram.DataMigrations.mark_done(IndexContract.name(), 1) end)
+
+      :ok =
+        unboxed(fn ->
+          Engram.DataMigrations.mark_done(IndexContract.name(), IndexContract.step().version)
+        end)
     end)
 
     :ok
@@ -272,6 +282,21 @@ defmodule Engram.Release.IndexContractTest do
     assert run() == :deferred
     assert "notes_reconcile_due_v2" in indexes(@dropped)
     assert {"name_terms_pkey", false} = key_index("name_terms")
+  end
+
+  # T4b (Engram#3054): prod closed version 1, so the third drop needs version 2.
+  test "an install that closed version 1 runs the step again" do
+    :ok = unboxed(fn -> DataMigrations.mark_done(IndexContract.name(), 1) end)
+
+    assert run() == :done
+    assert indexes(["notes_folder_live"]) == []
+  end
+
+  test "defers, and keeps notes_folder_live, while notes_folder_ref_live_id is missing" do
+    unboxed(fn -> Repo.query!("DROP INDEX notes_folder_ref_live_id") end)
+
+    assert run() == :deferred
+    assert indexes(["notes_folder_live"]) == ["notes_folder_live"]
   end
 
   test "the kill switch (flag index_contract=false) stops the step" do

@@ -291,6 +291,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # SQL phase 2 T2a's owner-run boot step (`Engram.Release.IndexContract`):
     # old index drops, default on.
     index_contract: :boolean,
+    # SQL phase 2 T4d's owner-run boot drop of the sealed chunk text copy
+    # (`Engram.Release.DisplayContract`), default on.
+    display_contract: :boolean,
     # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
@@ -528,6 +531,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
     index_contract: :flags_only,
+    display_contract: :flags_only,
     notes_repack: :flags_only,
     reindex_c3: :flags_only,
     index_key_swap: :flags_only,

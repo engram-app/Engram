@@ -17,6 +17,7 @@ defmodule Engram.SearchChunkTextSourceTest do
   alias Engram.Parsers.Markdown
 
   setup :verify_on_exit!
+  setup {Engram.LegacyDisplay, :column!}
 
   setup do
     bypass = Bypass.open()

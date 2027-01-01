@@ -24,3 +24,4 @@ af66aa39c496475b29ceb5804b013da5bed22023 2x chunk sizes (Engram#3135, first in 0
 97ef692f7740cc0c0adb8dab965737a713838215 rebuild and drop by flag (Engram#3247, first in 0.125.0): an older release ignores the index_rebuild, pause and drop flags, the only switches prod has for them
 6b49799aa79e08b3d17885f050b3dfe14d72dc91 512-number 4-bit search vector dense4_512 (Engram#3346, first in 0.130.0): once the 16-bit vectors are deleted, a release without it refuses the collection at boot and stops indexing
 5359afe0874bfe4250a4d65be181bada50b36d48 the daily re-index never charges users (Engram#3403, first in 0.131.2): a rollback target without it can charge a user's allowance for work the sweep picked
+48f847d5def859fb0a29fba5db7d05c2ed260d75 display_ct unnamed (Engram#3134, first in 0.126.0): the drop of chunk_points.display_ct (Engram.Release.DisplayContract) breaks every chunk read and key rotation on a release whose schema still names it

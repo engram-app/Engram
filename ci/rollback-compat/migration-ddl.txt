@@ -340,3 +340,15 @@
 
 # refund_reverify_embed_bucket (Engram#3493): one UPDATE, no DDL.
 20261231090000 -
+
+# drop_notes_folder_live_drops (SQL phase 2 T4b, Engram#3054): `up` is a
+# no-op; the DDL is version 2 of Engram.Release.IndexContract's boot step:
+# one DROP INDEX CONCURRENTLY. Not yet confirmed by a run.
+20270101120000 DROP index public.notes_folder_live
+
+# drop_chunk_points_display_ct_drops (SQL phase 2 T4d, Engram#3054): `up` is a
+# no-op; the DDL is Engram.Release.DisplayContract's boot step: one DROP
+# COLUMN. Its partial index goes with it and is not an "original" drop, so it
+# is not logged. Not yet confirmed by a run.
+20270101120100 ALTER TABLE public.chunk_points
+20270101120100 DROP table column public.chunk_points.display_ct

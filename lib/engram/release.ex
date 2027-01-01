@@ -406,7 +406,8 @@ defmodule Engram.Release do
   @doc """
   The one ordered list of owner-run boot steps: release K's folder path hash
   drop, release L's `notes.path_*` expand steps, release P's contract, then
-  release R5's `chunks` drop, then T2a's index contract.
+  release R5's `chunks` drop, T2a's index contract, then T4d's drop of the
+  sealed chunk text copy.
   """
   @spec boot_steps() :: [Engram.Release.BootStep.t()]
   def boot_steps,
@@ -415,7 +416,8 @@ defmodule Engram.Release do
         [
           Engram.Release.NotesPathContract.step(),
           Engram.Release.ChunksContract.step(),
-          Engram.Release.IndexContract.step()
+          Engram.Release.IndexContract.step(),
+          Engram.Release.DisplayContract.step()
         ]
 
   @doc """

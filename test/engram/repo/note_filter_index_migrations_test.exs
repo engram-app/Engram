@@ -25,6 +25,21 @@ defmodule Engram.Repo.NoteFilterIndexMigrationsTest do
      ~w(attachments_folder_ref_live)}
   ]
 
+  # The boot step `Engram.Release.IndexContract` drops `notes_folder_live`
+  # (Engram#3054), so the test database has none: build it for these tests.
+  setup do
+    Sandbox.unboxed_run(Repo, fn ->
+      Repo.query!(
+        "CREATE INDEX IF NOT EXISTS notes_folder_live ON notes (vault_id, folder_id) " <>
+          "INCLUDE (id, user_id) WHERE deleted_at IS NULL AND kind = 'note'"
+      )
+    end)
+
+    on_exit(fn ->
+      Sandbox.unboxed_run(Repo, fn -> Repo.query!("DROP INDEX IF EXISTS notes_folder_live") end)
+    end)
+  end
+
   defp load(file), do: Engram.MigrationFile.load!(file)
 
   defp index(name) do

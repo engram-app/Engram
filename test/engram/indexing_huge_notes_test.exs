@@ -35,6 +35,7 @@ defmodule Engram.IndexingHugeNotesTest do
   require Logger
 
   setup :verify_on_exit!
+  setup {Engram.LegacyDisplay, :column!}
 
   @mib 1024 * 1024
 

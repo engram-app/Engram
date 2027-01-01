@@ -8,10 +8,9 @@ defmodule Engram.Notes.ChunkPoint do
   search re-derives a small note's chunk from its content and checks it.
   0 marks a row whose keyword doc holds covering text
   (`Engram.Indexing.ChunkRows.mark_covered!/3`).
-  The table still holds a `display_ct` column (a sealed second copy of old
-  big-note chunks, no longer written or read); this schema does not name it,
-  so the contract release can drop it without breaking a struct select from
-  a release at or above the floor (SQL phase 2, C1).
+  An install whose boot refused `Engram.Release.DisplayContract`'s drop still
+  has a sealed second copy of old big-note chunks in a column this schema does
+  not name; nothing writes or reads it.
   `member_fps`: a merged point's member
   fingerprints, 8-byte prefixes concatenated.
 

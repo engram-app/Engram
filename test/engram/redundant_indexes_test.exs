@@ -20,7 +20,9 @@ defmodule Engram.RedundantIndexesTest do
     "device_authorizations_pending_user_code_index",
     # The S3 by-name index (Engram#2523): no reader since #2589; the
     # by-name lookup probes notes_name_key_live.
-    "notes_folder_name_live"
+    "notes_folder_name_live",
+    # No reader since the folder filter moved to `folder_ref_id` (Engram#3054).
+    "notes_folder_live"
   ]
 
   test "the dead and redundant indexes are gone" do

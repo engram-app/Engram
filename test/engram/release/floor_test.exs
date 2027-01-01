@@ -217,4 +217,18 @@ defmodule Engram.Release.FloorTest do
       assert String.starts_with?(line, sha <> " "), pr
     end
   end
+
+  # SQL phase 2, T4d (Engram#3054): `Engram.Release.DisplayContract` drops
+  # `chunk_points.display_ct`. 0.125.0 and older name it in their schema, so
+  # there every search and key rotation would fail on the missing column.
+  test "the floor covers the display_ct drop" do
+    assert Floor.at_least?("release-v0.126.0")
+
+    assert [line] =
+             File.read!("priv/release_floor_contains")
+             |> String.split("\n")
+             |> Enum.filter(&String.contains?(&1, "Engram#3134"))
+
+    assert String.starts_with?(line, "48f847d5def859fb0a29fba5db7d05c2ed260d75 ")
+  end
 end
