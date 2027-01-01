@@ -1,6 +1,6 @@
 # Context Doc: Qdrant points that hold no vector
 
-_Last verified: 2026-12-24 (code and unit tests; `QdrantEmptyPointsTest` checks the delete filter on CI's real Qdrant under prod's limits; not yet run on staging or prod)_
+_Last verified: 2027-01-01 (code and unit tests; `QdrantEmptyPointsTest` checks the delete filter on CI's real Qdrant under prod's limits). Rehearsed on staging. **Prod is at step 3**: it counts and leaves new ones out (`empty_point_purge`, `empty_point_skip`, both since 2026-12-31), and has deleted none._
 
 ## What this is
 
@@ -8,8 +8,9 @@ Only prose gets a meaning vector. Every other chunk (frontmatter, data, drawings
 a typed edit until its dense pass, a floor index) got a point for its keyword
 vector alone. Prod dropped those on 2026-12-24
 (`qdrant-keyword-vector-drop.md`), so these points hold nothing, answer no
-search, and each still takes a full dense slot (2 KB at 16 bits). Estimate: 18%
-of 2.0M points, about 355,000. `empty_point_purge` alone gives the real number.
+search, and each still takes a dense slot (260 bytes at 4 bits; it was 2 KB at
+16). Counted on prod on 2027-01-01: 299,000 of 1.55M, 19%. The disk is no longer
+tight (1.10 GB used of 16.7), so this is tidying, not urgent.
 
 | Part | Where |
 |---|---|
@@ -79,19 +80,31 @@ Staging first. Each prod step needs its own typed yes.
    `orphan_sweep flagged notes for re-index`.
 4. `empty_point_purge_confirm: "no-undo:engram_notes"`. The job waits until every
    node has left the points out for 10 minutes, then deletes at most 250 a second:
-   355,000 take at least 24 minutes, longer when the disk and optimizer gate
+   299,000 take at least 20 minutes, longer when the disk and optimizer gate
    shuts. Loki: `empty points progress`, then `empty points walked to the end` and
    a count near 0. What is left has no row (the sweep's), was being written, or has
    a row with no text checksum. The next hourly run walks it again.
 5. Before the next 11:00 UTC sweep: `VACUUM (ANALYZE) chunk_points` (an admin
-   session on the database). Marking 18% of the rows stays under autovacuum's
+   session on the database). Marking 19% of the rows stays under autovacuum's
    default 20%, so nothing else does it, and until then the sweep's index-only scan
    reads the table.
 6. Look at the next 11:00 UTC sweep as in step 3. Remove both purge flags.
 
-The `points-drop` alert (more than 20% fewer points in 1 h) fires if the count in
-step 1 is over 20%. That is the removal, not an incident. If more than a few
-thousand are left after the first full walk, turn the purge flags off: the pace
+**The `points-drop` alert may fire during step 4** (`engram-prod-qdrant-points-drop`,
+a warning: points under 80% of an hour ago, for 2 minutes). Deleting 299,000 of
+1.55M inside one hour leaves about 81%, so about 11,000 other deletes in that hour
+(a large vault or account going) are enough to trip it. What to do:
+
+- Before step 4, take the count again. At 20% or more, expect the alert.
+- If it fires, compare Loki's `empty points progress` with the fall in
+  `engram_prom_ex_qdrant_points`. They match: it is the removal, leave it. The
+  alert ends by itself within about an hour of the last delete.
+- The fall is clearly larger than what the job deleted: something else deletes
+  too. Remove `empty_point_purge_confirm` and look for it (`orphan_sweep`, a
+  purge).
+- Do not change the alert for this.
+
+If more than a few thousand are left after the first full walk, turn the purge flags off: the pace
 counts deleted points, so pages with nothing to delete follow each other unpaced.
 
 ## How to stop, and undo
@@ -119,9 +132,8 @@ gives the optimizer more to clean. Best order: rebuild, then these flags.
 
 ## What the numbers say afterwards
 
-- Points in Qdrant (`engram_prom_ex_qdrant_points`) fall by about 18%, and stay
-  below the number of `chunk_points` rows for good. The capacity alert (points over
-  the maximum) gets more room.
+- Points in Qdrant (`engram_prom_ex_qdrant_points`) fall by about 19%, and stay
+  below the number of `chunk_points` rows for good.
 - Every limit, usage figure and kwsearch check counts `chunk_points` rows, so they
   do not move.
 - `engram_prom_ex_indexing_points_written` no longer counts these chunks.
@@ -130,7 +142,7 @@ gives the optimizer more to clean. Best order: rebuild, then these flags.
 
 - How much disk and RAM comes back, and when. Qdrant frees a deleted point when it
   rebuilds the segment, by default once 20% of a segment is deleted
-  (`qdrant_deleted_threshold`). Prod's collection reads 10% (2026-12-24), so at 18%
+  (`qdrant_deleted_threshold`). Prod's collection reads 10% (2026-12-24), so at 19%
   on average most segments pass it. One that holds fewer empty points keeps them
   until more are deleted there.
 - The time at prod size.

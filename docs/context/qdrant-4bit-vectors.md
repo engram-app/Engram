@@ -1,13 +1,38 @@
 # Context Doc: move the search vectors from 16-bit to 4-bit
 
-_Last verified: 2026-12-29 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; `dense4_512` serves staging since 2026-12-25 and prod since 2026-12-29; the delete ran on staging on 2026-12-25, without the segment cap change, and not yet on prod)_
+_Last verified: 2027-01-01 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant)_
+
+## Status: done on prod and staging
+
+| | Searches read `dense4_512` since | 16-bit `dense` deleted |
+|---|---|---|
+| Staging | 2026-12-25 | 2026-12-25, without the segment cap change |
+| Prod | 2026-12-29 | 2026-12-31 (UTC) |
+
+`dense4_512` is the only vector in prod's collection, and there is no way back to
+16 bits or more than 512 numbers without a paid re-embed. Prod after it: 29
+segments, as before the delete, 1.10 GB of disk used, 457 MB of memory
+(`qdrant-disk-breakdown-2026-11-24.md`).
+
+What is left:
+
+- **The `dense4_*` flags are still set on prod and no longer choose anything**:
+  with one vector the collection decides (`DenseVectors.read_name/1`). Keep them
+  until no backup from before 2026-12-31 is left (such a backup holds both
+  vectors). `dense4_oversampling` and `dense4_hnsw_ef` still tune every search.
+- **`dense4_create` is not set on prod.** If the collection is lost and made again,
+  it gets the 16-bit vector. Set it first: `disaster-recovery.md`.
+
+The rest of this page is the runbook as it was run. Read it for a self-host that
+wants the move, or for another size. "Today's search" and "the 16-bit answer" in
+it mean the time before the switch.
 
 ## What this is
 
-Every Qdrant point stores its meaning vector (1,024 numbers) as `dense`, 16 bits
-a number: 2,048 bytes. `dense4_512` is a second vector: the first 512 of those
-numbers in Qdrant's `turbo4` type, 4 bits each, 260 bytes. The numbers are copied
-inside Qdrant's own data: no Voyage call, no cost, no Qdrant upgrade (needs
+Every Qdrant point stored its meaning vector (1,024 numbers) as `dense`, 16 bits
+a number: 2,048 bytes. `dense4_512` was added as a second vector: the first 512 of
+those numbers in Qdrant's `turbo4` type, 4 bits each, 260 bytes. The numbers are
+copied inside Qdrant's own data: no Voyage call, no cost, no Qdrant upgrade (needs
 1.19.2, prod's version).
 
 - **Size.** `QdrantLayout.turbo4_dims/1` is the one source: 512, or all numbers
@@ -20,7 +45,7 @@ inside Qdrant's own data: no Voyage call, no cost, no Qdrant upgrade (needs
   every write (`NamedVectors::preprocess`) and every query
   (`TurboQueryScorer::new`). `QdrantTurbo4Test` checks both.
 - **The size is in the name** because a stored vector cannot be resized, and the
-  release before this one uses `dense4` for all 1,024 numbers. Each release sees
+  release before 0.130.0 uses `dense4` for all 1,024 numbers. Each release sees
   only its own name, so neither sends a wrong size (Qdrant refuses it, 400), also
   while a deploy runs both. For another size, change the constant: the name
   follows, and the same steps run again.
@@ -530,13 +555,10 @@ metrics count its memory under `dense`.
 ## Not proven
 
 - Search latency on prod's CPU, and at `hnsw_ef` 512 under load.
-- The segment cap's effect at prod size: read in Qdrant's source, not watched on a
-  large collection. CI checks that the cap is set, on 200 points.
-- The disk peak and the time of the fill at prod size.
-- Quality on large accounts beyond the evaluation above (`dense4_shadow`
-  measures it).
-- What the compare's exact search costs prod's Qdrant: the disk speed behind its
-  25,000-point ceiling is assumed.
+- The segment cap over time: prod still has 29 segments a day after the delete, so
+  no big merge started then.
+- Not written down here: the results of prod's live and large-account compares,
+  and the disk peak and time of the fill.
 
 ## Traps
 
