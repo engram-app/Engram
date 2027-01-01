@@ -90,6 +90,11 @@ trashed, trashed vaults included, whose CRDT state gives exactly that text back
 (`Engram.Notes.BodyStampBackfill`, run by `Engram.Workers.BodyStampBackfillRun`,
 next :30 of an odd UTC hour). Always `dry_run` first.
 
+- **`on` cannot be undone.** The old bytes are gone, the state is the only copy of
+  a stamped note, and `off` does not bring the text back. In prod it needs the
+  owner's explicit yes and a database snapshot first. Record the snapshot's name
+  with the run, and keep it until a `dry_run` and a body audit after the run are
+  clean.
 - **The column `content_ct` stays.** It is the one home of a text the state
   cannot carry: `.txt`, `.base` and other files, `.MD` in capitals, a canvas that
   is not one. Those notes are `kept`, with the reason in `why`, and are never
