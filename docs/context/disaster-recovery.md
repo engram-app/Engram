@@ -117,7 +117,7 @@ If no backup is usable, fall back to the full rebuild below. That fallback is ac
    Oban.insert!(Engram.Workers.OrphanSweep.new(%{"force" => true}))
    ```
 
-   It clears each note's reuse marks and `embed_hash` together (`Indexing.flag_notes_for_rebuild/2`). One run stops at about 50,000 missing points and the next goes on from there, so about 1.3M points take some 26 runs (from the code, not drilled).
+   It clears each note's reuse marks and `embed_hash` together (`Indexing.flag_notes_for_rebuild/2`). One run stops at about 50,000 missing points and the next goes on from there, so 1.55M points take some 31 runs (from the code, not drilled).
 
    **Do not null the hashes with SQL**, as this page used to say. `chunk_points` still names the lost points, so each pass would "reuse" points that do not exist, write nothing, and mark the note as indexed: search by meaning stays empty with no error. Nulling `dense_indexed_hash` also makes the rebuild count against users' embedding allowance.
 3. **Wait, or kick.** `Engram.Workers.ReconcileEmbeddings` runs every 3 hours (`2 */3 * * *`) and queues the stale notes. `ReconcileEmbeddings.kick()` from a remote console starts a sweep now.
@@ -126,7 +126,7 @@ If no backup is usable, fall back to the full rebuild below. That fallback is ac
 
 > Count **notes, not chunks or points**: `select count(*) from notes where kind = 'note' and deleted_at is null`.
 
-**This whole procedure is for TOTAL collection loss only.** For partial divergence (the far likelier case, and what a Postgres restore produces) run the sweep once, without `force`. `Engram.Workers.OrphanSweep` reconciles both directions against Qdrant's real point ids on its 11:00 UTC daily tick and flags only the notes that actually lost their points (#1576). Enqueue it on demand instead of waiting.
+**This whole procedure is for TOTAL collection loss only.** For partial divergence (the far likelier case, and what a Postgres restore produces) run the sweep once, without `force` (add it only if the sweep aborts on a high missing ratio and Qdrant is healthy). `Engram.Workers.OrphanSweep` reconciles both directions against Qdrant's real point ids on its 11:00 UTC daily tick and flags only the notes that actually lost their points (#1576). Enqueue it on demand instead of waiting.
 
 ## DR scenarios
 
