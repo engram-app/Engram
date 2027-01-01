@@ -17,6 +17,11 @@ defmodule Engram.Notes.BodyWrite do
 
   ## What keeps `content_ct`
 
+  The column stays for good: it is the one home of a text the state cannot
+  carry (a file that is not `.md` or `.canvas`, a canvas that is not one).
+  Rows saved before the switch are emptied by `Engram.Notes.BodyStampBackfill`,
+  under the same rule (`verdict/3`).
+
   The text is dropped only when the state being stored, decrypted and
   derived here, gives back exactly this text. Otherwise the row stores both,
   counted by reason: `:empty` (nothing to save), `:not_projectable`,
@@ -68,26 +73,44 @@ defmodule Engram.Notes.BodyWrite do
     if on?(), do: decide(attrs, user, body), else: attrs
   end
 
-  defp decide(attrs, _user, %{text: text}) when text in [nil, ""], do: keep(attrs, :empty, :other)
-
   defp decide(attrs, user, %{text: text} = body) do
-    with {:ok, dek} <- Crypto.get_dek(user),
-         {:ok, derived, kind} <- BodyRead.derive(state_note(attrs, body), dek) do
-      cond do
-        derived != text ->
-          keep(attrs, :text_differs, kind)
-
-        kind == :canvas and BodyDrift.no_board?(derived) ->
-          keep(attrs, :blank_canvas, kind)
-
-        true ->
-          emit(:state, :derived, kind)
-          replace(attrs, BodyStamp.new(kind, attrs[:content_ciphertext], attrs[:content_nonce]))
-      end
+    with {:ok, dek} <- dek(user, text),
+         {:stamp, kind} <- verdict(text, state_note(attrs, body), dek) do
+      emit(:state, :derived, kind)
+      replace(attrs, BodyStamp.new(kind, attrs[:content_ciphertext], attrs[:content_nonce]))
     else
-      {:fallback, reason, kind} -> keep(attrs, reason, kind)
+      {:keep, reason, kind} -> keep(attrs, reason, kind)
       {:error, _} -> keep(attrs, :no_dek, :other)
     end
+  end
+
+  # Nothing to save needs no key.
+  defp dek(_user, text) when text in [nil, ""], do: {:keep, :empty, :other}
+  defp dek(user, _text), do: Crypto.get_dek(user)
+
+  @doc """
+  Whether a row that holds `note`'s CRDT state needs `text` stored as well:
+  `{:stamp, kind}` when a read derives exactly `text` from that state, else
+  `{:keep, reason, kind}` (the moduledoc's reasons). The one rule of a save
+  and of the backfill of old rows (`Engram.Notes.BodyStampBackfill`).
+  """
+  @spec verdict(String.t() | nil, Note.t(), <<_::256>>) ::
+          {:stamp, :text | :canvas} | {:keep, atom(), :text | :canvas | :other}
+  def verdict(text, _note, _dek) when text in [nil, ""], do: {:keep, :empty, :other}
+
+  def verdict(text, %Note{} = note, dek) do
+    case BodyRead.derive(note, dek) do
+      {:ok, derived, kind} when derived != text -> {:keep, :text_differs, kind}
+      {:ok, derived, :canvas} -> canvas_verdict(derived)
+      {:ok, _same, kind} -> {:stamp, kind}
+      {:fallback, reason, kind} -> {:keep, reason, kind}
+    end
+  end
+
+  defp canvas_verdict(derived) do
+    if BodyDrift.no_board?(derived),
+      do: {:keep, :blank_canvas, :canvas},
+      else: {:stamp, :canvas}
   end
 
   defp keep(attrs, reason, kind) do
