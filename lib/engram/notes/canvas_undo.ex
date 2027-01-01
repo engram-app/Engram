@@ -48,7 +48,7 @@ defmodule Engram.Notes.CanvasUndo do
 
   alias Engram.Accounts.User
   alias Engram.Backfill.{IdWindows, TenantScan, Throttle}
-  alias Engram.Crypto.{HMAC, RotationGate, RotationInProgressError}
+  alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Notes
 
@@ -59,6 +59,7 @@ defmodule Engram.Notes.CanvasUndo do
     CrdtBridge,
     NoteBody,
     Revision,
+    RevisionPair,
     Revisions
   }
 
@@ -128,7 +129,7 @@ defmodule Engram.Notes.CanvasUndo do
     Enum.reduce_while(heals, acc, fn heal, acc ->
       case Throttle.pressure() do
         nil ->
-          acc = count(acc, heal, undo_gated(heal, dry_run), dry_run)
+          acc = count(acc, heal, RevisionPair.gated(fn -> undo(heal, dry_run) end), dry_run)
           acc = %{acc | next: {user_id, heal.id}}
           if acc.writes >= limit, do: {:halt, %{acc | stopped: :limit}}, else: {:cont, acc}
 
@@ -190,58 +191,23 @@ defmodule Engram.Notes.CanvasUndo do
     end
   end
 
-  # As every other write: refused while the user's key is being rotated.
-  defp undo_gated(heal, dry_run) do
-    RotationGate.gated(fn -> undo(heal, dry_run) end)
-  rescue
-    RotationInProgressError -> :rotation_locked
-  end
-
   defp undo(%Revision{} = heal, dry_run) do
     with %User{} = user <- Repo.get(User, heal.user_id),
          {:ok, vault} <- Vaults.get_vault(user, heal.vault_id),
          {:ok, note} <- Notes.get_note_by_id(user, vault, heal.note_id),
-         {:ok, {before, board}} <- copies(user, heal) do
-      cond do
-        same_board?(note.content, before) -> :same_as_before
-        not same_board?(note.content, board) -> :changed_since
-        not restorable?(before) -> :not_restorable
-        dry_run -> :would_restore
-        true -> restore(user, vault, note, before)
-      end
+         {:ok, copies} <-
+           Repo.with_tenant!(user.id, fn -> RevisionPair.read(heal, user) end) do
+      RevisionPair.undo(:canvas, note.content, copies,
+        restorable?: &restorable?/1,
+        write: fn before ->
+          if dry_run, do: :would_restore, else: restore(user, vault, note, before)
+        end
+      )
     else
       {:copy, outcome} -> outcome
       {:error, :not_found} -> :note_gone
       nil -> :note_gone
       _ -> :failed
-    end
-  end
-
-  defp copies(user, heal) do
-    Repo.with_tenant!(user.id, fn ->
-      case heal.restored_from_id && Repo.get(Revision, heal.restored_from_id) do
-        %Revision{note_id: id} = before when id == heal.note_id ->
-          with {:ok, old} <- Revisions.read_text(before, user),
-               {:ok, board} <- Revisions.read_text(heal, user) do
-            {:ok, {old, board}}
-          else
-            _ -> {:copy, :copy_unreadable}
-          end
-
-        %Revision{} ->
-          {:copy, :copy_unreadable}
-
-        nil ->
-          {:copy, :copy_missing}
-      end
-    end)
-  end
-
-  # Whole document: cards, edges, their order and unknown keys.
-  defp same_board?(a, b) do
-    case {Engram.Json.decode(a || ""), Engram.Json.decode(b || "")} do
-      {{:ok, x}, {:ok, y}} -> x == y
-      _ -> a == b
     end
   end
 
@@ -274,7 +240,7 @@ defmodule Engram.Notes.CanvasUndo do
   # Read back as a device or the API gets it, never taken from the save's reply.
   defp restored?(user, vault, note_id, before) do
     case Notes.get_note_by_id(user, vault, note_id) do
-      {:ok, note} -> same_board?(note.content, before)
+      {:ok, note} -> RevisionPair.same?(:canvas, note.content, before)
       _ -> false
     end
   end

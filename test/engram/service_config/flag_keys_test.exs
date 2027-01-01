@@ -43,6 +43,19 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
   end
 
+  test "the repair of listed notes is flags-only, default off, with a checked list" do
+    for key <- [:body_repair, :body_repair_notes] do
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      assert key in Overrides.flags_only()
+    end
+
+    for mode <- ~w(off dry_run on undo), do: assert(:ok = Overrides.validate(:body_repair, mode))
+    assert {:error, _} = Overrides.validate(:body_repair, true)
+    hmac = String.duplicate("a", 64)
+    assert :ok = Overrides.validate(:body_repair_notes, [hmac])
+    assert {:error, _} = Overrides.validate(:body_repair_notes, ["a note"])
+  end
+
   test "the account export's switch is a flags-only boolean" do
     assert {:ok, :account_export} = Overrides.flag_key("account_export")
     assert :account_export in Overrides.flags_only()

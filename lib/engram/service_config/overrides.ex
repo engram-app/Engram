@@ -60,6 +60,7 @@ defmodule Engram.ServiceConfig.Overrides do
   alias Engram.Cache
   alias Engram.KeywordStore.DropOrder
   alias Engram.Logger.Metadata
+  alias Engram.Notes.BodyRepair
   alias Engram.Repo
   alias Engram.ServiceConfig.Flags
 
@@ -411,6 +412,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # Engram#3052 (`Engram.Notes.FolderCopy`): note writes stop storing their
     # copy of the folder's name. Default false.
     folder_copy_write_stop: :boolean,
+    # The repair of listed notes whose two text copies contradict
+    # (`Engram.Notes.BodyRepair`), flags-only, default OFF: the mode, and the
+    # notes as hashed ids with the copy a person chose.
+    body_repair: {:enum, ~w(off dry_run on undo)},
+    body_repair_notes: :body_repair_notes,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -546,6 +552,8 @@ defmodule Engram.ServiceConfig.Overrides do
     index_window_abort: :flags_only,
     index_window_check: :flags_only,
     body_drift_audit: :flags_only,
+    body_repair: :flags_only,
+    body_repair_notes: :flags_only,
     body_audit_leftovers: :flags_only,
     keyword_vector_drop: :flags_only,
     keyword_vector_drop_confirm: :flags_only,
@@ -917,6 +925,7 @@ defmodule Engram.ServiceConfig.Overrides do
         :share -> is_number(value) and value >= 0 and value <= 1
         :plugin_lock -> match?({:ok, _}, Engram.PluginVersion.parse_lock(value))
         :paused_accounts -> match?({:ok, _}, Flags.parse_paused(value))
+        :body_repair_notes -> match?({:ok, _}, BodyRepair.parse(value))
         :vector_drop_order -> match?({:ok, _}, DropOrder.parse(value))
         :vector_drop_confirm -> DropOrder.confirmation?(value)
       end

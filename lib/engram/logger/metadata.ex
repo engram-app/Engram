@@ -299,6 +299,11 @@ defmodule Engram.Logger.Metadata do
   def safe_exit_reason(reason) when is_atom(reason), do: inspect(reason)
   def safe_exit_reason(_other), do: "unknown"
 
+  @doc "Counts by name as one sorted value, `a=1 b=2`."
+  @spec labels(Enumerable.t()) :: String.t()
+  def labels(counts),
+    do: counts |> Enum.sort() |> Enum.map_join(" ", fn {name, n} -> "#{name}=#{n}" end)
+
   def with_category(level, category, metadata \\ []) do
     unless Category.valid?(category) do
       raise ArgumentError, "unknown log category: #{inspect(category)}"

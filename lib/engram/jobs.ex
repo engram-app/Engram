@@ -94,6 +94,11 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: :incomplete
     ],
+    Engram.Workers.BodyRepairRun => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     # Not `executing`: an armed run queues its own next one. The worker's
     # stored state, not this, is what makes the drop run once.
     Engram.Workers.DropKeywordVectors => [
