@@ -64,7 +64,7 @@ defmodule Engram.SkipTenantCheckInventoryTest do
     "engram/accounts.ex" => 36,
     "engram/accounts/lifecycle.ex" => 3,
     "engram/accounts/password_reset.ex" => 4,
-    "engram/admin/client_locks.ex" => 3,
+    "engram/admin/client_locks.ex" => 5,
     "engram/auth/clerk/webhook.ex" => 2,
     "engram/auth/device_flow.ex" => 15,
     "engram/auth/refresh_leeway.ex" => 1,

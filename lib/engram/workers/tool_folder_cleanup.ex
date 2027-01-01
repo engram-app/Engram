@@ -40,8 +40,8 @@ defmodule Engram.Workers.ToolFolderCleanup do
   import Ecto.Query
 
   alias Engram.Accounts.User
-  alias Engram.{Crypto, DataMigration, Folders, PluginVersion, Repo, ServiceConfig}
   alias Engram.Admin.ClientLocks
+  alias Engram.{Crypto, DataMigration, Folders, PluginVersion, Repo, ServiceConfig}
   alias Engram.Crypto.HMAC
   alias Engram.Folders.{Folder, Rows, ToolFolders}
   alias Engram.Logger.Metadata
@@ -103,12 +103,13 @@ defmodule Engram.Workers.ToolFolderCleanup do
   end
 
   defp start(run, opts) do
-    with :ok <- NoteScan.guard() do
-      :ok = Cursor.put(@cursor, run)
-      # First, so a run stopped or lost at any later point can be undone.
-      log("started", run, %{}, [])
-      run |> walk(opts) |> finish()
-    else
+    case NoteScan.guard() do
+      :ok ->
+        :ok = Cursor.put(@cursor, run)
+        # First, so a run stopped or lost at any later point can be undone.
+        log("started", run, %{}, [])
+        run |> walk(opts) |> finish()
+
       {:error, reason} ->
         Logger.error(
           "tool folder cleanup cannot run",
