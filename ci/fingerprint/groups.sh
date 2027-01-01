@@ -16,7 +16,7 @@ group_paths() {
     # as .credo.exs living in lint-config.
     # The rest are files a test reads from outside test/ (groups_test.sh scans
     # the sources and fails on one that is missing here).
-    unit-tests)  echo "test openapi.json .squawk.toml .env.example certs/rds-global-bundle.pem ci/exunit-timings.tsv ci/rollback-compat/boot-ddl.txt docker-compose.dev.yml docs/context/environment-variables.md e2e/headless/run.ts e2e/helpers/billing.py e2e/load/grant.sql entrypoint.sh frontend/src/analytics/events.ts frontend/src/spa-routes.json openai-plugin/plugin.json server.json" ;;
+    unit-tests)  echo "test evals/skills/passed.json openapi.json .squawk.toml .env.example certs/rds-global-bundle.pem ci/exunit-timings.tsv ci/rollback-compat/boot-ddl.txt docker-compose.dev.yml docs/context/environment-variables.md e2e/headless/run.ts e2e/helpers/billing.py e2e/load/grant.sql entrypoint.sh frontend/src/analytics/events.ts frontend/src/spa-routes.json openai-plugin/plugin.json server.json" ;;
     # The verify.yml `native` jobs (cargo fmt/clippy/test, wasm32 guard). Its
     # Rust tests include_str! goldens under test/support/fixtures, so those
     # are inputs too, and so is the committed web wasm module the job
