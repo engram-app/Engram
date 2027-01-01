@@ -35,16 +35,6 @@ defmodule Engram.Notes.Name do
   @doc "The stamp of a name derived from the ciphertext under `nonce` (`NameKeys.stamp/1`)."
   defdelegate stamp(nonce), to: NameKeys
 
-  @doc """
-  This build's name-writer level: every path writer stamps names. This
-  build no longer asks peers for it, but every release from the rollback
-  floor up to T1e does before a `NoteName` walk starts or closes (over
-  `:erpc`, where a missing function counts as behind), so it stays until
-  the floor passes the first release without the asking side.
-  """
-  @spec writer_level() :: 1
-  def writer_level, do: 1
-
   @doc "The name of `path`: its last segment."
   @spec of_path(String.t()) :: String.t()
   def of_path(path), do: path |> String.split("/") |> List.last()

@@ -35,8 +35,7 @@ defmodule Engram.Folders.WriteStop do
   (`Engram.Notes.list_moved_changes/4`) and the manifest's moved seq, so no
   plugin floor is needed (god, 2026-11-17). Self-host is supported on the
   latest release only, upgraded in one step, so no multi-node self-host
-  runs a peer older than that either. `Engram.Notes.Location.s5_reads/0`
-  stays: releases up to this one still ask peers for it over `:erpc`.
+  runs a peer older than that either.
 
   The `folder_write_stop` kill switch and the `folder_ops` gate are gone
   (release Q2): with no cascade to fall back to, a switch could only refuse
