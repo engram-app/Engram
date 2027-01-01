@@ -24,10 +24,11 @@ defmodule Engram.Workers.RebuildDryRun do
   crash guard has charged a death to are skipped too.
   """
   use Oban.Worker,
-    # :events, not :maintenance: that queue runs the cron workers only
-    # (ObanQueueConfigTest). Planners run at the lowest priority, behind
-    # every other events job.
-    queue: :events,
+    # `rebuild`, never `events`: a planner runs for as long as its account
+    # takes, and on `events` two of them held every slot NoteCommitted waits
+    # for (prod 2026-12-23; ObanQueueConfigTest). Planners run at the lowest
+    # priority.
+    queue: :rebuild,
     max_attempts: 3,
     # Coordinators share the nil `user_id` key, so one runs at a time.
     unique: Engram.Jobs.unique(__MODULE__)

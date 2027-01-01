@@ -129,6 +129,10 @@ assert no tenant-table query reaches it).
   small follow-ups a user's action triggers (ObanQueueConfigTest). Until the
   release after 0.43, three event workers still run on `maintenance`
   (`@moving_to_events`).
+- Nothing long on `events`: `NoteCommitted` runs there after every note write,
+  on 2 slots. A worker whose `timeout/1` is over 2 minutes fails
+  ObanQueueConfigTest unless listed there with a reason. The v5 dry run runs
+  on `rebuild`.
 - A NEW queue ships empty one release before any worker moves onto it.
   Moved in the same release, a rollback to a build without the queue strands
   every job queued on it.
