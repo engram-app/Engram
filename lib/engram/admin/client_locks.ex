@@ -20,7 +20,7 @@ defmodule Engram.Admin.ClientLocks do
 
   ## Reversal is first class
 
-    * Every lock REQUIRES an expiry (seconds, max 30 days) and is judged
+    * Every lock but `require_plugin/4` REQUIRES an expiry (seconds, max 30 days) and is judged
       against the clock on every read: an expired lock is unlocked even if no
       one lifted it (`Engram.PluginVersion.floor/0`, `Billing.control_override/2`).
     * Lifts are idempotent, safe when nothing is locked, and take effect on all
@@ -146,17 +146,8 @@ defmodule Engram.Admin.ClientLocks do
         expires_at: DateTime.add(now, expires_in_s, :second)
       }
 
-      %UserLimitOverride{}
-      |> UserLimitOverride.changeset(attrs)
-      |> Repo.insert(
-        on_conflict: {:replace, [:value, :reason, :set_by, :set_at, :expires_at]},
-        conflict_target: [:user_id, :key],
-        skip_tenant_check: true
-      )
-      |> case do
-        {:ok, _} ->
-          :ok = OverrideCache.evict(user_id)
-
+      case put_control(attrs) do
+        :ok ->
           audit("quarantine_user",
             user: user_id,
             expires_in_s: expires_in_s,
@@ -178,23 +169,114 @@ defmodule Engram.Admin.ClientLocks do
   end
 
   @spec lift_quarantine(Ecto.UUID.t(), keyword()) :: :ok
-  def lift_quarantine(user_id, opts \\ []) do
-    {n, _} =
-      Repo.delete_all(
+  def lift_quarantine(user_id, opts \\ []),
+    do: lift_control("lift_quarantine", user_id, LimitKeys.account_paused(), opts)
+
+  @doc """
+  Refuses `user_id`'s plugins below `min` from now on, and drops the user's
+  sockets so they rejoin against it. For a server change an old plugin would
+  answer with a loss on the user's disk (`Engram.Workers.ToolFolderCleanup`).
+
+  The one lock WITHOUT an expiry: what it guards against does not expire
+  either. It costs nothing once the compiled floor reaches `min`. Undo with
+  `lift_plugin_requirement/2`.
+
+  `:settling` until every node's cache must have read it (61 s after it was
+  set): a client may have rejoined on a stale entry, so call again, and act on
+  `:settled`. Each call drops the sockets. A same or higher minimum is kept.
+  """
+  @spec require_plugin(Ecto.UUID.t(), String.t(), String.t(), keyword()) ::
+          {:ok, :settling | :settled} | {:error, term()}
+  def require_plugin(user_id, min, reason, opts \\ []) do
+    now = DateTime.utc_now(:second)
+
+    with :ok <- check_reason(reason),
+         {:ok, %Version{pre: [], build: nil}} <- Version.parse(min),
+         {:ok, set_at} <- keep_or_put(user_id, min, reason, now, opts) do
+      :ok = SessionInvalidator.disconnect_user(user_id)
+
+      if DateTime.diff(now, set_at) >= @second_disconnect_s,
+        do: {:ok, :settled},
+        else: {:ok, :settling}
+    else
+      {:ok, %Version{}} -> {:error, :plain_version_required}
+      :error -> {:error, :plain_version_required}
+      {:error, _} = e -> e
+    end
+  end
+
+  defp keep_or_put(user_id, min, reason, now, opts) do
+    key = LimitKeys.min_plugin_version()
+
+    held =
+      Repo.one(
         from(o in UserLimitOverride,
-          where: o.user_id == ^user_id and o.key == ^LimitKeys.account_paused()
+          where: o.user_id == ^user_id and o.key == ^key and is_nil(o.expires_at)
         ),
         skip_tenant_check: true
       )
 
+    with %{value: %{"v" => own}, set_at: %DateTime{} = set_at} <- held,
+         true <- PluginVersion.loggable(own) != nil and not PluginVersion.below?(own, min) do
+      {:ok, set_at}
+    else
+      _ ->
+        attrs = %{
+          user_id: user_id,
+          key: key,
+          value: %{"v" => min},
+          reason: reason,
+          set_by: operator(opts),
+          set_at: now,
+          expires_at: nil
+        }
+
+        with :ok <- put_control(attrs) do
+          audit("require_plugin", user: user_id, min: min, reason: reason, by: opts[:by])
+          {:ok, now}
+        end
+    end
+  end
+
+  @doc "Takes `require_plugin/4` back. Idempotent."
+  @spec lift_plugin_requirement(Ecto.UUID.t(), keyword()) :: :ok
+  def lift_plugin_requirement(user_id, opts \\ []),
+    do: lift_control("lift_plugin_requirement", user_id, LimitKeys.min_plugin_version(), opts)
+
+  # One control row per user and key, seen by every node at once.
+  defp put_control(attrs) do
+    %UserLimitOverride{}
+    |> UserLimitOverride.changeset(attrs)
+    |> Repo.insert(
+      on_conflict: {:replace, [:value, :reason, :set_by, :set_at, :expires_at]},
+      conflict_target: [:user_id, :key],
+      skip_tenant_check: true
+    )
+    |> case do
+      {:ok, _} -> OverrideCache.evict(attrs.user_id)
+      {:error, cs} -> {:error, cs}
+    end
+  end
+
+  defp lift_control(action, user_id, key, opts) do
+    {n, _} =
+      Repo.delete_all(
+        from(o in UserLimitOverride, where: o.user_id == ^user_id and o.key == ^key),
+        skip_tenant_check: true
+      )
+
     :ok = OverrideCache.evict(user_id)
-    audit("lift_quarantine", user: user_id, was_set: n > 0, by: opts[:by])
-    # Forces the paused client to rejoin and be admitted now, not at its probe.
+    audit(action, user: user_id, was_set: n > 0, by: opts[:by])
+    # Forces the refused client to rejoin and be admitted now, not at its probe.
     SessionInvalidator.disconnect_user(user_id)
   end
 
   @doc "Everything locked now and when it self-reverses."
-  @spec list_locks() :: %{plugin_floor: map(), quarantined: [map()]}
+  @spec list_locks() :: %{
+          plugin_floor: map(),
+          plugin_requirements: [map()],
+          quarantined: [map()]
+        }
   def list_locks do
     now = DateTime.utc_now()
 
@@ -212,7 +294,26 @@ defmodule Engram.Admin.ClientLocks do
       )
       |> Repo.all(skip_tenant_check: true)
 
-    %{plugin_floor: PluginVersion.lock_state(), quarantined: quarantined}
+    requirements =
+      from(o in UserLimitOverride,
+        where: o.key == ^LimitKeys.min_plugin_version(),
+        order_by: o.set_at,
+        limit: 200,
+        select: %{
+          user_id: o.user_id,
+          min: fragment("?->>'v'", o.value),
+          reason: o.reason,
+          set_by: o.set_by,
+          set_at: o.set_at
+        }
+      )
+      |> Repo.all(skip_tenant_check: true)
+
+    %{
+      plugin_floor: PluginVersion.lock_state(),
+      plugin_requirements: requirements,
+      quarantined: quarantined
+    }
   end
 
   # -- guards -----------------------------------------------------------------

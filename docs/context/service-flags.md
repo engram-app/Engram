@@ -103,20 +103,34 @@ history, encrypted as it is, live and trashed notes alike
 - The engram-infra `service_flags/schema.json` needs the property first.
 
 `tool_folder_cleanup` (`off`, `dry_run` or `on`, default `off`, flags-only)
-soft-deletes the empty folders already stored under `node_modules`-like names
+soft-deletes the empty folders already stored under `node_modules`-like names,
+and every empty folder of a vault over its plan's folder limit
 (`Engram.Workers.ToolFolderCleanup`, at :02, two hours in three). Never a note
 or file: a folder holding one stays. Always `dry_run` first.
 
 - Loki: `|= "tool folder cleanup"`: `started`, a line per vault holding any with
-  counts by tool name, then `done` or `stopped` with `removed`, `kept`, `vaults`,
-  `failed`. Every line has the `op_id`.
-- `on` refuses (`plugin_floor_too_low`) until the plugin floor BUILT INTO the
-  release (`PluginVersion.compiled_minimum/0`, not the `plugin_floor` lock, which
-  expires) is at `ToolFolderCleanup.safe_plugin/0`: an older plugin moves a `node_modules` the
-  server stops listing to the trash on the user's disk. Check that release's
-  changelog names Engram-obsidian#853 first.
+  counts by tool name (`over-limit` for the others), then `done` or `stopped`
+  with `removed`, `kept`, `vaults`, `failed`, `waiting`. Every line has the `op_id`.
+- `on` takes two ticks. A plugin below `ToolFolderCleanup.safe_plugin/0` moves a
+  folder the server stops listing to the trash on the user's disk, even one full
+  of files Obsidian does not show. So the first tick raises the plugin minimum of
+  each owner it would delete for (`ClientLocks.require_plugin/4`) and counts the
+  vault as `waiting`; the next one deletes. Those owners' older plugins stop
+  syncing until they update, for good: the minimum has no expiry and outlives
+  `off`. Nobody else is refused. `ClientLocks.list_locks/0` names them;
+  `ClientLocks.lift_plugin_requirement/2` takes one back, and only after an undo.
+- Before `on` in prod: the rollback floor (`rollback-floor.md`) is at the first
+  release that holds `ClientLocks.require_plugin/4`. An older one ignores the
+  per-owner minimum and lets those plugins back in, and they trash the removed
+  folders on disk. The engram-infra PR that sets `on` in prod waits for that raise.
+  A rollback below that release needs the undo below first, for every vault the
+  run named. `dry_run` needs none of this.
+- A vault whose folders with notes or files alone pass the limit stays over it: a
+  new note in a removed folder is then refused (`:folders_cap_reached`), where
+  the empty folder took it before. Restoring from the trash still works. In the
+  dry run, an `over-limit` vault line with `kept` above the plan's limit is one.
 - A run cut short goes on from the last vault or page. A vault that failed is
-  tried again, three walks at most.
+  tried again, three walks at most; `waiting` uses none of them.
 - Undo, per vault: `Engram.Folders.restore_op(user, vault, op_id)`. Any size,
   5,000 folders a transaction; one cut short is finished by running it again.
 - The engram-infra `service_flags/schema.json` needs the property first.

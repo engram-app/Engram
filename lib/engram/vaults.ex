@@ -528,13 +528,19 @@ defmodule Engram.Vaults do
 
   @doc """
   Whether `vault`'s Obsidian plugin last reported (within a week) a version
-  below `Engram.PluginVersion.minimum/0`, so its sync joins are refused.
+  below its owner's minimum (`Engram.ClientGate.minimum/1`), so its sync joins are refused.
   """
   @spec plugin_sync_blocked?(Vault.t()) :: boolean()
-  def plugin_sync_blocked?(%Vault{plugin_version: v, plugin_version_seen_at: %DateTime{} = at})
+  def plugin_sync_blocked?(
+        %Vault{plugin_version: v, plugin_version_seen_at: %DateTime{} = at} = vault
+      )
       when is_binary(v) do
     DateTime.diff(DateTime.utc_now(), at) <= @sync_blocked_window_s and
-      not Engram.PluginVersion.supported?(v)
+      not Engram.PluginVersion.supported?(
+        v,
+        false,
+        Engram.ClientGate.minimum(%{id: vault.user_id})
+      )
   end
 
   def plugin_sync_blocked?(_vault), do: false

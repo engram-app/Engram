@@ -3785,7 +3785,7 @@ defmodule Engram.MCP.Handlers do
     if sync_blocked?(v),
       do:
         " — sync blocked: tell the user to update the Engram Vault Sync plugin in Obsidian " <>
-          "to #{Engram.PluginVersion.minimum()} or later (Settings > Community plugins); " <>
+          "to #{Engram.ClientGate.minimum(%{id: v.user_id}).min} or later (Settings > Community plugins); " <>
           "this vault is on #{v.plugin_version}.",
       else: ""
   end
