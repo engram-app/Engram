@@ -46,8 +46,8 @@ defmodule Engram.ObanQueueConfigTest do
   # 2-slot shared lane is wrong for it. Not the JWKS sweep: its cron entry is
   # CimdJwksSchedule, a millisecond insert that belongs on `maintenance`.
   #
-  # BodyDriftAuditRun and BodyKeepRun walk every note in 20 s hops for as long
-  # as that takes; on `maintenance` each would hold half the backstops' slots
+  # BodyDriftAuditRun, BodyKeepRun and BodyStampBackfillRun walk every note in
+  # 20 s hops for as long as that takes; on `maintenance` each would hold half the backstops' slots
   # meanwhile. FillDense4 is the same over every stored point, for hours, and
   # rewrites Qdrant segments as the index rebuild does: it takes one of its slots.
   # CheckDense4, which its job starts, reads for about an hour on the same slot.
@@ -56,6 +56,7 @@ defmodule Engram.ObanQueueConfigTest do
   @own_queue_crons %{
     Engram.Workers.BodyDriftAuditRun => :crdt_backfill,
     Engram.Workers.BodyKeepRun => :crdt_backfill,
+    Engram.Workers.BodyStampBackfillRun => :crdt_backfill,
     Engram.Workers.ToolFolderCleanup => :crdt_backfill,
     Engram.Workers.FillDense4 => :rebuild,
     Engram.Workers.CheckDense4 => :rebuild,

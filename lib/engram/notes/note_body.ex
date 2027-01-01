@@ -32,7 +32,8 @@ defmodule Engram.Notes.NoteBody do
   unseen. Reading the bytes would de-TOAST every body on every check.
 
   `content_ct` holds a short stamp instead of the text once a note is
-  stored once (body-once B3): `Engram.Notes.BodyStamp`.
+  stored once (body-once B3): `Engram.Notes.BodyStamp`. The column stays: a
+  note whose state cannot carry its text keeps it there (`BodyWrite`).
 
   `content_ct` / `crdt_ct` hold `nonce || ciphertext`
   (`Engram.Crypto.Envelope.split_merged/1`). The read splits them back in
@@ -431,6 +432,42 @@ defmodule Engram.Notes.NoteBody do
     |> tap(fn n ->
       if n > 0, do: :telemetry.execute([:engram, :note_body, :sync_wrote], %{count: n}, %{})
     end)
+  end
+
+  @doc """
+  Puts a `BodyStamp` of `kind` in place of the stored text of `note`, a full
+  row, and says whether it did: only while the body row still holds the
+  content and the state `note` was read with (by nonce), and no other
+  transaction holds the note. The content nonce stays the row's own, so
+  `notes` needs no write. Inside the owner's tenant transaction.
+  """
+  @spec stamp(Note.t(), :text | :canvas) :: boolean()
+  def stamp(%Note{} = note, kind) do
+    stamp = BodyStamp.new(kind, note.content_ciphertext, note.content_nonce)
+
+    # `SKIP LOCKED`: never waits behind a save. `NO KEY UPDATE`: an update-log
+    # append (`FOR KEY SHARE`) never waits behind this.
+    lock =
+      from(n in Note,
+        where: n.id == ^note.id and n.user_id == ^note.user_id and n.kind == "note",
+        lock: "FOR NO KEY UPDATE SKIP LOCKED",
+        select: n.id
+      )
+
+    unmoved =
+      from(b in __MODULE__,
+        where: b.note_id == ^note.id and b.user_id == ^note.user_id,
+        where:
+          fragment("substring(? FROM 1 FOR 13)", b.content_ct) == ^merge("", note.content_nonce),
+        where:
+          fragment("substring(? FROM 1 FOR 13)", b.crdt_ct) == ^merge("", note.crdt_state_nonce)
+      )
+
+    Repo.one(lock) != nil and
+      match?(
+        {1, _},
+        Repo.update_all(unmoved, set: [content_ct: merge(stamp, note.content_nonce)])
+      )
   end
 
   # The given body fields of `values` in the `note_bodies` layout, keyed

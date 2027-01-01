@@ -93,6 +93,9 @@ defmodule Engram.PromEx.Notes do
       stored bodies into version history (`Engram.Workers.BodyKeepRun`), with
       `dry_run` (0 or 1).
 
+    * `[:engram, :notes, :body_stamp_backfill]`: the same for the flag-run
+      that empties old stored bodies (`Engram.Workers.BodyStampBackfillRun`).
+
     * `[:engram, :notes, :crdt_derive_bad_row]`: `%{count: rows}`, metadata
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
@@ -125,6 +128,8 @@ defmodule Engram.PromEx.Notes do
       counted. A result only where its own `..._leftovers_completed` is 1.
     * `engram_prom_ex_notes_body_keep_<count>` (gauges), one per
       `BodyKeepRun.measurements/0`: no tags, valid as those are.
+    * `engram_prom_ex_notes_body_stamp_backfill_<count>` (gauges), one per
+      `BodyStampBackfillRun.measurements/0`: the same.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
     * `engram_prom_ex_notes_body_write_total`: tags `[:stored, :reason, :kind]`.
@@ -139,7 +144,7 @@ defmodule Engram.PromEx.Notes do
 
   use PromEx.Plugin
 
-  alias Engram.Workers.{BodyDriftAuditRun, BodyKeepRun}
+  alias Engram.Workers.{BodyDriftAuditRun, BodyKeepRun, BodyStampBackfillRun}
 
   @utf8_scrub_event [:engram, :notes, :utf8_scrub]
   @read_rebuild_event [:engram, :notes, :read_rebuild]
@@ -154,6 +159,7 @@ defmodule Engram.PromEx.Notes do
   @body_shadow_event [:engram, :notes, :body_shadow]
   @body_audit_event [:engram, :notes, :body_audit]
   @body_keep_event [:engram, :notes, :body_keep]
+  @body_stamp_event [:engram, :notes, :body_stamp_backfill]
   @body_audit_reason_event [:engram, :notes, :body_audit_reason]
   @body_audit_leftovers_event [:engram, :notes, :body_audit_leftovers]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
@@ -280,6 +286,12 @@ defmodule Engram.PromEx.Notes do
         )
         | run_gauges(metric_prefix, :body_audit, @body_audit_event, BodyDriftAuditRun) ++
             run_gauges(metric_prefix, :body_keep, @body_keep_event, BodyKeepRun) ++
+            run_gauges(
+              metric_prefix,
+              :body_stamp_backfill,
+              @body_stamp_event,
+              BodyStampBackfillRun
+            ) ++
             leftover_gauges(metric_prefix)
       ]
     )

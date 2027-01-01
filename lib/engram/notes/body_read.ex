@@ -27,6 +27,9 @@ defmodule Engram.Notes.BodyRead do
   A read that wants a body loads the state too (`fields/1` on its field
   list), the row's path or, on a keyless row, its name gives the kind.
 
+  The fallback stays for good, and with it the column: it serves the notes
+  whose text the state cannot carry.
+
   ## Rows with no stored text (B3)
 
   `Engram.Notes.BodyWrite` may store a `BodyStamp` in place of the text.

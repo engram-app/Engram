@@ -3,8 +3,8 @@ defmodule Engram.Notes.CrdtText do
   A note's text derived from its stored CRDT state plus its
   `crdt_update_log` tail, in one native call (`Engram.Native.crdt_text/2`,
   native/engram_native/src/crdt_text.rs). SQL phase 2 workstream B ("store
-  the note body once"): `note_bodies.content_ct` goes, and readers derive
-  the text from `crdt_ct`.
+  the note body once"): readers derive the text from `crdt_ct`, and
+  `note_bodies.content_ct` keeps only a text the state cannot carry.
 
   B0 (this module's first caller is `Engram.Notes.BodyDriftAudit`) proves
   the derive matches today's projection byte for byte (`content_hash` must
