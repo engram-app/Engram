@@ -426,4 +426,23 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     assert run("dry_run") =~ "tool folder cleanup done failed=1"
     assert run("dry_run") == ""
   end
+
+  # Red before: the delete ran after a count of 0, with no minimum set.
+  test "a folder emptied after the count is not deleted beside old plugins", ctx do
+    %{user: u, vault: v} = ctx
+    store(u, v, ["app/node_modules"])
+    path = "app/node_modules/README.md"
+    note = %{"path" => path, "content" => "hi", "mtime" => 1.0}
+    {:ok, _} = Notes.upsert_note(u, v, note, actor: "api")
+
+    # The count's last read has its answer; the note goes right after it.
+    on_query(~r/FROM "attachments".*unnest|unnest.*FROM "attachments"/s, fn _ ->
+      if Process.put(:emptied, true) == nil, do: :ok = Notes.delete_note(u, v, path)
+    end)
+
+    assert run("on", []) =~ "done failed=0 kept=1 removed=0 vaults=1"
+    assert Process.get(:emptied)
+    assert "app/node_modules" in live(u, v)
+    refute refused?(u, "1.46.1")
+  end
 end

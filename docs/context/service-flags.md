@@ -119,8 +119,18 @@ or file: a folder holding one stays. Always `dry_run` first.
   syncing until they update, for good: the minimum has no expiry and outlives
   `off`. Nobody else is refused. `ClientLocks.list_locks/0` names them;
   `ClientLocks.lift_plugin_requirement/2` takes one back, and only after an undo.
+- Before `on` in prod: the rollback floor (`rollback-floor.md`) is at the first
+  release that holds `ClientLocks.require_plugin/4`. An older one ignores the
+  per-owner minimum and lets those plugins back in, and they trash the removed
+  folders on disk. The engram-infra PR that sets `on` in prod waits for that raise.
+  A rollback below that release needs the undo below first, for every vault the
+  run named. `dry_run` needs none of this.
+- A vault whose folders with notes or files alone pass the limit stays over it: a
+  new note in a removed folder is then refused (`:folders_cap_reached`), where
+  the empty folder took it before. Restoring from the trash still works. In the
+  dry run, an `over-limit` vault line with `kept` above the plan's limit is one.
 - A run cut short goes on from the last vault or page. A vault that failed is
-  tried again, three walks at most.
+  tried again, three walks at most; `waiting` uses none of them.
 - Undo, per vault: `Engram.Folders.restore_op(user, vault, op_id)`. Any size,
   5,000 folders a transaction; one cut short is finished by running it again.
 - The engram-infra `service_flags/schema.json` needs the property first.

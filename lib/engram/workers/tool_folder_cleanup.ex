@@ -24,6 +24,16 @@ defmodule Engram.Workers.ToolFolderCleanup do
   and leaves the vault (`waiting`). The next tick's walk deletes, once every
   node must have seen the new minimum. Nobody else's plugin is refused.
 
+  A release without `require_plugin/4` ignores that minimum, so the rollback
+  floor has to be at the first one that holds it before `on`
+  (`docs/context/service-flags.md`).
+
+  ## Known limits
+
+  A vault whose folders with notes or files alone pass the limit stays over it.
+  A new note in a folder this run removed is then refused
+  (`:folders_cap_reached`), where the empty folder took it before.
+
   A cron tick (:02 of the hours in `config.exs`) starts it, one at a time
   fleet-wide. A run cut short (deploy, timeout) goes on after the last vault it
   finished, under the same `op_id`. A run in which a vault failed is walked
@@ -219,23 +229,27 @@ defmodule Engram.Workers.ToolFolderCleanup do
   defp clean_rows(%{"mode" => "dry_run"}, user, vault, rows, _over?, opts),
     do: count(user, vault, rows, opts)
 
+  # No plugin that would trash the folders on disk can connect as `user` once
+  # `remove/6` runs. An owner with nothing to delete is not asked to update, and
+  # nothing is deleted for them: a folder emptied since the count waits for a
+  # later run.
   defp clean_rows(%{"mode" => "on"} = run, user, vault, rows, over?, opts) do
-    if old_plugins_out?(user, vault, rows, opts),
-      do: remove(run, user, vault, rows, over?, opts),
-      else: %{"waiting" => 1}
-  end
-
-  # No plugin that would trash the folders on disk can connect as `user`.
-  # An owner with nothing to delete is not asked to update.
-  defp old_plugins_out?(user, vault, rows, opts) do
     safe = Keyword.get(opts, :safe_plugin, @safe_plugin)
 
-    if PluginVersion.below?(PluginVersion.compiled_minimum(), safe) and
-         count(user, vault, rows, opts)["removed"] > 0 do
-      {:ok, state} = ClientLocks.require_plugin(user.id, safe, "folder cleanup", by: @cursor)
-      state == :settled
+    if PluginVersion.below?(PluginVersion.compiled_minimum(), safe) do
+      case count(user, vault, rows, opts) do
+        %{"removed" => 0} = counts ->
+          counts
+
+        _some ->
+          {:ok, state} = ClientLocks.require_plugin(user.id, safe, "folder cleanup", by: @cursor)
+
+          if state == :settled,
+            do: remove(run, user, vault, rows, over?, opts),
+            else: %{"waiting" => 1}
+      end
     else
-      true
+      remove(run, user, vault, rows, over?, opts)
     end
   end
 
