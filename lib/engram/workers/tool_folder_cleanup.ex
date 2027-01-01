@@ -1,9 +1,13 @@
 defmodule Engram.Workers.ToolFolderCleanup do
   @moduledoc """
-  Deletes the folders already stored under a name only tools use
-  (`Engram.Folders.ToolFolders`), once per flip of the flags-only
-  `tool_folder_cleanup` key: `dry_run` counts, `on` deletes, `off` (the
-  default) forgets the run. A create refuses new ones since 2026-12-23.
+  Deletes the empty folders already stored under a name only tools use
+  (`Engram.Folders.ToolFolders`), and EVERY empty folder of a vault that holds
+  more than its plan's folder limit (Todd, 2027-01-01), once per flip of the
+  flags-only `tool_folder_cleanup` key: `dry_run` counts, `on` deletes, `off`
+  (the default) forgets the run. A create refuses both since 2026-12-23.
+
+  A vault is over its limit or not when its turn comes. One that fails half way
+  and is under the limit by the next walk keeps the rest of its empty folders.
 
   Folders only, never a note or file: one that holds any, at any depth, and
   the folders above it stay (`kept`). The delete is a soft one stamped with
@@ -11,17 +15,19 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   ## Old plugins
 
-  A plugin without the machine-folder rule trashes, on the user's disk, an
-  empty folder the server stops listing, and Obsidian shows it a
-  `node_modules` full of `.js` files as empty. So `on` refuses to run while
-  the plugin floor this release was built with admits a version below
-  `safe_plugin/0`. The runtime `plugin_floor` lock does not count: it expires,
-  the delete does not.
+  A plugin below `safe_plugin/0` trashes, on the user's disk, a folder the
+  server stops listing when Obsidian shows it empty, and Obsidian shows a folder
+  full of `.js` files as empty. Later ones look at the disk first. So while the
+  plugin floor this release was built with admits an older one, `on` first
+  raises the minimum of each owner it would delete for
+  (`Engram.Admin.ClientLocks.require_plugin/4`, no expiry: the delete has none)
+  and leaves the vault (`waiting`). The next tick's walk deletes, once every
+  node must have seen the new minimum. Nobody else's plugin is refused.
 
   A cron tick (:02 of the hours in `config.exs`) starts it, one at a time
   fleet-wide. A run cut short (deploy, timeout) goes on after the last vault it
   finished, under the same `op_id`. A run in which a vault failed is walked
-  again by the next ticks, three walks at most. Loki: `tool folder cleanup`:
+  again by the next ticks, three walks at most; `waiting` is no failure. Loki: `tool folder cleanup`:
   `started`, a line per vault that holds any, then `done` or `stopped` with the
   totals, all with the `op_id`.
   """
@@ -34,7 +40,8 @@ defmodule Engram.Workers.ToolFolderCleanup do
   import Ecto.Query
 
   alias Engram.Accounts.User
-  alias Engram.{Crypto, DataMigration, PluginVersion, Repo, ServiceConfig}
+  alias Engram.{Crypto, DataMigration, Folders, PluginVersion, Repo, ServiceConfig}
+  alias Engram.Admin.ClientLocks
   alias Engram.Crypto.HMAC
   alias Engram.Folders.{Folder, Rows, ToolFolders}
   alias Engram.Logger.Metadata
@@ -50,12 +57,14 @@ defmodule Engram.Workers.ToolFolderCleanup do
   # `node_modules` can hold 56k. ~2k rows a second.
   @rows 1_000
   @walks 3
-  @zero %{"vaults" => 0, "removed" => 0, "kept" => 0, "failed" => 0}
-  # The first plugin release that keeps a tool folder the server dropped
-  # (Engram-obsidian#853). Check its changelog before raising the floor to it.
+  @zero %{"vaults" => 0, "removed" => 0, "kept" => 0, "failed" => 0, "waiting" => 0}
+  # What the logs call a folder with no tool's name: never the user's own.
+  @over_limit "over-limit"
+  # The first plugin release that lists the disk before it trashes a folder the
+  # server dropped, whatever its name (Engram-obsidian#853).
   @safe_plugin "1.47.0"
 
-  @doc "The lowest plugin version `on` may run beside."
+  @doc "The lowest plugin version `on` may delete beside."
   @spec safe_plugin() :: String.t()
   def safe_plugin, do: @safe_plugin
 
@@ -72,12 +81,15 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
     case {mode, Cursor.get(@cursor)} do
       {mode, %{"mode" => mode, "state" => "done"}} -> :ok
-      {mode, %{"mode" => mode} = run} -> start(run, opts)
+      {mode, %{"mode" => mode} = run} -> run |> with_all_totals() |> start(opts)
       {mode, _other} when mode in ["dry_run", "on"] -> start(new_run(mode), opts)
       {_off, nil} -> :ok
       {_off, _run} -> Cursor.reset(@cursor)
     end
   end
+
+  # A run an older release began has fewer of them.
+  defp with_all_totals(run), do: Map.update!(run, "totals", &Map.merge(@zero, &1))
 
   defp new_run(mode) do
     %{
@@ -91,7 +103,7 @@ defmodule Engram.Workers.ToolFolderCleanup do
   end
 
   defp start(run, opts) do
-    with :ok <- NoteScan.guard(), :ok <- plugins_safe(run, opts) do
+    with :ok <- NoteScan.guard() do
       :ok = Cursor.put(@cursor, run)
       # First, so a run stopped or lost at any later point can be undone.
       log("started", run, %{}, [])
@@ -105,16 +117,6 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
         {:cancel, reason}
     end
-  end
-
-  defp plugins_safe(%{"mode" => "dry_run"}, _opts), do: :ok
-
-  defp plugins_safe(%{"mode" => "on"}, opts) do
-    safe = Keyword.get(opts, :safe_plugin, @safe_plugin)
-
-    if Version.compare(PluginVersion.compiled_minimum(), safe) == :lt,
-      do: {:error, :plugin_floor_too_low},
-      else: :ok
   end
 
   # `{:ended | :stopped, run}`. A flag moved mid-run stops it: the next tick
@@ -192,12 +194,14 @@ defmodule Engram.Workers.ToolFolderCleanup do
   end
 
   defp clean_vault(run, %User{} = user, %Vault{} = vault, opts) do
-    case tool_rows(user, vault) do
+    over? = over_limit?(user, vault)
+
+    case rows(user, vault, over?) do
       [] ->
         %{}
 
       rows ->
-        counts = Map.put(remove(run, user, vault, rows, opts), "vaults", 1)
+        counts = run |> clean_rows(user, vault, rows, over?, opts) |> Map.put("vaults", 1)
         why = rows |> Map.new(& &1.root) |> Map.values() |> Enum.frequencies()
         log("vault", run, counts, vault_id: HMAC.hash_id(to_string(vault.id)), why: said(why))
         counts
@@ -206,11 +210,40 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   defp clean_vault(_run, _user, _vault, _opts), do: {:error, :owner_missing}
 
-  # The live folders that are or are in a tool folder. `root` is
-  # `ToolFolders.root/1`: the name in it is that module's own, never a user's.
+  defp over_limit?(user, vault) do
+    cap = Folders.cap(user)
+    cap != nil and Repo.with_tenant!(user.id, fn -> Rows.over_cap?(user.id, vault.id, cap) end)
+  end
+
+  defp clean_rows(%{"mode" => "dry_run"}, user, vault, rows, _over?, opts),
+    do: count(user, vault, rows, opts)
+
+  defp clean_rows(%{"mode" => "on"} = run, user, vault, rows, over?, opts) do
+    if old_plugins_out?(user, vault, rows, opts),
+      do: remove(run, user, vault, rows, over?, opts),
+      else: %{"waiting" => 1}
+  end
+
+  # No plugin that would trash the folders on disk can connect as `user`.
+  # An owner with nothing to delete is not asked to update.
+  defp old_plugins_out?(user, vault, rows, opts) do
+    safe = Keyword.get(opts, :safe_plugin, @safe_plugin)
+
+    if PluginVersion.below?(PluginVersion.compiled_minimum(), safe) and
+         count(user, vault, rows, opts)["removed"] > 0 do
+      {:ok, state} = ClientLocks.require_plugin(user.id, safe, "folder cleanup", by: @cursor)
+      state == :settled
+    else
+      true
+    end
+  end
+
+  # The live folders that are or are in a tool folder; all of them in a vault
+  # over its limit. `root` is `ToolFolders.root/1`, or the folder itself as
+  # `@over_limit`: the name in it is never a user's.
   # `holds_unreadable?`: a live folder whose name does not open sits in it. That
   # one is not listed, and the delete keeps the folders above it.
-  defp tool_rows(user, vault) do
+  defp rows(user, vault, over?) do
     {:ok, dek} = Crypto.get_dek(user)
     rows = Repo.with_tenant!(user.id, fn -> Rows.live_rows(user.id, vault.id) end)
 
@@ -219,7 +252,7 @@ defmodule Engram.Workers.ToolFolderCleanup do
     above_unreadable = for r <- rows, r.id not in read, into: MapSet.new(), do: r.parent_id
 
     for f <- tree,
-        root = ToolFolders.root(f.path),
+        root = ToolFolders.root(f.path) || (over? && {f.path, @over_limit}),
         do: %{
           id: f.id,
           parent_id: f.parent_id,
@@ -231,7 +264,7 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   # A page of ids at a time, as `on` deletes: one read of a whole
   # `node_modules` held about 14 KB a folder (staging, 2026-12-24).
-  defp remove(%{"mode" => "dry_run"}, user, vault, rows, opts) do
+  defp count(user, vault, rows, opts) do
     unreadable = for r <- rows, r.holds_unreadable?, into: MapSet.new(), do: r.id
 
     filled =
@@ -252,7 +285,9 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   # Deepest first, so a folder's own are gone when its turn comes. A page is
   # one depth: two rows of a chain never share a transaction.
-  defp remove(%{"mode" => "on", "op_id" => op_id}, user, vault, rows, opts) do
+  defp remove(%{"op_id" => op_id}, user, vault, rows, over?, opts) do
+    match? = if over?, do: fn _path -> true end, else: &ToolFolders.in_tool_folder?/1
+
     pages =
       rows
       |> Enum.group_by(& &1.depth, & &1.id)
@@ -263,7 +298,7 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
     remove_pages(pages, 0, length(rows), fn ids ->
       Repo.with_tenant!(user.id, fn ->
-        Rows.soft_delete_bare(user, vault.id, ids, op_id, &ToolFolders.in_tool_folder?/1)
+        Rows.soft_delete_bare(user, vault.id, ids, op_id, match?)
       end)
     end)
   end
@@ -284,13 +319,14 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   defp finish({:stopped, run}), do: log("stopped", run, run["totals"], [])
 
-  defp finish({:ended, %{"totals" => %{"failed" => n}, "walks" => walks} = run})
-       when n > 0 and walks < @walks do
-    log("walk ended, failed vaults are tried again", run, run["totals"], [])
+  defp finish({:ended, %{"totals" => %{"failed" => n, "waiting" => w}, "walks" => walks} = run})
+       when w > 0 or (n > 0 and walks < @walks) do
+    log("walk ended, waiting or failed vaults are tried again", run, run["totals"], [])
+    walks = if n > 0, do: walks + 1, else: walks
     # The next walk counts vaults and kept rows again; what `on` removed stays.
     removed = if run["mode"] == "on", do: run["totals"]["removed"], else: 0
     totals = %{@zero | "removed" => removed}
-    Cursor.put(@cursor, %{run | "after" => nil, "walks" => walks + 1, "totals" => totals})
+    Cursor.put(@cursor, %{run | "after" => nil, "walks" => walks, "totals" => totals})
   end
 
   defp finish({:ended, run}) do

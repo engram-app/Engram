@@ -187,16 +187,114 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     assert {:ok, %{path: ^path}} = Notes.get_note_by_id(u, v, note.id)
   end
 
-  test "on refuses while a plugin that would trash them on disk may connect", ctx do
+  # As if the owners' new minimum was set long enough ago for every node.
+  defp settle do
+    Repo.update_all(
+      from(o in Engram.Billing.UserLimitOverride, where: o.key == "min_plugin_version"),
+      [set: [set_at: DateTime.add(DateTime.utc_now(:second), -120)]],
+      skip_tenant_check: true
+    )
+  end
+
+  defp refused?(user, version),
+    do: match?({:error, _}, Engram.ClientGate.check(user, version, true))
+
+  # Red before: `on` refused for everybody until the whole fleet's floor moved.
+  test "on shuts out the owner's old plugins first and deletes at a later tick", ctx do
     %{user: u, vault: v} = ctx
+    {:ok, bystander} = Engram.Fixtures.user_with_dek_fixture()
     store(u, v, @tree)
+    store(bystander, insert(:vault, user: bystander), ["Ideas"])
     before = live(u, v)
-    # Nor a floor that can expire: the delete does not.
+    EngramWeb.Endpoint.subscribe("user_socket:#{u.id}")
+    # A floor that can expire does not count: the delete does not.
     plugin_floor(Run.safe_plugin())
     log = run("on", [])
-    assert_received {:result, {:cancel, :plugin_floor_too_low}}
-    assert log =~ "tool folder cleanup cannot run"
+    assert_received {:result, :ok}
+    assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+    assert log =~ "waiting or failed vaults are tried again"
+    assert log =~ "removed=0 vaults=1 waiting=1"
     assert live(u, v) == before
+
+    ServiceConfig.put_override(:plugin_floor, nil)
+    assert refused?(u, "1.46.1")
+    refute refused?(u, Run.safe_plugin())
+    refute refused?(bystander, "1.46.1")
+
+    # Too soon: a node may still admit an old one. However often it waits.
+    for _ <- 1..4, do: run("on", [])
+    assert live(u, v) == before
+
+    settle()
+    assert run("on", []) =~ "done failed=0 kept=0 removed=4 vaults=1 waiting=0"
+    assert live(u, v) == ["Ideas", "app", "app/src"]
+    assert refused?(u, "1.46.1")
+    assert {:ok, _} = Folders.restore_op(u, v, op_id())
+    assert live(u, v) == before
+  end
+
+  test "an owner with nothing to delete keeps an old plugin, and a dry run asks nobody", ctx do
+    %{user: u, vault: v} = ctx
+    store(u, v, ["app/node_modules"])
+    run("dry_run", [])
+    refute refused?(u, "1.46.1")
+
+    note = %{"path" => "app/node_modules/README.md", "content" => "hi", "mtime" => 1.0}
+    {:ok, _} = Notes.upsert_note(u, v, note, actor: "api")
+    assert run("on", []) =~ "done failed=0 kept=1 removed=0 vaults=1 waiting=0"
+    refute refused?(u, "1.46.1")
+  end
+
+  defp folder_limit(user, n) do
+    insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => n})
+    # The sandbox never commits, so the table's NOTIFY cannot.
+    Engram.Billing.OverrideCache.evict(user.id)
+  end
+
+  test "a vault over its folder limit loses every empty folder, and undo works", ctx do
+    %{user: u, vault: v} = ctx
+    store(u, v, ["Ideas/Old", "Work/Done", "app/node_modules/a"])
+    note = %{"path" => "Work/Notes/n.md", "content" => "hi", "mtime" => 1.0}
+    {:ok, _} = Notes.upsert_note(u, v, note, actor: "api")
+    before = live(u, v)
+    folder_limit(u, 3)
+
+    dry = run("dry_run")
+    assert dry =~ "done failed=0 kept=2 removed=6 vaults=1"
+    assert dry =~ "over-limit=6"
+    refute dry =~ "Ideas"
+    assert live(u, v) == before
+
+    log = run("on")
+    assert log =~ "done failed=0 kept=2 removed=6 vaults=1"
+    refute log =~ "Ideas"
+    assert live(u, v) == ["Work", "Work/Notes"]
+    assert {:ok, _} = Folders.restore_op(u, v, op_id())
+    assert live(u, v) == before
+  end
+
+  test "a vault at its limit keeps its ordinary empty folders", %{user: u, vault: v} do
+    store(u, v, @tree)
+    folder_limit(u, length(live(u, v)))
+    run("on")
+    assert live(u, v) == ["Ideas", "app", "app/src"]
+  end
+
+  test "an over-limit vault keeps the folders above an unreadable name", ctx do
+    %{user: u, vault: v} = ctx
+    store(u, v, ["Ideas/Old/Lost", "Work"])
+
+    Repo.with_tenant!(u.id, fn ->
+      %{"Ideas/Old/Lost" => id} = Rows.ids_by_path(u, v.id, ["Ideas/Old/Lost"])
+
+      Repo.update_all(from(f in Folders.Folder, where: f.id == ^id),
+        set: [name_ciphertext: <<0>>]
+      )
+    end)
+
+    folder_limit(u, 1)
+    assert run("on") =~ "done failed=0 kept=2 removed=1 vaults=1"
+    assert live(u, v) == ["Ideas", "Ideas/Old"]
   end
 
   test "a finished run is not repeated; off forgets it", %{user: u, vault: v} do
