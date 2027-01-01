@@ -14,8 +14,8 @@ labels; PRs that touch `priv/repo/migrations/` need nothing but green CI.
 What that means in practice:
 
 1. **Schema changes apply on boot.** The migration runs as part of the release
-   (`Engram.Release`), converges from any older release, and needs nothing
-   from the operator. Prefer additive changes (nullable column, new table,
+   (`Engram.Release`), is correct in one batch starting from the floor
+   release, and needs nothing from the operator. Prefer additive changes (nullable column, new table,
    `CREATE INDEX CONCURRENTLY`).
 2. **Backfills self-heal.** Do not ask anyone to run a task. Put the backfill
    in the migration, or make it a `data_migrations` ledger entry that one

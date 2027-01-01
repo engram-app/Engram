@@ -34,7 +34,7 @@ defmodule Engram.Folders.WriteStop do
   folders and serves them to old plugins through the moved-folder feed
   (`Engram.Notes.list_moved_changes/4`) and the manifest's moved seq, so no
   plugin floor is needed (god, 2026-11-17). Self-host is supported on the
-  latest release only, upgraded in one step, so no multi-node self-host
+  latest release only, so no multi-node self-host
   runs a peer older than that either.
 
   The `folder_write_stop` kill switch and the `folder_ops` gate are gone
