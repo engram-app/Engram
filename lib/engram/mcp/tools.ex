@@ -302,14 +302,19 @@ defmodule Engram.MCP.Tools do
   defp mentions, do: Enum.map([mention_notes_def()], &with_annotations/1)
   defp profile, do: Enum.map([get_account_def()], &with_annotations/1)
 
+  # Its text tells the model to call it at once, and no other app can fill its
+  # `files`. A directory review of another app fails on both.
+  @chat_files "import_chat_files"
+
   @doc """
   The exact `tools/list` payload: what `McpController` serves and what
   `mix engram.mcp.tools_json` snapshots for TDQS. One function so the two
-  cannot drift.
+  cannot drift. Without `import_chat_files`, which only ChatGPT can fill:
+  see `wire_chatgpt/0`.
   """
   @spec wire_list() :: [map()]
   def wire_list do
-    tools = wire_list(&listed?/1)
+    tools = wire_list(&(&1 != @chat_files and listed?(&1)))
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
 
     tools =
@@ -497,11 +502,12 @@ defmodule Engram.MCP.Tools do
   def wire_replaced,
     do: aliases() |> Enum.filter(&(&1.name in @listed_until_15 and listed?(&1.name))) |> wire()
 
-  @doc "What ChatGPT is listed beside `wire_list/0`: the replaced tools, `search` and `fetch`, and what its own screens call."
+  @doc "What ChatGPT is listed beside `wire_list/0`: the replaced tools, `search` and `fetch`, the import of its chat files, and what its own screens call."
   @spec wire_chatgpt() :: [map()]
   def wire_chatgpt do
     if(overlap?(), do: wire_replaced(), else: []) ++
       if(Citations.enabled?(), do: wire(citations()), else: []) ++
+      if(listed?(@chat_files), do: wire_list(&(&1 == @chat_files)), else: []) ++
       if(Mentions.enabled?(), do: wire(mentions()), else: []) ++
       if(Profile.enabled?(), do: wire(profile()), else: [])
   end
@@ -509,7 +515,9 @@ defmodule Engram.MCP.Tools do
   @doc "Whether ChatGPT is listed anything more. Asked before its OAuth client is looked up."
   @spec chatgpt_extras?() :: boolean()
   def chatgpt_extras?,
-    do: overlap?() or Citations.enabled?() or Mentions.enabled?() or Profile.enabled?()
+    do:
+      overlap?() or Citations.enabled?() or Mentions.enabled?() or Profile.enabled?() or
+        listed?(@chat_files)
 
   @doc "Whether the replaced tools are still listed for ChatGPT."
   @spec overlap?() :: boolean()

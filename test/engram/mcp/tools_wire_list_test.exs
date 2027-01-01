@@ -37,7 +37,9 @@ defmodule Engram.MCP.ToolsWireListTest do
   end
 
   test "the file-import tools are dark behind mcp_file_params and a staging bucket" do
-    names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
+    # On by default, and it alone would make chatgpt_extras?/0 true.
+    Engram.ServiceConfig.put_override(:mcp_chatgpt_old_tools, false)
+    names = fn -> Enum.map(Tools.wire_chatgpt(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
     with_staging_bucket()
@@ -46,15 +48,20 @@ defmodule Engram.MCP.ToolsWireListTest do
 
     Engram.ServiceConfig.put_override(:mcp_file_params, true)
     assert "import_chat_files" in names.()
+    assert Tools.chatgpt_extras?()
+
+    # No other app can fill `files`, so none is offered the tool.
+    refute "import_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
 
     # ChatGPT is told which argument to fill with the chat's files.
-    tool = Enum.find(Tools.wire_list(), &(&1["name"] == "import_chat_files"))
+    tool = Enum.find(Tools.wire_chatgpt(), &(&1["name"] == "import_chat_files"))
     assert tool["_meta"]["openai/fileParams"] == ["files"]
     assert tool["inputSchema"]["properties"]["files"]["maxItems"] == 20
 
     # Without a staging bucket the import is off whatever the flags say.
     Application.put_env(:engram, :storage_staging_bucket, nil)
     refute "import_chat_files" in names.()
+    refute Tools.chatgpt_extras?()
 
     snapshot = Tools.wire_list(&(not Tools.dark?(&1)))
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
@@ -105,7 +112,7 @@ defmodule Engram.MCP.ToolsWireListTest do
   end
 
   test "the import is listed with no extra hosts configured, and with them" do
-    names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
+    names = fn -> Enum.map(Tools.wire_chatgpt(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
     Engram.ServiceConfig.put_override(:mcp_file_params, true)

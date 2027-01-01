@@ -3577,6 +3577,9 @@ jobs:
       - name: Skill eval checks can fail
         run: python3 evals/skills/test_evals.py
 
+      - name: The public skills repo builds as a Claude plugin
+        run: python3 scripts/test_build_skills_repo.py
+
       - name: Forbid TODO*.md files
         run: |
           set -euo pipefail
