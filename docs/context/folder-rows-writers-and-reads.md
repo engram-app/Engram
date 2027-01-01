@@ -32,7 +32,7 @@ Markers keep theirs: it is the marker's own name.
 `parent_id` NULL and the empty name, and no folder hangs under it (top-level
 folders keep `parent_id` NULL, so the walk is unchanged). A reference to it is
 recognized with no lookup (`folder_ref_id = vault_id`). Step 1a (readers)
-ships before 1b (writers + the `RootRefs` ledger), and a rolling deploy or a
+ships before 1b (the writers), and a rolling deploy or a
 rollback runs them side by side, so every reader takes a NULL root reference
 and a root-row reference as the same root:
 
@@ -55,11 +55,9 @@ Writers (1b): every note writer resolves its folder through
 `Rows.ensure/4` / `ensure_all/4` with `root: true`, so a root note names the
 root row, created on first use by `Rows.ensure_root/2` (one `INSERT .. ON
 CONFLICT DO NOTHING`). Attachments still pass no option and keep NULL at the
-root until their own step. The `root_refs` ledger
-(`Engram.DataMigrations.RootRefs`, kill switch `root_refs`; the rollback floor is above 1a, so no floor check remains), re-verified
-daily by one index probe per vault) creates missing root rows (gated like `FolderTable`) and fills live
-root notes left NULL by older writers. Tombstones keep NULL: S6 step 9's
-`NOT NULL` must deal with them.
+root until their own step. Older root notes were filled by a data migration
+since pruned (data-migrations-ledger.md). Tombstones keep NULL: S6
+step 9's `NOT NULL` must deal with them.
 
 ## One module owns the table
 

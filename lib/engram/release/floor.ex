@@ -13,8 +13,9 @@ defmodule Engram.Release.Floor do
 
   Code that needs a floor states it with a test: `assert Floor.at_least?("release-vX.Y.Z")`.
   That test is red while the file says less, so the code cannot merge first.
-  Nothing reads the floor at runtime: a self-host install that jumps several
-  releases is made correct by each release's own runtime gates.
+  Nothing reads the floor at runtime: a self-host install upgrades release by
+  release through each floor (README), and each release's own runtime gates
+  cover the rest.
   """
 
   @path Path.expand("../../../priv/release_floor", __DIR__)

@@ -64,9 +64,11 @@ host-exposed; everything else stays on the private Docker network.
 **Better embeddings?** Switch to Voyage AI in `.env` — see
 [embeddings docs](https://engram.page/docs/self-host/environment-variables/#embeddings).
 
-**Supported version:** self-host is supported on the latest release only.
-Upgrades from older versions are not supported: update to the newest release
-in one step.
+**Supported version:** self-host is supported on the latest release only. If you
+are behind, upgrade release by release through each floor release
+([`priv/release_floor`](priv/release_floor) names the current one; its git
+history names the earlier ones), and let each one run until its boot work is
+done before the next.
 
 ### Full self-host documentation
 

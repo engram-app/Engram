@@ -33,7 +33,7 @@ Note: `select: 1` inside `exists()` IS valid. The restriction is only for `subqu
 ## The guard
 `test/engram/data_migrations/maintenance_pool_registry_test.exs` (merged in #2528 / #2535):
 - Iterates the DataMigration registry and runs each migration's pass and `left/0` on a real maintenance pool, started with `Engram.Test.MaintenancePool.start!` from `test/support/maintenance_pool.ex`.
-- Attaches to Ecto query telemetry with `stacktrace: true` and asserts that `ReconcileNotePayloads.queue_window/2`, `FolderTable.scope/2` and `BackfillCrdtState.enqueue_missing/0` actually issue their queries on that pool (proves the fleet branch ran, not the per-user fallback).
+- Attaches to Ecto query telemetry with `stacktrace: true` and asserts that `ReconcileNotePayloads.queue_window/2` and `FolderTable.scope/2` actually issue their queries on that pool (proves the fleet branch ran, not the per-user fallback).
 - Migrations whose `enabled?/0` returns false at test time are NOT exercised. Two are gated by a runtime condition, not hard-disabled: `KeyAliases` runs only when `Engram.Rebuild.mode() == :on` (ServiceConfig `index_rebuild` = `"on"` and the rebuild not halted), and `PersonOriginBackfill` runs only when `Analytics.enabled?() and Analytics.person_reads_enabled?()` (PostHog project key plus personal API key set). Neither holds in the test env. Re-check coverage if the guard test ever sets those conditions.
 - Known gap (post-R3 follow-up): the guard passes silently when a migration's pass makes no maintenance-pool query (`EnvelopeFormat`, `LinkResolutionKeys`, `NoteName`, `KeyAliases`, `PersonOriginBackfill`); it only prints `NO fleet query`. The fix is an explicit expected-list assertion.
 
