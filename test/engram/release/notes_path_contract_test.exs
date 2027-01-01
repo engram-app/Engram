@@ -389,4 +389,140 @@ defmodule Engram.Release.NotesPathContractTest do
       assert index("notes_path_live") == :valid
     end
   end
+
+  # No flags source, no operator: what a self-host's boots do by themselves.
+  describe "a self-host with no flags source" do
+    setup do
+      assert Application.get_env(:engram, :service_flags) == nil
+
+      unboxed(fn ->
+        Repo.query!("DROP INDEX #{NotesPathExpand.unique_index()}")
+        Repo.query!("DELETE FROM data_migrations WHERE name = 'notes_name_unique_build'")
+      end)
+
+      names_open!()
+    end
+
+    # The release's own list, less the two contracts other suites own.
+    defp boot!(repo \\ Repo) do
+      steps =
+        Enum.reject(
+          Engram.Release.boot_steps(),
+          &(&1.name in ["chunks_contract", "index_contract"])
+        )
+
+      Map.new(unboxed(fn -> BootStep.run_all(repo, steps) end))
+    end
+
+    test "boot, the ledgers close, boot again: the notes table is on today's shape" do
+      _ = committed_note!("A/x.md")
+
+      capture_log(fn ->
+        assert %{"notes_name_unique_build" => :done, "notes_path_contract" => :deferred} = boot!()
+      end)
+
+      assert index("notes_name_live") == :valid
+      assert "path_ci_hmac" in columns()
+
+      # The app's hourly runner, between the two boots.
+      names_done!()
+
+      assert %{"notes_name_unique_build" => :skipped, "notes_path_contract" => :done} = boot!()
+      unboxed(fn -> assert :ok = Engram.ProdShape.assert_applied!(Repo) end)
+      for i <- @dropped_indexes, do: assert(index(i) == :absent, i)
+
+      # A third boot has nothing left to do.
+      assert %{"notes_path_contract" => :skipped} = boot!()
+    end
+
+    # A note whose folder row disagrees with its stored path ("drift") has a
+    # `name_key`, so no count sees it. It must stay readable: the boots leave
+    # it at its folder row and name, with its text.
+    test "a note whose folder row and stored path disagree is still there after the drop" do
+      Engram.Fixtures.keyed_writes!()
+      note = committed_note!("A/x.md")
+      user = unboxed(fn -> Repo.get!(Engram.Accounts.User, note.user_id) end)
+      {:ok, vault} = unboxed(fn -> Engram.Vaults.get_vault(user, note.vault_id) end)
+
+      {:ok, other} =
+        unboxed(fn ->
+          Engram.Notes.upsert_note(user, vault, %{"path" => "Z/z.md", "content" => "z"},
+            actor: "api"
+          )
+        end)
+
+      unboxed(fn ->
+        Repo.query!("UPDATE notes SET folder_ref_id = $2 WHERE id = $1", [
+          Ecto.UUID.dump!(note.id),
+          Ecto.UUID.dump!(other.folder_ref_id)
+        ])
+      end)
+
+      names_done!()
+      assert %{"notes_path_contract" => :done} = boot!()
+
+      :ok = ServiceConfig.put_override(:path_contracted, :db)
+      assert Location.names_only?()
+      assert {:ok, found} = unboxed(fn -> Engram.Notes.get_note(user, vault, "Z/x.md") end)
+      assert {found.id, found.path, found.content} == {note.id, "Z/x.md", "x"}
+    end
+  end
+
+  # FORCE RLS filters a migrator that owns the tables but is no superuser: its
+  # counts read 0 rows whatever is there, which must never pass for "none".
+  describe "a self-host whose one login is filtered by row security" do
+    setup do: Engram.RlsMigratorRepo.own_notes!()
+
+    defp run_restricted,
+      do: unboxed(fn -> BootStep.run_all(Engram.RlsMigratorRepo, [NotesPathContract.step()]) end)
+
+    defp stamp!(note, stamp) do
+      unboxed(fn ->
+        Repo.query!("UPDATE notes SET name_stamp = $2 WHERE id = $1", [
+          Ecto.UUID.dump!(note.id),
+          stamp
+        ])
+      end)
+    end
+
+    test "an unkeyed note it cannot see still holds the drop" do
+      stamp!(committed_note!("A/x.md"), nil)
+
+      log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run_restricted() end)
+
+      assert log =~ "row security hides rows of notes"
+      assert index("notes_path_live") == :valid
+      assert "path_ci_hmac" in columns()
+      refute ledger_done?()
+    end
+
+    # The same login with a maintenance credential counts every tenant.
+    test "with the maintenance pool the count is real, and then the drop runs" do
+      Engram.Test.MaintenancePool.start!()
+      note = committed_note!("A/x.md")
+
+      %{name_stamp: stamp} =
+        unboxed(fn -> Repo.get!(Engram.Notes.Note, note.id, skip_tenant_check: true) end)
+
+      stamp!(note, nil)
+
+      log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run_restricted() end)
+      assert log =~ "notes_path_contract unkeyed=1"
+
+      stamp!(note, stamp)
+      assert [{"notes_path_contract", :done}] = run_restricted()
+      refute "path_ci_hmac" in columns()
+    end
+
+    # MAINTENANCE_DATABASE_URL pointed at a login with no `maintenance_all`.
+    test "a maintenance pool that is filtered too holds the drop" do
+      Engram.Test.MaintenancePool.start!(role: :filtered)
+
+      stamp!(committed_note!("A/x.md"), nil)
+
+      log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run_restricted() end)
+      assert log =~ "row security hides rows of notes"
+      assert "path_ci_hmac" in columns()
+    end
+  end
 end

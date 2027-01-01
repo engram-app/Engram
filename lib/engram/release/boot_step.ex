@@ -307,20 +307,38 @@ defmodule Engram.Release.BootStep do
     end
   end
 
+  # Whether the login reads every row of a table: row security does not apply
+  # to it (a superuser, BYPASSRLS), or a policy of its own lets every row
+  # through (`maintenance_all`). 0 in `polroles` is PUBLIC.
+  @sees_every_row """
+  SELECT NOT row_security_active($1::text::regclass) OR EXISTS (
+    SELECT 1 FROM pg_policy p CROSS JOIN LATERAL unnest(p.polroles) AS r(role)
+    WHERE p.polrelid = $1::text::regclass AND p.polpermissive AND p.polcmd IN ('*', 'r')
+      AND pg_get_expr(p.polqual, p.polrelid) = 'true'
+      AND CASE WHEN r.role = 0 THEN true ELSE pg_has_role(r.role, 'USAGE') END)
+  """
+
   @doc """
-  Runs `fun.(repo)` over every tenant's rows, in one transaction bounded by
-  what is left of the boot budget: `{:ok, result}` or `{:error, e}` (a
-  raise included; under #{@min_statement_ms} ms left, `:boot_budget_spent`).
+  Runs `fun.(repo)` over every tenant's rows of `table`, in one transaction
+  bounded by what is left of the boot budget: `{:ok, result}` or `{:error, e}`
+  (a raise included; under #{@min_statement_ms} ms left, `:boot_budget_spent`).
   The migrator owns the tenant tables but is not a superuser, so FORCE RLS
   filters every row it reads or writes: in prod a statement on its session
   sees nothing. The maintenance credential's `maintenance_all` policies
   see every tenant, so `fun` runs there when it is configured (SaaS), on a
   one-connection pool opened for it (the eval starts no app). Without it
-  (self-host, whose migrator is a superuser) it runs on the migrator
+  (self-host, whose migrator is usually a superuser) it runs on the migrator
   session.
+
+  Either login may still be filtered (a self-host on a managed Postgres, a
+  maintenance URL with the wrong role). Then a count reads 0 whatever is
+  there, and a drop guarded by it would run. So `fun` runs only for a login
+  proven to read every row of `table`; otherwise `{:error, :rls_hides_rows}`
+  and an error line that says what to set.
   """
-  @spec cross_tenant(session(), (module() -> term())) :: {:ok, term()} | {:error, term()}
-  def cross_tenant(%{repo: repo} = session, fun) do
+  @spec cross_tenant(session(), String.t(), (module() -> term())) ::
+          {:ok, term()} | {:error, term()}
+  def cross_tenant(%{repo: repo} = session, table, fun) do
     left = statement_ms(session)
 
     cond do
@@ -332,24 +350,48 @@ defmodule Engram.Release.BootStep do
           Maintenance.transaction(
             fn ->
               _ = Maintenance.query!("SET LOCAL statement_timeout = #{left}")
-              fun.(Maintenance)
+              if_unfiltered(Maintenance, table, fun)
             end,
             timeout: left + 5_000
           )
         end)
+        |> unfiltered(table)
 
       true ->
         repo.transaction(
           fn ->
             _ = repo.query!("SET LOCAL statement_timeout = #{left}")
-            fun.(repo)
+            if_unfiltered(repo, table, fun)
           end,
           timeout: left + 5_000
         )
+        |> unfiltered(table)
     end
   rescue
     e -> {:error, e}
   end
+
+  defp if_unfiltered(repo, table, fun) do
+    case repo.query!(@sees_every_row, ["public." <> table], log: false) do
+      %{rows: [[true]]} -> {:ran, fun.(repo)}
+      _ -> :rls_hides_rows
+    end
+  end
+
+  defp unfiltered({:ok, {:ran, result}}, _table), do: {:ok, result}
+
+  defp unfiltered({:ok, :rls_hides_rows}, table) do
+    Logger.error(
+      "row security hides rows of #{table} from the login the boot steps read with; set " <>
+        "MAINTENANCE_DATABASE_URL to the engram_maintenance role, or MIGRATOR_DATABASE_URL " <>
+        "to a superuser",
+      Metadata.with_category(:error, :boot, [])
+    )
+
+    {:error, :rls_hides_rows}
+  end
+
+  defp unfiltered({:error, _} = error, _table), do: error
 
   # The running pool when there is one (a node, a test); else one connection
   # from the pool's config, for this call only, stopped after it.

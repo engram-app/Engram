@@ -32,7 +32,7 @@ defmodule Engram.Release.ChunksContract do
       the copy ledger, which R4 reads (`ChunkRows.copied?/0`), so a
       rollback to R4 never touches the dropped table. What the budget leaves is copied on the next boot (a warning names
       it). Run through the maintenance credential where one is configured
-      (`BootStep.cross_tenant/2`): FORCE RLS hides every row from the
+      (`BootStep.cross_tenant/3`): FORCE RLS hides every row from the
       migrator.
 
   Then, in order, each statement once per boot: the three foreign keys
@@ -60,14 +60,6 @@ defmodule Engram.Release.ChunksContract do
   @first_id <<0::128>>
 
   @table_exists "SELECT to_regclass('public.chunks') IS NOT NULL"
-
-  # Without a maintenance credential the copy runs as the migrator, which
-  # FORCE RLS filters to nothing unless it is a superuser (a self-host's
-  # usual setup) or BYPASSRLS: then the copy and its work-left probe would
-  # both see zero rows and the drop would lose every uncopied row. Defer
-  # instead (an error line) until the operator sets a maintenance credential
-  # or migrates as a superuser.
-  @migrator_sees_all "SELECT NOT row_security_active('public.chunks'::regclass)"
 
   @doc "The ledger name."
   def name, do: "chunks_contract"
@@ -127,18 +119,12 @@ defmodule Engram.Release.ChunksContract do
       DataMigrations.done?(ledger, version) -> :ok
       # A rerun after the table drop (the function drop deferred): nothing to copy.
       not table?(session) -> close_copy()
-      not sees_every_tenant?(session) -> waiting("copy_blind", :rls_filters_migrator)
       true -> copy_rest(session, copy, left, @first_id, 0)
     end
   end
 
   defp table?(session) do
     match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @table_exists))
-  end
-
-  defp sees_every_tenant?(session) do
-    Application.get_env(:engram, :maintenance_repo_enabled, false) or
-      match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @migrator_sees_all))
   end
 
   # Copy batches along the `chunks` primary key (the cursor), each with its
@@ -148,7 +134,7 @@ defmodule Engram.Release.ChunksContract do
   # close the copy ledger and go on to the drop.
   defp copy_rest(session, copy, left, cursor, total) do
     result =
-      BootStep.cross_tenant(session, fn repo ->
+      BootStep.cross_tenant(session, "chunks", fn repo ->
         [[last, n, notes]] = repo.query!(copy, [cursor]).rows
         _ = ChunkRows.recount!(Enum.map(notes, &Ecto.UUID.load!/1), repo)
         {last, n}
@@ -159,12 +145,15 @@ defmodule Engram.Release.ChunksContract do
       {:ok, {last, n}} -> copy_rest(session, copy, left, last, total + n)
       # The rest is the next boot's: a warning, not a failure.
       {:error, :boot_budget_spent} -> deferred("copy_left copied=#{total}")
+      # A filtered login would copy nothing, find nothing left and drop every
+      # uncopied row (`BootStep.cross_tenant/3`).
+      {:error, :rls_hides_rows = e} -> waiting("copy_blind", e)
       {:error, e} -> waiting("copy failed after copied=#{total}", e)
     end
   end
 
   defp after_copy(session, left, total) do
-    case BootStep.cross_tenant(session, fn repo -> repo.query!(left).rows end) do
+    case BootStep.cross_tenant(session, "chunks", fn repo -> repo.query!(left).rows end) do
       {:ok, [[false]]} -> copy_done(total)
       {:ok, [[true]]} -> deferred("copy_left copied=#{total}")
       {:error, e} -> waiting("copy check failed copied=#{total}", e)
