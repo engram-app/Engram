@@ -62,6 +62,8 @@ defmodule Engram.Workers.CronScanBoundTest do
       "one count over live notes and one over rebuild_manifest per hour, 60 s timeout; off unless the rebuild_report flag is on, for the days of a rebuild",
     Engram.Workers.BodyKeepRun =>
       "notes by primary key, 100-row keyset pages from a persisted cursor (maintenance_cursors), 20 s per hop behind the backfill pressure gate; one full walk per flag flip, one cursor row read otherwise; off unless the body_keep flag is dry_run or on",
+    Engram.Workers.BodyStampBackfillRun =>
+      "as BodyKeepRun, plus one note_bodies row written by primary key per note whose text its state gives back, never waiting for a lock; off unless the body_stamp_backfill flag is dry_run or on",
     Engram.Workers.ToolFolderCleanup =>
       "vaults by primary key in pages of 50, one probe of folders_explicit_vault_live each, then for a vault that has an explicit one a folder count that stops at its limit + 1 and its folders, deleted 1,000 ids a transaction; up to three walks per flag flip while a vault failed, plus one per tick while a vault waits for its owner's plugin minimum to settle (about a minute), resumed from its maintenance_cursors row, one read of that row read otherwise; off unless the tool_folder_cleanup flag is dry_run or on",
     Engram.Workers.CrdtCompact =>

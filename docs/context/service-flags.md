@@ -83,11 +83,46 @@ stored gives exactly that text back (`Engram.Notes.BodyWrite`,
 - The engram-infra `service_flags/schema.json` needs the property first. That
   PR waits for the floor raise, so prod and staging cannot set the switch before it.
 
+`body_stamp_backfill` (`off`, `dry_run` or `on`, default `off`, DB row fallback
+on self-host, as `body_write_stop`) does the same for notes saved before the
+write stop: it puts the stamp in place of the stored text of every note, live or
+trashed, trashed vaults included, whose CRDT state gives exactly that text back
+(`Engram.Notes.BodyStampBackfill`, run by `Engram.Workers.BodyStampBackfillRun`,
+next :30 of an odd UTC hour). Always `dry_run` first.
+
+- **`on` cannot be undone.** The old bytes are gone, the state is the only copy of
+  a stamped note, and `off` does not bring the text back. In prod it needs the
+  owner's explicit yes and a database snapshot first. Record the snapshot's name
+  with the run, and keep it until a `dry_run` and a body audit after the run are
+  clean.
+- **The column `content_ct` stays.** It is the one home of a text the state
+  cannot carry: `.txt`, `.base` and other files, `.MD` in capitals, a canvas that
+  is not one. Those notes are `kept`, with the reason in `why`, and are never
+  emptied.
+- `on` acts only while `body_from_state` and `body_write_stop` are both on;
+  otherwise each tick logs `waiting` and the run keeps its place. So it needs the
+  same rollback floor as `body_write_stop`. `dry_run` needs neither.
+- Loki: `|= "body stamp backfill"`: `started`, `progress` each hop, `done` with
+  the counts. `engram_prom_ex_notes_body_stamp_backfill_<count>` holds them too,
+  valid once `..._completed` is 1; `..._dry_run` says which mode. `met` is the sum
+  of the others.
+- `failed` notes (`failed_why`, and a `body stamp backfill failed` warning with
+  `note_hmac`, first 200) were not judged and keep their text: `moving` (saved or
+  locked on every try), `rotating`, `owner_missing`, `error`: run it again.
+  `unreadable` does not decrypt.
+- Finished when a `dry_run` after an `on` run ends with `would_stamp` 0.
+- `off` stops after the note in hand and forgets the run. Stamped rows stay and
+  read right whatever the switches say; with `body_write_stop` off, a note's next
+  save stores its text again.
+- Disk: vacuum can reuse the space of the emptied copies. The table gets smaller
+  only by the `note_bodies` repack (`dropped-column-toast-residue.md`).
+- The engram-infra `service_flags/schema.json` needs the property first.
+
 `body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
 stored note body not proven equal to what the CRDT state projects into version
 history, encrypted as it is, live and trashed notes alike
-(`Engram.Notes.BodyKeep`, run by `Engram.Workers.BodyKeepRun`, next :30 except
-10:30 UTC). It changes no note. Always `dry_run` first.
+(`Engram.Notes.BodyKeep`, run by `Engram.Workers.BodyKeepRun`, next :30 of an
+even UTC hour but 10). It changes no note. Always `dry_run` first.
 
 - Loki: `|= "body keep"`: `started`, `progress` each hop, `done` with the
   counts. `engram_prom_ex_notes_body_keep_<count>` holds them too, valid once
@@ -96,8 +131,9 @@ history, encrypted as it is, live and trashed notes alike
   `not_saved` notes still need their stored body (`not_saved_why`, and a
   `body keep not saved` warning with `note_hmac`, first 200): `full` holds 20
   copies already, `unreadable` does not decrypt, others may pass on a new run.
-- The stored bodies are covered when a `dry_run` after the `on` run ends with
-  `would_save` and `not_saved` 0.
+- Every old text is in history when a `dry_run` after the `on` run ends with
+  `would_save` and `not_saved` 0. That is a copy to go back to, not leave to drop
+  `content_ct`: live notes counted `other_file` or `no_state` are still read from it.
 - A user who holds a copy cannot rotate their key until #1713.
 - `off` stops and forgets a run at the next tick. Copies already made stay.
 - The engram-infra `service_flags/schema.json` needs the property first.
