@@ -38,7 +38,7 @@ plugin changes (12/135 and 12/146 in back-to-back runs; `test_98` contributed 11
 fresh notes and 0 new multi-client ones). Scoping to the caller's own prefix is
 what makes the assertion measure the fixture the caller actually controls.
 
-Filtering happens in Elixir AFTER decrypting each note, not in SQL: `path` is
+Filtering happens in Elixir on the decrypted path, not in SQL: names are
 encrypted at rest, so there is no column to `LIKE` against.
 """
 
@@ -63,11 +63,12 @@ _PROBE = (
     "import Ecto.Query; from(x in Engram.Notes.Note, where: x.id in ^ids) "
     "|> Engram.Notes.NoteBody.select_note() |> Engram.Repo.all() "
     "|> Enum.map(&{{&1, load_doc.(&1, u)}}) end); "
+    # A row's stored path is empty once path writes have stopped: ask for the
+    # path the app shows.
+    "paths = Engram.Notes.Location.paths(u, Enum.map(docs, &elem(&1, 0))); "
     "pairs = Enum.map(docs, fn {{n, d}} -> "
     "c = :binary.first(Yex.encode_state_vector!(d)); "
-    "p = case Engram.Crypto.maybe_decrypt_note_fields(n, u) do "
-    "{{:ok, %{{path: pp}}}} when is_binary(pp) -> pp; "
-    '_ -> "<undecryptable>" end; '
+    'p = Map.get(paths, n.id) || "<undecryptable>"; '
     "{{c, p}} end); "
     'pre = "{path_prefix}"; '
     'scoped = if pre == "", do: pairs, '

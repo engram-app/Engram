@@ -52,7 +52,7 @@ defmodule Engram.MigrationRlsLintTest do
     "20261118100100_file_times_fill_migrate.exs",
     # `up` is a no-op: its `@statements` (the self-host copy into
     # `chunk_points`) are run by `Engram.Release.ChunksContract` through
-    # `BootStep.cross_tenant/2`, on the maintenance credential where one is
+    # `BootStep.cross_tenant/3`, on the maintenance credential where one is
     # configured, else on a self-host's superuser migrator.
     # `ChunksContractTest` asserts the copied rows.
     "20261210130000_drop_chunks_table_drops.exs"

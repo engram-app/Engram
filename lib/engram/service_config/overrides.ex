@@ -276,9 +276,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # the flags source once at boot, before the reader starts.
     folder_path_hash_drop: :boolean,
     # Release L's owner-run boot steps (`Engram.Release.NotesPathExpand`),
-    # flag-owned the same way: the shape check relax and the manifest name
-    # index build (default on), the name collision guard build (default OFF,
-    # it ships dark; `true` builds it).
+    # flag-owned the same way, all default on: the shape check relax, the name
+    # collision guard build (`notes_name_live`; release P's drop waits for it)
+    # and the manifest name index build.
     notes_shape_relax: :boolean,
     notes_name_unique_build: :boolean,
     notes_manifest_name_build: :boolean,

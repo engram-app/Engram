@@ -62,16 +62,9 @@ defmodule Engram.Release.NotesPathExpandTest do
     # with no title (NotesBodyColumnsUnreferencedTest, CI run 46803576894).
     reset!()
 
-    # As release L leaves the schema: the name guard ships dark.
-    assert run() == [
-             {"notes_shape_relax", :done},
-             {"notes_name_unique_build", :disabled},
-             {"notes_manifest_name_build", :done}
-           ]
-
-    # Prod has the guard built, and every later module relies on it: without
-    # it a second live note at one folder and name is accepted.
-    unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathExpand) end)
+    # Every later module relies on the guard: without it a second live note at
+    # one folder and name is accepted.
+    assert run() == for(name <- @names, do: {name, :done})
   end
 
   setup do
@@ -273,12 +266,6 @@ defmodule Engram.Release.NotesPathExpandTest do
   end
 
   describe "notes_name_unique_build" do
-    # It ships dark: these turn it on.
-    setup do
-      flags_file!(%{"notes_name_unique_build" => true})
-      :ok
-    end
-
     setup do
       {user, vault} = committed_owner!()
       a = committed_note!(user, vault, "A/x.md")
@@ -333,6 +320,21 @@ defmodule Engram.Release.NotesPathExpandTest do
         end)
 
       assert log =~ ~r/\[error\].*notes_name_unique_build duplicates=1/
+      assert index("notes_name_live") == :absent
+    end
+
+    # A self-host whose one login is filtered has no such pool: its probe would
+    # count 0 over the duplicate, so the step defers and says what to set.
+    test "under RLS with no maintenance pool the probe refuses to count", ctx do
+      dup!(ctx)
+
+      log =
+        capture_log(fn ->
+          assert run_one("notes_name_unique_build", repo: Engram.RlsMigratorRepo) == :deferred
+        end)
+
+      assert log =~ ~r/\[error\].*row security hides rows of notes/
+      assert log =~ "reason=rls_hides_rows"
       assert index("notes_name_live") == :absent
     end
 
@@ -395,11 +397,6 @@ defmodule Engram.Release.NotesPathExpandTest do
   end
 
   describe "INVALID indexes (a build killed with its task)" do
-    setup do
-      flags_file!(%{"notes_name_unique_build" => true})
-      :ok
-    end
-
     # A real killed build: CONCURRENTLY commits the catalog entry, then waits
     # out an older snapshot; the build is cancelled there, as a SIGKILLed
     # task's would be, and the index is left INVALID.
@@ -597,14 +594,12 @@ defmodule Engram.Release.NotesPathExpandTest do
       assert log =~ "notes_manifest_name_build flags read source=file value=absent"
     end
 
-    test "no source (self-host): every step reads none; all but the dark one run" do
+    test "no source (self-host): every step reads none and runs" do
       log = capture_log([level: :info], fn -> run() end)
 
       for name <- @names, do: assert(log =~ "#{name} flags read source=none value=absent")
-      assert ledger("notes_shape_relax") == true
-      assert ledger("notes_manifest_name_build") == true
-      assert ledger("notes_name_unique_build") == nil
-      assert index("notes_name_live") == :absent
+      for name <- @names, do: assert(ledger(name) == true)
+      assert index("notes_name_live") == :valid
     end
 
     test "the flags-read line is a :boot info line, which ships to Loki" do
@@ -627,7 +622,6 @@ defmodule Engram.Release.NotesPathExpandTest do
     end
 
     test "a done step reads no flags and logs nothing" do
-      flags_file!(%{"notes_name_unique_build" => true})
       assert Enum.all?(run(), fn {_, r} -> r == :done end)
 
       log =

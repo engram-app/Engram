@@ -1427,8 +1427,8 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
-  Builds release L's `notes_name_live` (it ships dark) inside the test's
-  sandbox transaction, so the rollback drops it with the test.
+  Builds release L's `notes_name_live` inside the test's sandbox transaction
+  (a test on an older shape has dropped it), so the rollback undoes it.
   """
   def name_live_index! do
     Engram.ProdShape.recontract!(Repo, NotesPathExpand)

@@ -15,14 +15,15 @@ defmodule Engram.Release.NotesPathExpand do
       EXCLUSIVE for milliseconds, 5 s `lock_timeout`), VALIDATEd (SHARE
       UPDATE EXCLUSIVE, one heap scan, writes continue; it cannot fail: v4
       implies v5), then v4 dropped (ACCESS EXCLUSIVE, catalog only).
-    * `notes_name_unique_build` (flag `notes_name_unique_build`, default
-      OFF, see `steps/1`): UNIQUE
+    * `notes_name_unique_build` (flag `notes_name_unique_build`, default on,
+      see `steps/1`): UNIQUE
       `notes_name_live (vault_id, folder_ref_id, name_hmac)` on live notes,
       the collision guard that replaces the path's. Exact `name_hmac`, case
       sensitive as today's path guard is (`A.md` beside `a.md` is allowed).
       A duplicate probe runs first, through the maintenance credential (the
       migrator sees no rows under FORCE RLS); a duplicate logs its count at
-      error and defers the build. The build's own unique check backs it: a
+      error and defers the build, and so does a login that cannot see every
+      row (`BootStep.cross_tenant/3`). The build's own unique check backs it: a
       unique violation defers too, and the failed build's INVALID index
       (which would still enforce uniqueness on writes) is dropped.
     * `notes_manifest_name_build` (flag `notes_manifest_name_build`):
@@ -112,17 +113,18 @@ defmodule Engram.Release.NotesPathExpand do
         apply: &relax_shape/1
       },
       # The one step that ENFORCES something (writers map a violation the way
-      # they map a path index's: `Engram.Notes.PathUniques`). It ships DARK
-      # (`default: false`: it runs only once the flags file says true), because
-      # today's S5 drift rows (a folder ref that disagrees with the stored
-      # path, `Engram.Notes.LocationTest` "drift") may share a folder row and
-      # name with a live note by design, and the index would refuse writes
-      # those flows rely on. The release that retires drift turns it on.
+      # they map a path index's: `Engram.Notes.PathUniques`). On by default, so
+      # a self-host reaches the same `notes` shape as SaaS with no operator
+      # step: the path write stop (`Engram.Notes.PathWrites`) and release P's
+      # drop (`NotesPathContract`) both wait for this index. It shipped dark
+      # while a drift row (a folder ref that disagrees with the stored path)
+      # was still shown at its stored path; once names are on and the index is
+      # valid such a row is shown at its folder row and name
+      # (`Engram.Notes.Location`), and two notes at one place defer the build.
       %BootStep{
         name: "notes_name_unique_build",
         version: 1,
         flag: :notes_name_unique_build,
-        default: false,
         apply: &build_unique(&1, Keyword.get(opts, :probe, true))
       },
       %BootStep{
@@ -199,11 +201,11 @@ defmodule Engram.Release.NotesPathExpand do
   `{:ok, n}` for a `SELECT count(*) ...` over every tenant's `notes`, or
   `{:error, e}` (L's duplicate probe; release P's unkeyed probe), through
   the maintenance credential where one is configured
-  (`BootStep.cross_tenant/2`: FORCE RLS hides every row from the migrator).
+  (`BootStep.cross_tenant/3`: FORCE RLS hides every row from the migrator).
   """
   @spec count(BootStep.session(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def count(session, sql) do
-    case BootStep.cross_tenant(session, fn repo -> repo.query!(sql).rows end) do
+    case BootStep.cross_tenant(session, "notes", fn repo -> repo.query!(sql).rows end) do
       {:ok, [[n]]} -> {:ok, n}
       {:ok, rows} -> {:error, {:unexpected_rows, length(rows)}}
       {:error, e} -> {:error, e}

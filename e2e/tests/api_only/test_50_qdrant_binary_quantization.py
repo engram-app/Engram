@@ -15,8 +15,7 @@ import pytest
 import requests
 
 from helpers.crypto_probe import (
-    latest_note_path_hmac,
-    note_id_for,
+    latest_note_id,
     v5_uuid,
     wait_for_chunks_committed,
     wait_for_qdrant_indexed,
@@ -76,13 +75,12 @@ def seeded_note(api_sync):
     note = scoped.create_note(path, content)
     assert note is not None, "Note creation should succeed"
 
-    # #590: Qdrant no longer stores plaintext source_path; identify this note's
-    # points by its non-sensitive path_hmac, read from the notes row.
-    path_hmac = latest_note_path_hmac(vault_id)
+    # A Qdrant point carries no path: this note's points are found by its id.
+    note_id = latest_note_id(vault_id)
 
     _wait_for_collection()
 
-    return {"path": path, "api": scoped, "vault_id": vault_id, "path_hmac": path_hmac}
+    return {"path": path, "api": scoped, "vault_id": vault_id, "note_id": note_id}
 
 
 class TestQdrantConfig:
@@ -122,16 +120,15 @@ class TestSearchRoundTrip:
     def test_embed_and_search(self, seeded_note):
         """Full pipeline: wait for indexing, embed via Ollama, search Qdrant."""
         note_path = seeded_note["path"]
-        path_hmac = seeded_note["path_hmac"]
+        note_id = seeded_note["note_id"]
 
         # Step 1: Wait for THIS note to be indexed in Qdrant (not just any points).
-        # #590: source_path is no longer in the payload — match by path_hmac.
         # 120s (was 60s, #428): the worst-case async path is Voyage 429 backoff
         # + Qdrant Cloud cold-start + Oban contention, which exceeded 60s under
         # CI load. This doesn't mask perf regressions — the RDS/ECS health
         # alarms (#259) still fire on real slowdowns.
         wait_for_qdrant_indexed(
-            seeded_note["vault_id"], path_hmac, note_path, timeout=120
+            seeded_note["vault_id"], note_id, note_path, timeout=120
         )
 
         # Step 2: Embed query directly via Ollama
@@ -167,8 +164,6 @@ class TestSearchRoundTrip:
 
         # R3a: a point's payload is the note's identity (`u`, `v`, `n`), no
         # path and no plaintext, so match the hit by its note id `n`.
-        note_id = note_id_for(seeded_note["vault_id"], path_hmac)
-        assert note_id, f"no note row for {note_path!r}"
         ids = [r.get("payload", {}).get("n", "?") for r in result]
         assert v5_uuid(note_id) in ids, (
             f"Expected the note id for '{note_path}' in Qdrant results. "
@@ -189,16 +184,15 @@ class TestSearchAPI:
         api = seeded_note["api"]
         note_path = seeded_note["path"]
 
-        # Wait for the note to be indexed. #590: match by path_hmac, not the
-        # removed plaintext source_path.
+        # Wait for the note to be indexed.
         wait_for_qdrant_indexed(
-            seeded_note["vault_id"], seeded_note["path_hmac"], note_path, timeout=60
+            seeded_note["vault_id"], seeded_note["note_id"], note_path, timeout=60
         )
         # Qdrant is upserted BEFORE the chunk rows commit, and /api/search
         # rehydrates each hit from its chunk row (a hit with no row is
         # dropped). Searching in that window misses the note.
         wait_for_chunks_committed(
-            seeded_note["vault_id"], seeded_note["path_hmac"], note_path, timeout=60
+            seeded_note["vault_id"], seeded_note["note_id"], note_path, timeout=60
         )
 
         # Hit the Engram search API (not Qdrant directly). Goes through
@@ -208,7 +202,7 @@ class TestSearchAPI:
         results = api.search("embedding pipeline binary quantization", limit=20)
         # /api/search returns one row per note with `path` carrying the source
         # path (rehydrated from the encrypted notes row — #590 dropped it from
-        # the Qdrant payload). The indexing wait above matches by path_hmac.
+        # the Qdrant payload). The indexing wait above matches by note id.
         paths = [r.get("path", "?") for r in results]
         assert any(note_path in p for p in paths), (
             f"Expected '{note_path}' in /api/search results. "

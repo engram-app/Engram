@@ -184,6 +184,25 @@ defmodule Engram.Release.ChunksContractTest do
   defp points(note),
     do: one("SELECT count(*) FROM chunk_points WHERE note_id = $1", [Ecto.UUID.dump!(note.id)])
 
+  # The copy open and a login row security filters: it would copy nothing and
+  # find nothing left.
+  test "a login that cannot see every row copies and drops nothing" do
+    Engram.RlsMigratorRepo.own_notes!()
+    _ = legacy_chunk!(committed_note!("a.md"), 0)
+
+    log =
+      capture_log(fn ->
+        assert [{"chunks_contract", :deferred}] =
+                 unboxed(fn ->
+                   BootStep.run_all(Engram.RlsMigratorRepo, [ChunksContract.step()])
+                 end)
+      end)
+
+    assert log =~ "chunks_contract copy_blind"
+    assert table?()
+    refute ledger_done?()
+  end
+
   test "below the floor it defers, drops nothing and keeps its ledger open" do
     copy_done!()
     Application.put_env(:engram, :contract_floors, :hold)

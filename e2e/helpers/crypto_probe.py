@@ -11,9 +11,8 @@ plaintext-path probes (`_fetch_note_row`, `_fetch_attachment_row`,
 were retired with the encryption toggle. The Qdrant probes match the
 point payload, which is only the note's identity (`u`, `v`, `n`, R3a; ids
 as `v5_uuid/1`): a point carries no text and no path, so a note's points
-are found by its note id (`note_id_for/2`). To restore plaintext-path → row probes, add a release rpc
-that translates the path under the user's filter_key and fetches by
-path_hmac.
+are found by its note id (`latest_note_id/1`). To restore plaintext-path → row
+probes, add a release rpc that finds the row by its folder row and name.
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import subprocess
 import time
 
 import requests
@@ -33,36 +31,36 @@ logger = logging.getLogger(__name__)
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 QDRANT_COLLECTION = os.environ.get("QDRANT_COLLECTION", "ci_test_notes")
 
-_UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+_UUID_RE = re.compile(r"[0-9a-fA-F-]{36}")
 
 
-def latest_note_path_hmac(vault_id: str) -> str:
-    """Return base64(path_hmac) of the most-recently-created note in `vault_id`.
+def _check_uuid(name: str, value: str) -> None:
+    if not _UUID_RE.fullmatch(value):
+        raise ValueError(f"Unsafe {name} rejected: {value!r}")
 
-    #590: Qdrant payloads no longer carry plaintext `source_path`, so tests
-    locate a note's points by its non-sensitive `path_hmac` — read straight
-    from the encrypted `notes` row here (the backend already HMAC'd the path
-    at insert under the user's filter_key; `encode(path_hmac,'base64')` in PG
-    matches `Base.encode64/1` in the Qdrant payload).
+
+def latest_note_id(vault_id: str) -> str:
+    """Id of the most-recently-created note in `vault_id`.
+
+    A note's id is how a probe finds its rows and its points: a Qdrant payload
+    carries no path, and a `notes` row has no path column filled once path
+    writes have stopped (`Engram.Notes.PathWrites`).
 
     Call immediately after seeding a note (before seeding the next) so the
     `created_at DESC` ordering unambiguously identifies it.
     """
-    if not _UUID_RE.match(vault_id):
-        raise ValueError(f"Unsafe vault_id rejected: {vault_id!r}")
+    _check_uuid("vault_id", vault_id)
 
     # id is a UUIDv7 (time-ordered) so it breaks same-second created_at ties —
     # the row with the greatest id is the most recently minted.
     sql = (
-        "SELECT encode(path_hmac, 'base64') FROM notes "
+        "SELECT id FROM notes "
         f"WHERE vault_id = '{vault_id}' AND kind = 'note' "
         "ORDER BY created_at DESC, id DESC LIMIT 1;"
     )
-    val = psql_one(sql, f"latest_note_path_hmac({vault_id})")
+    val = psql_one(sql, f"latest_note_id({vault_id})")
     if not val:
-        raise RuntimeError(
-            f"latest_note_path_hmac({vault_id}): no note row found in vault"
-        )
+        raise RuntimeError(f"latest_note_id({vault_id}): no note row found in vault")
     return val
 
 
@@ -71,25 +69,8 @@ def v5_uuid(id_: str) -> str:
     return str(id_).replace("-", "")
 
 
-_B64_RE = re.compile(r"[A-Za-z0-9+/=]+")
 _ALIVE_STATES = {"available", "scheduled", "executing", "retryable"}
 _DEAD_STATES = {"discarded", "cancelled"}
-
-
-def note_id_for(vault_id: str, path_hmac_b64: str) -> str | None:
-    """The id of the live note at `path_hmac_b64` in `vault_id`, or None."""
-    if not _UUID_RE.match(vault_id):
-        raise ValueError(f"Unsafe vault_id rejected: {vault_id!r}")
-    if not _B64_RE.fullmatch(path_hmac_b64):
-        raise ValueError(f"Unsafe path_hmac rejected: {path_hmac_b64!r}")
-
-    sql = (
-        "SELECT id FROM notes "
-        f"WHERE vault_id = '{vault_id}' "
-        f"AND path_hmac = decode('{path_hmac_b64}', 'base64') "
-        "AND kind = 'note' AND deleted_at IS NULL LIMIT 1;"
-    )
-    return psql_one(sql, f"note_id_for({vault_id})") or None
 
 
 def db_now() -> str:
@@ -110,8 +91,7 @@ def index_jobs_since(note_id: str, since: str) -> list[str]:
     for `note_id` at or after `since` (a `db_now/0` value). A Qdrant write
     for a note goes through one of them; point ids cannot show one, since
     they are deterministic (`Engram.Indexing.PointId`)."""
-    if not _UUID_RE.match(note_id):
-        raise ValueError(f"Unsafe note_id rejected: {note_id!r}")
+    _check_uuid("note_id", note_id)
     if not re.fullmatch(r"[0-9: .+-]+", since):
         raise ValueError(f"Unsafe timestamp rejected: {since!r}")
 
@@ -146,27 +126,24 @@ def qdrant_point_ids(vault_id: str, note_id: str) -> list[str]:
     return sorted(str(p["id"]) for p in resp.json()["result"]["points"])
 
 
-def _qdrant_has_point(vault_id: str, path_hmac_b64: str) -> bool:
+def _qdrant_has_point(vault_id: str, note_id: str) -> bool:
     try:
-        note_id = note_id_for(vault_id, path_hmac_b64)
-        return note_id is not None and bool(qdrant_point_ids(vault_id, note_id))
-    # A poll: a transient psql or Qdrant failure is a "not yet", retried.
-    except (requests.RequestException, KeyError, RuntimeError, subprocess.TimeoutExpired):
+        return bool(qdrant_point_ids(vault_id, note_id))
+    # A poll: a transient Qdrant failure is a "not yet", retried.
+    except (requests.RequestException, KeyError):
         return False
 
 
-def _embed_job_state(vault_id: str, path_hmac_b64: str) -> tuple[str | None, str]:
+def _embed_job_state(vault_id: str, note_id: str) -> tuple[str | None, str]:
     """(state, errors_text) of the newest EmbedNote job for the note, or (None, "")."""
-    if not _UUID_RE.match(vault_id):
-        raise ValueError(f"Unsafe vault_id rejected: {vault_id!r}")
-    if not _B64_RE.fullmatch(path_hmac_b64):
-        raise ValueError(f"Unsafe path_hmac rejected: {path_hmac_b64!r}")
+    _check_uuid("vault_id", vault_id)
+    _check_uuid("note_id", note_id)
 
     sql = (
         "SELECT j.state, j.errors::text FROM oban_jobs j JOIN notes n "
         "ON j.args->>'note_id' = n.id::text "
         f"WHERE n.vault_id = '{vault_id}' "
-        f"AND n.path_hmac = decode('{path_hmac_b64}', 'base64') "
+        f"AND n.id = '{note_id}' "
         "AND j.worker = 'Engram.Workers.EmbedNote' "
         "ORDER BY j.id DESC LIMIT 1;"
     )
@@ -179,15 +156,15 @@ def _embed_job_state(vault_id: str, path_hmac_b64: str) -> tuple[str | None, str
 
 def wait_for_qdrant_indexed(
     vault_id: str,
-    path_hmac_b64: str,
+    note_id: str,
     path: str | None = None,
     timeout: float = 30.0,
     hard_cap: float = 300.0,  # under pytest's 600 s, so this error fires first
 ) -> None:
-    """Wait for a Qdrant point whose `path_hmac` matches, following the EmbedNote job.
+    """Wait for a Qdrant point of note `note_id`, following its EmbedNote job.
 
-    #590: matches on the non-sensitive `path_hmac` (base64); get it from
-    `latest_note_path_hmac/1` right after seeding. `path` is for messages only.
+    Get the id from `latest_note_id/1` right after seeding. `path` is for
+    messages only.
 
     `timeout` is "no progress for this long": while the embed job is alive
     (available/scheduled/executing/retryable) the wait continues up to
@@ -202,14 +179,14 @@ def wait_for_qdrant_indexed(
         # Give up only after a check that began past the deadline: one slow
         # `docker exec` can outlast `timeout` by itself.
         polled_at = time.monotonic()
-        if _qdrant_has_point(vault_id, path_hmac_b64):
+        if _qdrant_has_point(vault_id, note_id):
             return
-        state, errors = _embed_job_state(vault_id, path_hmac_b64)
+        state, errors = _embed_job_state(vault_id, note_id)
         now = time.monotonic()
         if state in _DEAD_STATES:
             raise RuntimeError(
                 f"EmbedNote job {state} for vault_id={vault_id} path={path!r} "
-                f"(path_hmac={path_hmac_b64}): {errors}"
+                f"(note_id={note_id}): {errors}"
             )
         if state in _ALIVE_STATES:
             idle_deadline = now + timeout
@@ -220,15 +197,15 @@ def wait_for_qdrant_indexed(
         time.sleep(1)
     raise TimeoutError(
         f"Qdrant never indexed vault_id={vault_id} path={path!r} "
-        f"(path_hmac={path_hmac_b64}); last embed job state={state!r} "
+        f"(note_id={note_id}); last embed job state={state!r} "
         f"after {time.monotonic() - start:.0f}s"
     )
 
 
 def wait_for_chunks_committed(
-    vault_id: str, path_hmac_b64: str, path: str | None = None, timeout: float = 30.0
+    vault_id: str, note_id: str, path: str | None = None, timeout: float = 30.0
 ) -> None:
-    """Poll Postgres until the note matching `path_hmac_b64` has chunk rows.
+    """Poll Postgres until note `note_id` has chunk rows.
 
     `wait_for_qdrant_indexed` is NOT enough before hitting `/api/search`:
     `Indexing.commit_index/1` upserts Qdrant first and inserts the `chunk_points`
@@ -237,15 +214,13 @@ def wait_for_chunks_committed(
     is dropped by `collapse_to_notes`, so a search in that window misses the
     note. Raises TimeoutError on timeout. `path` is for the error message only.
     """
-    if not _UUID_RE.match(vault_id):
-        raise ValueError(f"Unsafe vault_id rejected: {vault_id!r}")
-    if not re.fullmatch(r"[A-Za-z0-9+/=]+", path_hmac_b64):
-        raise ValueError(f"Unsafe path_hmac rejected: {path_hmac_b64!r}")
+    _check_uuid("vault_id", vault_id)
+    _check_uuid("note_id", note_id)
 
     sql = (
         "SELECT count(*) FROM chunk_points c JOIN notes n ON n.id = c.note_id "
         f"WHERE n.vault_id = '{vault_id}' "
-        f"AND n.path_hmac = decode('{path_hmac_b64}', 'base64');"
+        f"AND n.id = '{note_id}';"
     )
     deadline = time.monotonic() + timeout
     while True:
@@ -257,7 +232,7 @@ def wait_for_chunks_committed(
         time.sleep(1)
     raise TimeoutError(
         f"chunk rows never committed for vault_id={vault_id} path={path!r} "
-        f"(path_hmac={path_hmac_b64}) within {timeout}s"
+        f"(note_id={note_id}) within {timeout}s"
     )
 
 

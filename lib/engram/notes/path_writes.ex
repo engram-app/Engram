@@ -25,8 +25,7 @@ defmodule Engram.Notes.PathWrites do
       (without it two racing creates at one path both insert: a NULL
       `path_hmac` never conflicts on `notes_path_live`), and L's shape relax
       dropped `notes_kind_shape_v4_check` (which refuses a NULL `path_hmac`).
-      `notes_name_unique_build` ships dark in L, so this stays off until an
-      owner turns that flag on.
+      `Engram.Release.NotesPathExpand` does both at boot, by default.
 
   Cost: an ETS read per write; one catalog statement per node a minute.
   """
