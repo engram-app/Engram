@@ -2402,6 +2402,9 @@ export function invalidateBillingState(qc: QueryClient) {
 		qc.invalidateQueries({ queryKey: ["billing", "status"] }),
 		qc.invalidateQueries({ queryKey: ["billing", "subscription"] }),
 		qc.invalidateQueries({ queryKey: ["billing", "transactions"] }),
+		// Previews are priced from the plan the user is leaving. Marked stale only:
+		// a refetch here would call Paddle for a panel that is about to close.
+		qc.invalidateQueries({ queryKey: ["billing", "plan-change"], refetchType: "none" }),
 		qc.invalidateQueries({ queryKey: ["capabilities"] }),
 	]);
 }
@@ -2432,7 +2435,6 @@ export function useResumeSubscription() {
 }
 
 export interface PlanChangePreview {
-	old_total: number;
 	new_total: number;
 	immediate_charge_or_credit: number;
 	next_billed_at: string;

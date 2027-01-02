@@ -31,6 +31,7 @@ defmodule EngramWeb.Webhooks.PostHogForwarder do
   alias Engram.Billing.Subscription
   alias Engram.Feedback
   alias Engram.Logger.Metadata
+  alias Engram.Paddle.Amount
   alias Engram.Webhooks.Idempotency
   alias Engram.Workers.CancelReasonMarker
   alias Engram.Workers.PersonOriginSync
@@ -302,20 +303,21 @@ defmodule EngramWeb.Webhooks.PostHogForwarder do
   defp amount_bucket(totals, currency) do
     totals = totals || %{}
 
-    with raw when is_binary(raw) <- totals["grand_total"] || totals["total"],
-         {minor, ""} <- Integer.parse(raw) do
-      major = if currency in @zero_decimal, do: minor, else: div(minor, 100)
+    case Amount.parse(totals["grand_total"] || totals["total"]) do
+      {:ok, minor} ->
+        major = if currency in @zero_decimal, do: minor, else: div(minor, 100)
 
-      cond do
-        minor == 0 -> "0"
-        major < 10 -> "under_10"
-        major < 25 -> "10_25"
-        major < 50 -> "25_50"
-        major < 100 -> "50_100"
-        true -> "100_plus"
-      end
-    else
-      _ -> "unknown"
+        cond do
+          minor == 0 -> "0"
+          major < 10 -> "under_10"
+          major < 25 -> "10_25"
+          major < 50 -> "25_50"
+          major < 100 -> "50_100"
+          true -> "100_plus"
+        end
+
+      :error ->
+        "unknown"
     end
   end
 

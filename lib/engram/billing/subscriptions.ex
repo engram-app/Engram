@@ -18,6 +18,7 @@ defmodule Engram.Billing.Subscriptions do
   alias Engram.Billing
   alias Engram.Billing.Subscription
   alias Engram.Logger.Metadata
+  alias Engram.Paddle.Amount
   alias Engram.Paddle.Client
 
   require Logger
@@ -200,9 +201,13 @@ defmodule Engram.Billing.Subscriptions do
   @doc """
   Preview a plan change without committing.
 
-  Paddle proration mode is `prorated_immediately` — the inline panel renders
-  `old_total`, `new_total`, `immediate_charge_or_credit`, `next_billed_at`
-  for the user to confirm. Read-only on Paddle's side.
+  Paddle proration mode is `prorated_immediately`. Read-only on Paddle's side.
+
+  The preview is what the inline panel renders, in cents:
+  `immediate_charge_or_credit` (positive is charged to the card today, negative
+  is credited to the Paddle balance, 0 when the balance covers it), `new_total`
+  (the next bill) and `next_billed_at`. A Paddle reply without those amounts is
+  `:paddle_unavailable`, so the panel never shows a made-up amount.
 
   Returns `{:ok, preview}` or `{:error, :no_active_subscription | :paddle_unavailable}`.
   """
@@ -213,14 +218,57 @@ defmodule Engram.Billing.Subscriptions do
              | :paddle_unavailable
              | {:paddle_error, integer(), map()}}
   def preview_plan_change(user, new_price_id) when is_binary(new_price_id) do
-    with_active_sub(user, fn sub_id ->
-      Client.impl().preview_subscription_update(
-        sub_id,
-        [%{price_id: new_price_id, quantity: 1}],
-        proration_billing_mode: "prorated_immediately"
-      )
-    end)
+    result =
+      with_active_sub(user, fn sub_id ->
+        Client.impl().preview_subscription_update(
+          sub_id,
+          [%{price_id: new_price_id, quantity: 1}],
+          proration_billing_mode: "prorated_immediately"
+        )
+      end)
+
+    with {:ok, data} <- result, do: plan_change_preview(data)
   end
+
+  defp plan_change_preview(data) do
+    with %{
+           "next_billed_at" => next_billed_at,
+           "next_transaction" => next,
+           "immediate_transaction" => immediate
+         }
+         when is_binary(next_billed_at) <- data,
+         {:ok, new_total} <- total_cents(next, "grand_total"),
+         {:ok, today} <- due_today(immediate) do
+      {:ok,
+       %{
+         immediate_charge_or_credit: today,
+         new_total: new_total,
+         next_billed_at: next_billed_at
+       }}
+    else
+      # Never log the reply itself: it carries customer data.
+      _ ->
+        Logger.error("paddle_preview_unreadable", Metadata.with_category(:error, :billing))
+        {:error, :paddle_unavailable}
+    end
+  end
+
+  # `grand_total` is what the card pays after any balance is used. A downgrade
+  # has a `grand_total` of 0 and puts the difference in `credit_to_balance`.
+  # Paddle sends `null` when nothing is billed now.
+  defp due_today(nil), do: {:ok, 0}
+
+  defp due_today(transaction) do
+    with {:ok, charged} <- total_cents(transaction, "grand_total"),
+         {:ok, credited} <- total_cents(transaction, "credit_to_balance") do
+      {:ok, charged - credited}
+    end
+  end
+
+  defp total_cents(%{"details" => %{"totals" => %{} = totals}}, key),
+    do: Amount.parse(totals[key])
+
+  defp total_cents(_transaction, _key), do: :error
 
   @doc """
   Commit a plan change.
