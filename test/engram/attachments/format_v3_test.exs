@@ -169,7 +169,10 @@ defmodule Engram.Attachments.FormatV3Test do
         refute log =~ secret
       end
 
-      for n <- [a, b, a + 1, b - 1, att.sealed_size], do: refute(log =~ Integer.to_string(n))
+      # The logged attachment id is random hex, which can hold any 4-digit length.
+      assert log =~ att.id
+      text = String.replace(log, att.id, "")
+      for n <- [a, b, a + 1, b - 1, att.sealed_size], do: refute(text =~ Integer.to_string(n))
     end
 
     test "a format-4 row fails closed on read", %{user: user, vault: vault} do
