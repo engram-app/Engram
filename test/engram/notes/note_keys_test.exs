@@ -70,10 +70,9 @@ defmodule Engram.Notes.NoteKeysTest do
     assert p =~ "notes_path_live", p
 
     {_, p} =
-      plan.(fn -> Notes.create_folder_marker(u, v, "Marked") end, ~r/"folder_id" (= ANY|=)/)
+      plan.(fn -> Notes.delete_folder_marker(u, v, "Marked") end, ~r/"folder_id" (= ANY|=)/)
 
-    # Tombstoned markers too (an undelete), so the non-partial folder index.
-    assert p =~ "notes_folder", p
+    assert p =~ ~r/notes_(user_vault_)?folder/, p
 
     assert_shared_plans!(u, v, target, plan)
   end

@@ -141,9 +141,8 @@ defmodule Engram.Notes.NoteSplitTest do
     assert row(note.id)["b_head"] == nil
   end
 
-  test "a folder marker gets keys and no body", %{user: u, vault: v} = ctx do
-    :ok = Engram.Fixtures.marker_rows(ctx)
-    {:ok, _} = Notes.create_folder_marker(u, v, "Marked")
+  test "a folder marker gets keys and no body", %{user: u, vault: v} do
+    Engram.Fixtures.insert_marker!(u, v, "Marked")
 
     %{rows: [[is_folder, has_body]]} =
       Repo.query!(

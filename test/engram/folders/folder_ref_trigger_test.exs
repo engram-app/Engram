@@ -78,7 +78,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
     @tag :mid_upgrade_shape
     test "a folder marker row is not given a reference", %{user: u, vault: v, fk: fk} do
       folder!(u, v, Rows.name_hmac(fk, "Dir"))
-      {:ok, marker} = Notes.create_folder_marker(u, v, "Dir")
+      marker = Engram.Fixtures.insert_marker!(u, v, "Dir")
 
       assert folder_ref(marker.id) == nil
     end

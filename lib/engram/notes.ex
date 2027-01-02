@@ -68,7 +68,6 @@ defmodule Engram.Notes do
   }
 
   alias Engram.Folders.Drift
-  alias Engram.Folders.MarkerStop
   alias Engram.Folders.Rows
   alias Engram.Folders.WalkSql
   alias Engram.Pager
@@ -593,40 +592,29 @@ defmodule Engram.Notes do
   defp folder_ref_for(refs, _user, _vault_id, folder), do: Map.fetch!(refs, folder)
 
   @doc """
-  Creates an explicit empty-folder marker row (kind="folder").
+  Makes `folder` explicit: a folder that exists while empty. Its `folders`
+  row alone carries that (`Rows.make_explicit/4`); no `kind = 'folder'` marker
+  row is written, here or anywhere.
 
   The folder goes through `PathSanitizer.sanitize/1` first (traversal,
   absolute, null-byte, encoded-dot segments rewritten, as for note paths);
   one that sanitizes to "" is rejected as root.
 
-  Idempotent: if a marker for this folder_hmac already exists, it is
-  returned. A soft-deleted marker is undeleted in place (preserves id /
-  the AAD-bound envelope). Rejects root folder ("") — root is implicit
-  whenever any note exists at the top level.
-
-  The encrypted folder name lives in `folder_ciphertext` / `folder_nonce`
-  using the same row-id-bound AAD anchor existing notes already use
-  (`Crypto.row_aad(:notes, :folder, id, dek_version)`). No new crypto surface.
+  Idempotent: `%{id, folder}`, the row's id, whether or not this call made it
+  explicit. Rejects root folder (""): root is implicit whenever any note
+  exists at the top level.
   """
   @spec create_folder_marker(map(), map(), String.t()) ::
-          {:ok, Note.t() | %{id: Ecto.UUID.t(), folder: String.t()}} | {:error, term()}
+          {:ok, %{id: Ecto.UUID.t(), folder: String.t()}} | {:error, term()}
   def create_folder_marker(user, vault, folder) when is_binary(folder) do
-    # Every marker write (REST, MCP, batch, materialization) lands here, so
-    # this is the one guard: same rewrite notes get, never stored as given.
+    # Every single create (REST, MCP, materialization) lands here, so this is
+    # the one guard: same rewrite notes get, never stored as given.
     case PathSanitizer.sanitize(folder) do
       "" -> {:error, :root_folder_not_marker}
-      folder -> do_create_folder_marker(user, vault, folder)
+      folder -> create_explicit_folder(user, vault, folder)
     end
   end
 
-  defp do_create_folder_marker(user, vault, folder) do
-    if MarkerStop.on?(),
-      do: create_explicit_folder(user, vault, folder),
-      else: insert_folder_marker_row(user, vault, folder)
-  end
-
-  # Markers stopped (S6 step 4, phase 2): the folder row alone is explicit.
-  # `%{id, folder}`, the row's id, whether or not this call made it explicit.
   defp create_explicit_folder(user, vault, folder) do
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
       Repo.with_tenant(user.id, fn ->
@@ -634,30 +622,6 @@ defmodule Engram.Notes do
         %{^folder => id} = Rows.ids_by_path(user, vault.id, [folder])
         %{id: id, folder: folder}
       end)
-    end
-  end
-
-  # compat: the marker insert goes with the marker rows (S6 step 4, phase 3, #2523).
-  defp insert_folder_marker_row(user, vault, folder) do
-    with {:ok, user} <- Crypto.ensure_user_dek(user),
-         {:ok, filter_key} <- Crypto.dek_filter_key(user),
-         {:ok, dek} <- Crypto.get_dek(user) do
-      folder_hmac = Crypto.hmac_field(filter_key, folder)
-
-      # Repo.with_tenant wraps the fn return in {:ok, _} (transaction).
-      # Unwrap once so the public contract is {:ok, note} | {:error, _}.
-      case Repo.with_tenant(user.id, fn ->
-             with {:ok, marker} <-
-                    upsert_folder_marker(user, vault, dek, folder, folder_hmac, fn ->
-                      Engram.Vaults.next_seq!(vault.id)
-                    end) do
-               :ok = Rows.ensure_markers(user, vault.id, [{folder, marker.id}])
-               {:ok, marker}
-             end
-           end) do
-        {:ok, inner} -> inner
-        {:error, _} = err -> err
-      end
     end
   end
 
@@ -669,7 +633,6 @@ defmodule Engram.Notes do
   @spec max_batch_folders() :: 500
   def max_batch_folders, do: @max_batch_folders
 
-  # Rows per folder-marker `insert_all`: `Engram.Batch.insert_rows/0`.
   @doc """
   Batch `create_folder_marker/3`: one tenant transaction and at most one
   shared `seq` for the whole batch. Each folder goes through
@@ -679,7 +642,7 @@ defmodule Engram.Notes do
   Returns `{:ok, %{folders: entries, rejected: inputs}}`: one entry per
   distinct input that names a folder, `%{input, name, created}` where `name`
   is the stored (sanitized) folder and `created` is true only when this call
-  inserted or undeleted the marker; `rejected` lists the inputs that sanitize
+  made the folder explicit; `rejected` lists the inputs that sanitize
   to the root (`..`, `""`). `{:error, :batch_too_large}` above
   #{@max_batch_folders} entries, or the first per-folder error (the whole
   batch rolls back).
@@ -738,169 +701,9 @@ defmodule Engram.Notes do
   defp upsert_folder_batch(_user, _vault, [], _cap), do: {:ok, {%{}, []}}
 
   defp upsert_folder_batch(user, vault, names, cap) do
-    if MarkerStop.on?() do
-      explicit_folder_batch(user, vault, names, cap)
-    else
-      # No cap: only a self-host that skipped releases still writes markers.
-      with {:ok, created} <- upsert_marker_batch(user, vault, names), do: {:ok, {created, []}}
-    end
-  end
-
-  defp explicit_folder_batch(user, vault, names, cap) do
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
       Repo.with_tenant(user.id, fn -> Rows.make_explicit(user, vault.id, names, cap) end)
     end
-  end
-
-  # compat: goes with the marker rows (S6 step 4, phase 3, #2523).
-  defp upsert_marker_batch(user, vault, names) do
-    with {:ok, user} <- Crypto.ensure_user_dek(user),
-         {:ok, filter_key} <- Crypto.dek_filter_key(user),
-         {:ok, dek} <- Crypto.get_dek(user) do
-      Repo.with_tenant(user.id, fn ->
-        # One seq for the batch, taken lazily: the seq feed keys on (seq, id),
-        # so ties are safe, and the vault row is locked at most once. It is
-        # taken by the first write's seq_fun, right BEFORE that write, never
-        # after one: every note writer locks the vault row before a note row,
-        # and reversing that deadlocks (40P01). An all-existing batch takes
-        # no lock at all.
-        seq_key = {__MODULE__, :folder_batch_seq, make_ref()}
-
-        seq_fun = fn ->
-          Process.get(seq_key) ||
-            tap(Engram.Vaults.next_seq!(vault.id), &Process.put(seq_key, &1))
-        end
-
-        try do
-          markers = upsert_folder_markers(user, vault, dek, filter_key, names, seq_fun)
-          :ok = Rows.ensure_markers(user, vault.id, Enum.map(markers, &{&1.folder, &1.id}))
-          seq = Process.get(seq_key)
-
-          # A marker carrying this call's seq is one this call wrote; a live
-          # marker found as-is (or a raced insert's winner) carries an older one.
-          # Name => id, so the broadcast can name the rows it created.
-          for m <- markers, seq != nil and m.seq == seq, into: %{}, do: {m.folder, m.id}
-        after
-          Process.delete(seq_key)
-        end
-      end)
-    end
-  end
-
-  # Set-based `upsert_folder_marker/6`: a fixed handful of statements for the
-  # whole batch (find, undelete, insert, re-find) instead of ~3 round trips per
-  # folder. Returns hydrated markers in `folders` order. `seq_fun` is first
-  # called right before the first write, as the lock-ordering note on
-  # `upsert_folder_batch/3` requires. The batch is capped at
-  # #{@max_batch_folders}, so one insert_all stays far below Postgres'
-  # 65,535-parameter limit.
-  defp upsert_folder_markers(user, vault, dek, filter_key, folders, seq_fun) do
-    hmacs = Enum.map(folders, &Crypto.hmac_field(filter_key, &1))
-
-    # Map.new/2 keeps the LAST row per hmac, so sort live markers last and
-    # tombstones oldest-first: the live row wins, else the newest tombstone,
-    # the same pick as find_folder_marker/3 (#2121). Postgres row order is not
-    # an order, so the tombstones must be sorted, not just partitioned.
-    {live_rows, tombstones} =
-      user
-      |> folder_markers_by_hmac_query(vault, hmacs)
-      |> Repo.all()
-      |> Enum.split_with(&is_nil(&1.deleted_at))
-
-    existing =
-      Map.new(
-        Enum.sort_by(tombstones, & &1.deleted_at, DateTime) ++ live_rows,
-        &{&1.folder_hmac, &1}
-      )
-
-    dead_ids = for {_, %Note{deleted_at: %DateTime{}, id: id}} <- existing, do: id
-
-    revived =
-      if dead_ids == [] do
-        []
-      else
-        {_, rows} =
-          from(n in scoped(user, vault), where: n.id in ^dead_ids, select: n)
-          |> Repo.update_all(
-            set: [
-              deleted_at: nil,
-              delete_op_id: nil,
-              updated_at: DateTime.utc_now(),
-              seq: seq_fun.()
-            ]
-          )
-
-        rows
-      end
-
-    missing =
-      for {folder, hmac} <- Enum.zip(folders, hmacs), not Map.has_key?(existing, hmac) do
-        {folder, hmac}
-      end
-
-    inserted =
-      if missing == [] do
-        []
-      else
-        now = DateTime.utc_now()
-        seq = seq_fun.()
-
-        rows =
-          for {folder, hmac} <- missing do
-            id = mint_id()
-            {ct, nonce} = Envelope.encrypt(folder, dek, Crypto.aad_for_row(:notes, :folder, id))
-
-            %{
-              id: id,
-              kind: "folder",
-              user_id: user.id,
-              vault_id: vault.id,
-              version: 1,
-              dek_version: Crypto.row_version_aad_bound(),
-              mtime_at: FileTime.to_at!(DateTime.to_unix(now)),
-              folder_ciphertext: ct,
-              folder_nonce: nonce,
-              folder_hmac: hmac,
-              tags_hmac: [],
-              seq: seq,
-              created_at: now,
-              updated_at: now
-            }
-          end
-
-        # DO NOTHING (no conflict_target) for the same reason as
-        # `insert_folder_marker/6`: a concurrent create of the same folder must
-        # not abort the transaction. The re-find below collapses to the winner.
-        # Batched so the protocol bind cap does not depend on the caller's
-        # batch limit staying where it is today.
-        rows
-        |> Enum.chunk_every(Batch.insert_rows())
-        |> Enum.each(&Repo.insert_all(Note, &1, on_conflict: :nothing))
-
-        user
-        |> folder_markers_by_hmac_query(vault, Enum.map(missing, &elem(&1, 1)))
-        |> where([n], is_nil(n.deleted_at))
-        |> Repo.all()
-      end
-
-    live = for {_, %Note{deleted_at: nil} = m} <- existing, do: m
-    by_hmac = Map.new(live ++ revived ++ inserted, &{&1.folder_hmac, &1})
-
-    Enum.map(hmacs, fn hmac ->
-      case by_hmac do
-        %{^hmac => marker} ->
-          hydrate_folder_marker(marker, dek)
-
-        _ ->
-          Repo.rollback(
-            Ecto.Changeset.add_error(
-              Note.changeset(%Note{}, %{}),
-              :folder,
-              "insert raced and vanished"
-            )
-          )
-      end
-    end)
   end
 
   @doc """
@@ -929,33 +732,6 @@ defmodule Engram.Notes do
     )
   end
 
-  # Shared by the single and batch creates. `seq_fun` is only called when a
-  # row is written, so an idempotent single create on a live marker never
-  # takes the vault row lock.
-  defp upsert_folder_marker(user, vault, dek, folder, folder_hmac, seq_fun) do
-    case find_folder_marker(user, vault, folder_hmac) do
-      {:ok, %Note{deleted_at: nil} = existing} ->
-        {:ok, hydrate_folder_marker(existing, dek)}
-
-      {:ok, %Note{} = soft_deleted} ->
-        soft_deleted
-        |> Ecto.Changeset.change(
-          deleted_at: nil,
-          delete_op_id: nil,
-          updated_at: DateTime.utc_now()
-        )
-        |> Ecto.Changeset.put_change(:seq, seq_fun.())
-        |> Repo.update()
-        |> case do
-          {:ok, undeleted} -> {:ok, hydrate_folder_marker(undeleted, dek)}
-          {:error, _} = err -> err
-        end
-
-      :not_found ->
-        insert_folder_marker(user, vault, dek, folder, folder_hmac, seq_fun)
-    end
-  end
-
   # Folder marker rows have only folder_* ciphertext populated, so
   # Crypto.maybe_decrypt_note_fields/2 short-circuits (needs path or
   # content present). Decrypt the folder field directly here.
@@ -971,77 +747,14 @@ defmodule Engram.Notes do
     Envelope.decrypt(marker.folder_ciphertext, marker.folder_nonce, dek, folder_aad)
   end
 
-  # Tombstones included on purpose: upsert_folder_marker/6 revives one in
-  # place so the folder keeps its id. A name can hold one live marker plus any
-  # number of tombstones with the same hmac (the unique index covers live rows
-  # only, and a rename onto a deleted name moves the old marker in beside the
-  # name's tombstone), so take the live row, else the newest tombstone (#2121).
-  defp find_folder_marker(user, vault, folder_hmac) do
-    row =
-      Repo.one(
-        from(n in scoped(user, vault),
-          where: n.kind == "folder",
-          where: ^Keys.eq(:folder, folder_hmac),
-          where: ^Keys.kind_match(:folder),
-          order_by: [desc_nulls_first: n.deleted_at],
-          limit: 1
-        )
-      )
-
-    if row, do: {:ok, row}, else: :not_found
-  end
-
-  defp insert_folder_marker(user, vault, dek, folder, folder_hmac, seq_fun) do
-    marker_id = mint_id()
-    now = DateTime.utc_now()
-    folder_aad = Crypto.aad_for_row(:notes, :folder, marker_id)
-    {folder_ct, folder_nonce} = Envelope.encrypt(folder, dek, folder_aad)
-
-    attrs = %{
-      kind: "folder",
-      user_id: user.id,
-      vault_id: vault.id,
-      version: 1,
-      dek_version: Crypto.row_version_aad_bound(),
-      mtime: DateTime.to_unix(now) + 0.0,
-      folder_ciphertext: folder_ct,
-      folder_nonce: folder_nonce,
-      folder_hmac: folder_hmac
-    }
-
-    changeset =
-      %Note{id: marker_id}
-      |> Note.changeset(attrs)
-      |> Ecto.Changeset.put_change(:seq, seq_fun.())
-
-    # INSERT ... ON CONFLICT DO NOTHING on the folder-marker partial unique
-    # index. A concurrent create of the same folder races us: find_folder_marker
-    # saw :not_found, then this insert collides on `notes_user_vault_folder_marker`.
-    # A bare insert would raise a unique violation that aborts the WHOLE enclosing
-    # Repo.with_tenant transaction — its trailing role-reset query then 25P02s and
-    # the caller 500s. ON CONFLICT DO NOTHING no-ops the loser's insert at the SQL
-    # level instead, leaving the transaction healthy. Folder creation is
-    # idempotent, so we collapse to whichever live marker now occupies the path
-    # (ours if we won, the winner's otherwise). The index is partial
-    # (WHERE deleted_at IS NULL), so the occupant is always a LIVE marker; match
-    # deleted_at: nil explicitly to stay correct even if find_folder_marker (no
-    # deleted_at filter) ever returns a tombstone. No conflict_target — the only
-    # unique index a kind="folder" row can violate is notes_user_vault_folder_marker;
-    # a bare DO NOTHING (as the insert_all sites elsewhere do) sidesteps the
-    # partial-index conflict_target fragment-matching footgun.
-    case Repo.insert(changeset, on_conflict: :nothing) do
-      {:ok, _} ->
-        case find_folder_marker(user, vault, folder_hmac) do
-          {:ok, %Note{deleted_at: nil} = marker} ->
-            {:ok, hydrate_folder_marker(marker, dek)}
-
-          _ ->
-            {:error, Ecto.Changeset.add_error(changeset, :folder, "insert raced and vanished")}
-        end
-
-      {:error, changeset} ->
-        {:error, changeset}
-    end
+  # The live marker an older release wrote for the folder, if any. At most one:
+  # the unique index covers live rows.
+  defp live_folder_marker(user, vault, folder_hmac) do
+    user
+    |> folder_markers_by_hmac_query(vault, [folder_hmac])
+    |> where([n], is_nil(n.deleted_at))
+    |> limit(1)
+    |> Repo.one()
   end
 
   @doc """
@@ -1062,8 +775,8 @@ defmodule Engram.Notes do
       # Repo.with_tenant wraps the fn return in {:ok, _} (transaction).
       # Unwrap once so the public contract is {:ok, :deleted | :not_found} | {:error, _}.
       case Repo.with_tenant(user.id, fn ->
-             case find_folder_marker(user, vault, folder_hmac) do
-               {:ok, %Note{deleted_at: nil} = marker} ->
+             case live_folder_marker(user, vault, folder_hmac) do
+               %Note{} = marker ->
                  marker
                  |> Ecto.Changeset.change(deleted_at: DateTime.utc_now())
                  |> Ecto.Changeset.put_change(:seq, Engram.Vaults.next_seq!(vault.id))
@@ -1079,10 +792,9 @@ defmodule Engram.Notes do
                      err
                  end
 
-               # No live marker: a row left explicit without one (before the
-               # explicit-flag reconcile, or once markers stop) is still
-               # listed, so the delete clears it (S6 step 4, #2639 review H1).
-               _no_live_marker ->
+               # No marker, as every folder made since they stopped: the row
+               # alone is listed, so the delete clears it.
+               nil ->
                  if Rows.clear_explicit(user, vault.id, folder),
                    do: {:ok, :deleted},
                    else: {:ok, :not_found}
@@ -9127,23 +8839,28 @@ defmodule Engram.Notes do
   Raw rows for the explicit folders of `vault` (an empty folder a user or
   plugin created, as opposed to one derived from note paths): the live
   `folders` rows flagged `explicit` (`Engram.Folders.Rows.explicit_rows/3`)
-  once `Rows.explicit_reads?/0`, else the `kind = 'folder'` marker rows.
-  MUST run inside the caller's `Repo.with_tenant/2`; pair with
-  `decrypt_explicit_folder_rows/2` outside it (#1211).
+  and, until `Rows.explicit_reads?/0`, the `kind = 'folder'` marker rows an
+  older release left, which may not have their flag yet. MUST run inside the
+  caller's `Repo.with_tenant/2`; pair with `decrypt_explicit_folder_rows/2`
+  outside it (#1211).
   """
   @spec raw_explicit_folder_rows(map(), map()) ::
-          {:folders, {[Ecto.UUID.t()], [map()]}} | {:markers, [Note.t()]}
+          {:folders, {[Ecto.UUID.t()], [map()]}}
+          | {:unflagged, {[Ecto.UUID.t()], [map()]}, [Note.t()]}
   def raw_explicit_folder_rows(user, vault) do
-    # compat: the marker read serves a self-host whose FolderTable ledger is
-    # still open; it goes with the marker rows (S6 step 4, phase 3, #2523).
+    rows = Rows.explicit_rows(user.id, vault.id)
+
+    # compat: a self-host whose FolderTable ledger is still open. An empty
+    # folder missing here is one the plugin may trash on disk.
     if Rows.explicit_reads?(),
-      do: {:folders, Rows.explicit_rows(user.id, vault.id)},
-      else: {:markers, raw_folder_marker_rows(user, vault)}
+      do: {:folders, rows},
+      else: {:unflagged, rows, raw_folder_marker_rows(user, vault)}
   end
 
   @doc "`[%{id, folder}]` from `raw_explicit_folder_rows/2`. Pure: no DB access."
   @spec decrypt_explicit_folder_rows(
-          {:folders, {[Ecto.UUID.t()], [map()]}} | {:markers, [Note.t()]},
+          {:folders, {[Ecto.UUID.t()], [map()]}}
+          | {:unflagged, {[Ecto.UUID.t()], [map()]}, [Note.t()]},
           binary()
         ) :: [%{id: Ecto.UUID.t(), folder: String.t()}]
   def decrypt_explicit_folder_rows({:folders, {ids, rows}}, dek) do
@@ -9154,8 +8871,23 @@ defmodule Engram.Notes do
     for {id, path} <- paths, do: %{id: id, folder: path}
   end
 
-  def decrypt_explicit_folder_rows({:markers, markers}, dek),
-    do: Enum.map(markers, &(&1 |> hydrate_folder_marker(dek) |> Map.take([:id, :folder])))
+  def decrypt_explicit_folder_rows({:unflagged, rows, markers}, dek) do
+    explicit = decrypt_explicit_folder_rows({:folders, rows}, dek)
+
+    with_markers(
+      explicit,
+      Enum.map(markers, &(&1 |> hydrate_folder_marker(dek) |> Map.take([:id, :folder])))
+    )
+  end
+
+  # `explicit` plus the markers of folders not in it: a folder whose row has
+  # the flag is listed once, under the row's id.
+  defp with_markers(explicit, []), do: explicit
+
+  defp with_markers(explicit, markers) do
+    listed = MapSet.new(explicit, & &1.folder)
+    explicit ++ Enum.reject(markers, &MapSet.member?(listed, &1.folder))
+  end
 
   # A row whose name or ancestor chain will not open is left out, as the
   # folder counts leave it out; say so (a count, no ids or names), since an
@@ -9169,29 +8901,10 @@ defmodule Engram.Notes do
     )
   end
 
-  @doc """
-  Returns hydrated folder marker rows (kind="folder", non-deleted) for the
-  user/vault, with `.folder` decrypted. Structs are sparsely loaded — only
-  `.id`, `.folder` and `.folder_hmac` are populated (plus the decrypt
-  inputs); callers needing other columns must fetch the row themselves. Used by
-  Materialization, a marker WRITER, to compute the existing-marker set.
-  Listings read `raw_explicit_folder_rows/2` instead.
-  """
-  @spec list_folder_markers(map(), map()) :: [Note.t()]
-  def list_folder_markers(user, vault) do
-    user = user |> Crypto.ensure_user_dek() |> Crypto.unwrap_key!()
-    dek = Crypto.dek!(user)
-    markers = Repo.with_tenant!(user.id, fn -> raw_folder_marker_rows(user, vault) end)
-    decrypt_folder_marker_rows(markers, dek)
-  end
-
-  @doc """
-  Raw rows for `list_folder_markers/2`. MUST run inside the caller's
-  `Repo.with_tenant/2` — pair with `decrypt_folder_marker_rows/2`, which
-  does the decrypt work OUTSIDE any transaction (#1211).
-  """
-  @spec raw_folder_marker_rows(map(), map()) :: [Note.t()]
-  def raw_folder_marker_rows(user, vault) do
+  # The vault's live folder markers, encrypted; `hydrate_folder_marker/2`
+  # opens one, OUTSIDE any transaction (#1211). Runs inside the caller's
+  # `Repo.with_tenant/2`.
+  defp raw_folder_marker_rows(user, vault) do
     # Callers only consume `.id` + `.folder` (hydrated below) — project
     # just the decrypt inputs instead of full rows so a marker-heavy
     # vault doesn't pay for ~20 unused columns per row.
@@ -9207,12 +8920,6 @@ defmodule Engram.Notes do
         }
       )
     )
-  end
-
-  @doc "Decrypts `raw_folder_marker_rows/2`'s rows. Pure — no DB access."
-  @spec decrypt_folder_marker_rows([Note.t()], binary()) :: [Note.t()]
-  def decrypt_folder_marker_rows(markers, dek) do
-    Enum.map(markers, &hydrate_folder_marker(&1, dek))
   end
 
   @doc """
@@ -9508,13 +9215,11 @@ defmodule Engram.Notes do
     #    live), which name those references (a folder's name is one segment,
     #    so a path is assembled from its ancestors). `explicit:` marks the
     #    explicit folders, listed even while empty;
-    #  * until `Rows.explicit_reads?/0`, the folder markers' envelopes (leg 3)
-    #    say which folders are explicit instead.
+    #  * until `Rows.explicit_reads?/0`, the folder markers' envelopes too
+    #    (leg 3): one may name an empty folder whose row has no flag yet.
     # The root is the NULL group minus the drift: the same rows as the root
     # page of `list_notes_in_folder_page/4`.
-    explicit_rows? = Rows.explicit_reads?()
     drift = drift_query(user, vault)
-    # compat: goes with the marker rows (S6 step 4, phase 3, #2523).
     markers = drift_select(from(n in scoped_live(user, vault), where: n.kind == "folder"), 3, 0)
 
     # The order is `notes_folder_ref_live_id`'s own, so that index needs no
@@ -9564,7 +9269,7 @@ defmodule Engram.Notes do
       )
 
     by_leg =
-      if(explicit_rows?, do: drift, else: union_all(drift, ^markers))
+      if(Rows.explicit_reads?(), do: drift, else: union_all(drift, ^markers))
       |> union_all(^groups)
       |> union_all(^folders)
       # Unnamed: a generic plan costs an average tenant and reads leg 5 on
@@ -9597,7 +9302,7 @@ defmodule Engram.Notes do
           chain: live?,
           # The root row is no folder a listing shows (`Rows.live_rows/2`).
           live: live? and f.id != root_id,
-          explicit: live? and explicit_rows? and f.explicit
+          explicit: live? and f.explicit
         }
 
         {[%{folder_row: row} | rows], if(live?, do: MapSet.put(live, f.id), else: live)}
@@ -9665,7 +9370,7 @@ defmodule Engram.Notes do
     refs = Enum.map(explicit_ids, &%{ref: &1, count: 0})
     {counts, markers} = folder_counts(refs ++ rows, path_of, dek)
 
-    %{tree: tree, counts: counts, explicit: explicit ++ markers}
+    %{tree: tree, counts: counts, explicit: with_markers(explicit, markers)}
   end
 
   # `{counts, the marker rows' [%{id, folder}]}`. A reference the tree does not
@@ -10041,11 +9746,10 @@ defmodule Engram.Notes do
 
   # `%{id => path}` for the explicit folders among `uuids` (cast ids): the
   # id a listing hands out (`raw_explicit_folder_rows/2`). A live explicit
-  # folder row once `Rows.explicit_reads?/0`; else, or for an id no such row
-  # has, a live folder marker of that id (an id the previous release listed:
-  # a marker made after its folder's row keeps its own id, the row its own).
-  # An id that is neither is absent. Two primary-key reads plus the chain
-  # walk, O(ids x depth).
+  # folder row, or for an id no such row has, a live folder marker of that id
+  # (an older release listed it: a marker made after its folder's row keeps its
+  # own id, the row its own). An id that is neither is absent. Two primary-key
+  # reads plus the chain walk, O(ids x depth).
   defp explicit_folder_paths(_user, _vault, [], _dek), do: %{}
 
   defp explicit_folder_paths(user, vault, uuids, dek) do
@@ -10053,12 +9757,7 @@ defmodule Engram.Notes do
 
     {{found, rows}, markers} =
       Repo.with_tenant!(user.id, fn ->
-        by_row =
-          if Rows.explicit_reads?(),
-            do: Rows.explicit_rows(user.id, vault.id, uuids),
-            else: {[], []}
-
-        # compat: the marker-id read goes with the marker rows (S6 step 4, phase 3, #2523).
+        by_row = Rows.explicit_rows(user.id, vault.id, uuids)
         {by_row, folder_markers_by_id(user, vault, uuids -- elem(by_row, 0))}
       end)
 
@@ -10977,7 +10676,7 @@ defmodule Engram.Notes do
   # The live folder markers a cascade must see, in one read on
   # `notes_user_vault_folder_marker` (the vault's markers, not its notes): those
   # at the subtree rows' current path hashes, plus those whose own row (a
-  # marker's row keeps its UUID, `Rows.ensure_markers/3`) is not live, which
+  # marker's row keeps its UUID, as `FolderTable` makes it) is not live, which
   # nothing else finds. That also returns a marker made on an existing row (its
   # id names none): a superset, which the caller's final path filter cuts to the
   # target's. No folder path hash read (S6 step 3, release J). One probe

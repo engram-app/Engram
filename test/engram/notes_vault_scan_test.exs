@@ -130,7 +130,7 @@ defmodule Engram.NotesVaultScanTest do
       put!(u, v, "root.md", "r")
       put!(u, v, "Live/gone.md", "g")
       :ok = Notes.delete_note(u, v, "Live/gone.md")
-      {:ok, _} = Notes.create_folder_markers(u, v, ["Empty"])
+      Engram.Fixtures.insert_markers!(u, v, ["Empty"])
 
       dead = Engram.FolderRows.ref("notes", d1.id)
       other_dead = Engram.FolderRows.insert!(u, v, :crypto.strong_rand_bytes(32))

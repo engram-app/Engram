@@ -409,7 +409,7 @@ defmodule Engram.DataMigrations.NoteNameTest do
     note!(u, v, "T/old.md")
     {:ok, _} = Notes.rename_note(u, v, "T/old.md", "T/new.md")
     :deleted = Notes.delete_note_reporting(u, v, "T/trashed.md")
-    {:ok, marker} = Notes.create_folder_marker(u, v, "Empty/Deep")
+    marker = Engram.Fixtures.insert_marker!(u, v, "Empty/Deep")
     n_minus_1_insert!()
 
     assert {:done, _} = run_chain()

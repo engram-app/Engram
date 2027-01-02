@@ -82,12 +82,11 @@ defmodule Engram.NotesBroadcastSeqTest do
     assert next_event("delete", "b.md")["seq"] == row_seq(b.id)
   end
 
-  # A self-host before its folder ledger closes: an empty folder is a marker
-  # row with its own event. On prod it is no note row and sends none.
-  test "a deleted marker row's event carries its seq", %{user: user, vault: vault} = ctx do
-    :ok = Engram.Fixtures.marker_rows(ctx)
+  # An empty folder an older release made is a marker row with its own event.
+  # One made since is no note row and sends none.
+  test "a deleted marker row's event carries its seq", %{user: user, vault: vault} do
     a = put_note(user, vault, "Docs/a.md")
-    {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs/Empty"])
+    Engram.Fixtures.insert_markers!(user, vault, ["Docs/Empty"])
     drain()
 
     {:ok, _} = Folders.delete(user, vault, "Docs", recursive: true)

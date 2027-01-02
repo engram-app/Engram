@@ -243,11 +243,10 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
       end
     end
 
-    test "a tombstone and a folder marker may hold NULL", %{user: u, vault: v} = ctx do
-      :ok = Engram.Fixtures.marker_rows(ctx)
+    test "a tombstone and a folder marker may hold NULL", %{user: u, vault: v} do
       note = note!(u, v, "A/dead.md")
       :ok = Notes.delete_note(u, v, "A/dead.md")
-      {:ok, marker} = Notes.create_folder_marker(u, v, "Marked")
+      marker = Engram.Fixtures.insert_marker!(u, v, "Marked")
 
       %{num_rows: 2} =
         Repo.query!(

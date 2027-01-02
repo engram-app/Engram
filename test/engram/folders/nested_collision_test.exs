@@ -21,8 +21,7 @@ defmodule Engram.Folders.NestedCollisionTest do
     %{user: user}
   end
 
-  defp markers(u, v),
-    do: u |> Notes.list_folder_markers(v) |> Enum.map(& &1.folder) |> Enum.sort()
+  defp markers(u, v), do: Engram.Fixtures.live_markers(u, v)
 
   defp note!(u, v, path) do
     {:ok, _} = Notes.upsert_note(u, v, %{"path" => path, "content" => "# #{path}"}, actor: "api")
@@ -31,7 +30,7 @@ defmodule Engram.Folders.NestedCollisionTest do
   defp live?(u, v, path), do: match?({:ok, _}, Notes.get_note(u, v, path))
 
   defp merge_case(u, v) do
-    {:ok, _} = Folders.create_markers(u, v, ["S/sub", "D/sub"])
+    Engram.Fixtures.insert_markers!(u, v, ["S/sub", "D/sub"])
     note!(u, v, "S/sub/n.md")
   end
 
@@ -82,7 +81,7 @@ defmodule Engram.Folders.NestedCollisionTest do
 
     @tag :mid_upgrade_shape
     test "REST batch-move", %{conn: conn, user: u, vault: v} do
-      {:ok, %{folders: [s | _]}} = Notes.create_folder_markers(u, v, ["S", "S/sub", "Dst/S/sub"])
+      [s | _] = Engram.Fixtures.insert_markers!(u, v, ["S", "S/sub", "Dst/S/sub"])
       note!(u, v, "S/sub/n.md")
 
       conn

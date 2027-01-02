@@ -1311,14 +1311,11 @@ defmodule Engram.Fixtures do
 
   @doc """
   `setup {Engram.Fixtures, :mid_upgrade_shape}` for a suite about the shape a
-  self-host is on before release P: stored paths (`keyed_paths!/0`) and folder
-  marker rows. For a suite wholly about that shape. One that has tests prod's
+  self-host is on before release P: stored paths (`keyed_paths!/0`). Its folder
+  marker rows come from `insert_marker!/4`. For a suite wholly about that shape. One that has tests prod's
   shape can run too takes `shape_by_tag/1`, so those run as prod does.
   """
-  def mid_upgrade_shape(context) do
-    :ok = keyed_paths!()
-    marker_rows(context)
-  end
+  def mid_upgrade_shape(_context), do: keyed_paths!()
 
   @doc """
   `setup {Engram.Fixtures, :shape_by_tag}`: `mid_upgrade_shape/1` for the
@@ -1329,12 +1326,64 @@ defmodule Engram.Fixtures do
   def shape_by_tag(_context), do: :ok
 
   @doc """
-  `setup {Engram.Fixtures, :marker_rows}` for a test about the `kind =
-  'folder'` rows a self-host still writes until its `folder_table` ledger
-  closes (`Engram.Folders.MarkerStop`). No DDL, so async suites may use it.
+  A live folder marker (`kind = 'folder'`) as an older release wrote it: the
+  note row, and its explicit folder row, which keeps the marker's id.
+  `flagged: false` leaves the folder row out: a marker the `folder_table`
+  ledger has not reached. No code writes one now; a self-host still holds them.
   """
-  def marker_rows(_context),
-    do: Engram.ServiceConfig.put_override(:folder_marker_stop, false)
+  def insert_marker!(user, vault, folder, opts \\ []) do
+    user = with_dek(user)
+    {:ok, dek} = Crypto.get_dek(user)
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    id = Engram.Notes.mint_id()
+    {ct, nonce} = Envelope.encrypt(folder, dek, Crypto.aad_for_row(:notes, :folder, id))
+
+    {:ok, marker} =
+      Repo.with_tenant(user.id, fn ->
+        marker =
+          %Note{id: id}
+          |> Note.changeset(%{
+            kind: "folder",
+            user_id: user.id,
+            vault_id: vault.id,
+            version: 1,
+            dek_version: Crypto.row_version_aad_bound(),
+            mtime: System.os_time(:second) + 0.0,
+            folder_ciphertext: ct,
+            folder_nonce: nonce,
+            folder_hmac: Crypto.hmac_field(filter_key, folder)
+          })
+          |> Ecto.Changeset.put_change(:seq, Engram.Vaults.next_seq!(vault.id))
+          |> Repo.insert!()
+
+        if Keyword.get(opts, :flagged, true),
+          do: Engram.Folders.Rows.ensure!(user, vault.id, folder, explicit: id)
+
+        marker
+      end)
+
+    %{marker | folder: folder}
+  end
+
+  @doc "`insert_marker!/3` for each of `folders`, in order."
+  def insert_markers!(user, vault, folders),
+    do: Enum.map(folders, &insert_marker!(user, vault, &1))
+
+  @doc "The paths of the vault's live folder markers, sorted."
+  def live_markers(user, vault) do
+    {:ok, dek} = Crypto.get_dek(user)
+
+    from(n in Note,
+      where: n.vault_id == ^vault.id and n.kind == "folder" and is_nil(n.deleted_at)
+    )
+    |> Repo.all(skip_tenant_check: true)
+    |> Enum.map(fn m ->
+      aad = Crypto.row_aad(:notes, :folder, m.id, m.dek_version)
+      {:ok, folder} = Envelope.decrypt(m.folder_ciphertext, m.folder_nonce, dek, aad)
+      folder
+    end)
+    |> Enum.sort()
+  end
 
   @doc """
   `setup {Engram.Fixtures, :cached_write_gates}` for a suite that counts
