@@ -1,22 +1,15 @@
 import { Sparkles } from "lucide-react";
 import { Children, type ReactNode } from "react";
 import { useT } from "@/i18n/locale-provider";
-import { msg } from "@/i18n/msg";
-import type { MsgKey } from "@/i18n/ui-text";
 import { intlLocale } from "@/lib/intl-locale";
 import { cn } from "@/lib/utils";
 import type { BillingStatus } from "../api/queries";
 import { statusLabel } from "./format";
-
-const TIER_LABELS: Record<BillingStatus["tier"], MsgKey> = {
-	free: msg("Free"),
-	starter: msg("Starter"),
-	pro: msg("Pro"),
-};
+import { PLAN_TIERS, TIER_NAMES } from "./tiers";
 
 // Paid tiers get the flashier pill — gradient, ring, sparkle.
 // Free stays muted.
-const FLASHY_TIERS: BillingStatus["tier"][] = ["starter", "pro"];
+const FLASHY_TIERS: readonly BillingStatus["tier"][] = PLAN_TIERS;
 
 export default function CurrentPlanCard({
 	billing,
@@ -53,7 +46,7 @@ export default function CurrentPlanCard({
 					)}
 				>
 					{FLASHY_TIERS.includes(billing.tier) && <Sparkles aria-hidden className="size-3.5" />}
-					{t(TIER_LABELS[billing.tier])}
+					{t(TIER_NAMES[billing.tier])}
 				</span>
 			</header>
 

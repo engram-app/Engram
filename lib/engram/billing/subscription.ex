@@ -37,7 +37,7 @@ defmodule Engram.Billing.Subscription do
       :last_event_occurred_at
     ])
     |> validate_required([:user_id, :paddle_customer_id, :tier, :status])
-    |> validate_inclusion(:tier, ~w(free starter pro))
+    |> validate_inclusion(:tier, ["free" | Engram.Billing.LimitKeys.paid_tier_names()])
     |> validate_inclusion(:status, ~w(trialing active past_due paused canceled))
     |> foreign_key_constraint(:user_id)
     |> unique_constraint(:user_id)

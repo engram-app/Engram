@@ -173,7 +173,7 @@ describe("BillingPage — Paddle effect cleanup", () => {
 
 	// Mocks for the inline-checkout flow tests below. Returns the same shapes
 	// as the other tests; factored so the new tests stay short.
-	function mockBillingApi() {
+	function mockBillingApi(personal?: { monthly: string | null; annual: string | null }) {
 		get.mockImplementation(async (url: string) => {
 			if (url === "/billing/status") {
 				return {
@@ -189,6 +189,7 @@ describe("BillingPage — Paddle effect cleanup", () => {
 					client_token: "tok",
 					environment: "sandbox",
 					price_ids: {
+						...(personal && { personal }),
 						starter: { monthly: "p1", annual: "p2" },
 						pro: { monthly: "p3", annual: "p4" },
 					},
@@ -348,6 +349,29 @@ describe("BillingPage — Paddle effect cleanup", () => {
 		fireEvent.click(screen.getByRole("radio", { name: /monthly/iu }));
 		ctaHasNotice("Choose Starter", notice("month", "$7"));
 		ctaHasNotice("Choose Pro", notice("month", "$14"));
+	});
+
+	it("hides Personal until its Paddle price is configured", async () => {
+		mockBillingApi({ monthly: null, annual: null });
+		initializePaddleMock.mockImplementation(async () => ({ Checkout: { open: vi.fn() } }));
+		renderBilling({ inline: true });
+		await screen.findAllByRole("button", { name: "Choose Starter", hidden: true });
+		expect(screen.queryAllByText("Personal")).toHaveLength(0);
+	});
+
+	it("sells Personal at $3.75 a month and $37.50 a year", async () => {
+		mockBillingApi({ monthly: "pm", annual: "pa" });
+		const openMock = vi.fn();
+		initializePaddleMock.mockImplementation(async () => ({ Checkout: { open: openMock } }));
+		renderBilling({ inline: false });
+		const [card] = await screen.findAllByRole("button", { name: "Choose Personal", hidden: true });
+		expect(card!.closest("li")).toHaveTextContent("$37.50/yr");
+		await waitFor(() => expect(card).toBeEnabled());
+		fireEvent.click(screen.getByRole("radio", { name: /monthly/iu }));
+		expect(card!.closest("li")).toHaveTextContent("$3.75/mo");
+		fireEvent.click(card!);
+		await waitFor(() => expect(openMock).toHaveBeenCalled());
+		expect(openMock.mock.calls[0]![0].items).toEqual([{ priceId: "pm", quantity: 1 }]);
 	});
 
 	// Paddle: an inline frame shows no items, totals or recurring terms, so the

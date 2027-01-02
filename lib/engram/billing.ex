@@ -316,7 +316,7 @@ defmodule Engram.Billing do
   else the catalog default. nil means no ceiling. For reports over many users
   that read the overrides in one query instead of one lookup per user.
   """
-  @spec tier_cap(:free | :starter | :pro, atom()) :: integer() | nil
+  @spec tier_cap(LimitKeys.tier(), atom()) :: integer() | nil
   def tier_cap(tier, key) do
     limit =
       case {enforced?(), env_override_lookup(tier, key)} do
@@ -456,27 +456,32 @@ defmodule Engram.Billing do
 
   @doc "True on an entitled paid plan. The one paid-plan rule; callers ask this."
   @spec paid?(Engram.Accounts.User.t()) :: boolean()
-  def paid?(%Engram.Accounts.User{} = user), do: tier(user) in [:starter, :pro]
+  def paid?(%Engram.Accounts.User{} = user), do: tier(user) != :free
 
   @doc """
-  Returns the user's effective tier as an atom in `[:free, :starter, :pro]`.
+  Returns the user's effective tier as an atom from `LimitKeys.tiers/0`.
 
   An `active`, `trialing`, or `past_due` paid subscription resolves to
-  `:starter` or `:pro` (see `@entitled_statuses` for the rationale — trials
+  its own plan (see `@entitled_statuses` for the rationale — trials
   and dunning grace both keep access). Everyone else — un-onboarded users,
   self-host, paused / canceled subscriptions — resolves to `:free`. Always
   returns an atom (never `nil`); the un-onboarded path is gated upstream by
   `RequireOnboarding` but a Free default keeps `effective_limit/2` and
   `default_for/2` total.
   """
-  @spec tier(Engram.Accounts.User.t()) :: :free | :starter | :pro
+  @spec tier(Engram.Accounts.User.t()) :: LimitKeys.tier()
   def tier(%Engram.Accounts.User{} = user) do
     case get_subscription(user) do
-      %Subscription{status: s, tier: "starter"} when s in @entitled_statuses -> :starter
-      %Subscription{status: s, tier: "pro"} when s in @entitled_statuses -> :pro
+      %Subscription{status: s, tier: tier} when s in @entitled_statuses -> paid_tier(tier)
       _ -> :free
     end
   end
+
+  for tier <- LimitKeys.paid_tiers() do
+    defp paid_tier(unquote(Atom.to_string(tier))), do: unquote(tier)
+  end
+
+  defp paid_tier(_other), do: :free
 
   @doc """
   Plan/limit snapshot the Obsidian plugin needs to pre-gate attachments and
@@ -559,12 +564,14 @@ defmodule Engram.Billing do
     %{tier: Atom.to_string(tier(user)), limits: limits, plan_limits: plan_limits()}
   end
 
-  # What each paid tier allows, so a client can say what an upgrade buys
+  # What each paid tier on sale here allows, so a client can say what an upgrade buys
   # before it refuses a file. Tier-wide (env override, else catalog default);
   # nil = no ceiling, or enforcement off.
   @upgrade_limit_keys [:max_file_bytes, :attachment_bytes_cap]
   defp plan_limits do
-    Map.new([:starter, :pro], fn tier ->
+    sold = for {tier, %{monthly: id}} <- price_ids(), is_binary(id), do: tier
+
+    Map.new(sold, fn tier ->
       {Atom.to_string(tier),
        Map.new(@upgrade_limit_keys, &{Atom.to_string(&1), tier_cap(tier, &1)})}
     end)
@@ -1964,7 +1971,7 @@ defmodule Engram.Billing do
   defp extract_user_id(data), do: CheckoutBinding.verify(data["custom_data"])
 
   @doc """
-  Resolve a tier (`:starter` | `:pro`) from a Paddle subscription data
+  Resolve a paid tier from a Paddle subscription data
   map. Returns `{:error, :unknown_price_id}` for unknown or missing
   prices (logged loudly via `Logger.error`) so the caller can decide what
   to do — typically: do NOT mutate the user's tier, and alert ops. This
@@ -1972,7 +1979,7 @@ defmodule Engram.Billing do
   price_id we don't recognize (e.g., a mis-configured env var).
   """
   @spec tier_from_subscription(map()) ::
-          {:ok, :starter | :pro} | {:error, :unknown_price_id}
+          {:ok, LimitKeys.paid_tier()} | {:error, :unknown_price_id}
   def tier_from_subscription(%{"items" => [%{"price" => %{"id" => price_id}} | _]}) do
     tier_from_price_id(price_id)
   end
@@ -1987,23 +1994,38 @@ defmodule Engram.Billing do
   end
 
   defp tier_from_price_id(price_id) do
-    cond do
-      price_id == Application.get_env(:engram, :paddle_starter_monthly_price_id) ->
-        {:ok, :starter}
-
-      price_id == Application.get_env(:engram, :paddle_starter_annual_price_id) ->
-        {:ok, :starter}
-
-      price_id == Application.get_env(:engram, :paddle_pro_monthly_price_id) ->
-        {:ok, :pro}
-
-      price_id == Application.get_env(:engram, :paddle_pro_annual_price_id) ->
-        {:ok, :pro}
-
-      true ->
+    Enum.find_value(price_ids(), fn {tier, ids} ->
+      if is_binary(price_id) and price_id in Map.values(ids), do: {:ok, tier}
+    end) ||
+      (
         log_unknown_price_id_once(price_id)
         {:error, :unknown_price_id}
-    end
+      )
+  end
+
+  @doc """
+  The Paddle price of each paid plan, as `%{tier => %{monthly: id, annual: id}}`.
+  The one map every reader uses. An id is nil where its env var is unset, and
+  clients do not offer that plan there.
+  """
+  @spec price_ids() :: %{
+          LimitKeys.paid_tier() => %{monthly: String.t() | nil, annual: String.t() | nil}
+        }
+  def price_ids do
+    %{
+      personal: %{
+        monthly: Application.get_env(:engram, :paddle_personal_monthly_price_id),
+        annual: Application.get_env(:engram, :paddle_personal_annual_price_id)
+      },
+      starter: %{
+        monthly: Application.get_env(:engram, :paddle_starter_monthly_price_id),
+        annual: Application.get_env(:engram, :paddle_starter_annual_price_id)
+      },
+      pro: %{
+        monthly: Application.get_env(:engram, :paddle_pro_monthly_price_id),
+        annual: Application.get_env(:engram, :paddle_pro_annual_price_id)
+      }
+    }
   end
 
   # Dedupe per-process. Reconciliation iterates every Paddle sub and

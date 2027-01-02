@@ -351,14 +351,16 @@ defmodule Engram.Mailer do
     I18n.date(l, DateTime.to_date(at)) <> Calendar.strftime(at, ", %H:%M UTC")
   end
 
+  @paid_tiers Engram.Billing.LimitKeys.paid_tier_names()
+
   @doc """
   Tells a user their paid plan ended because payment recovery ran out (the
   subscription went from past_due to paused or canceled). `tier` is the plan
-  they had ("starter" | "pro"). Voice per the workspace
+  they had (a `LimitKeys.paid_tier_names/0`). Voice per the workspace
   `docs/context/customer-email-voice.md`: plain, "we", no dates or error names.
   Paddle's own recovery emails came first; this one says what changed.
   """
-  def send_plan_ended(%User{email: email} = user, tier) when tier in ["starter", "pro"] do
+  def send_plan_ended(%User{email: email} = user, tier) when tier in @paid_tiers do
     l = I18n.locale_for(user)
     plan = String.capitalize(tier)
 

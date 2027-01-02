@@ -171,15 +171,10 @@ export default {
 		"Оплата не прошла. Пожалуйста, попробуйте еще раз.",
 	"Simulate failure": "Имитировать ошибку",
 	"Choose a Plan": "Выберите тарифный план",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Оба плана включают 14-дневную гарантию возврата денег.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Неограниченное количество хранилищ · 50 ГБ · поиск по всем хранилищам + API",
-	"Choose Pro": 'Выбрать тариф "Pro"',
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Платные планы включают 14-дневную гарантию возврата денег.",
 	"14-day money-back guarantee · cancel anytime":
 		"Гарантия возврата денег в течение 14 дней · отмена в любое время",
-	"10 vaults · 10 GB · unlimited AI": "10 хранилищ · 10 ГБ · неограниченное использование ИИ",
-	"Choose Starter": 'Выбрать тариф "Starter"',
 	"Choose Free": 'Выберите "Бесплатно"',
 	"Opening Paddle…": "Открытие Paddle…",
 	"Open Paddle billing portal": "Открыть платежный портал Paddle",
@@ -205,14 +200,11 @@ export default {
 	"Keep my subscription": "Сохранить подписку",
 	"Canceling…": "Отмена…",
 	"Cancel at period end": "Отмена в конце периода",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Вы будете пользоваться вашим планом {tier} до {date}, после чего он будет понижен до бесплатного.",
 	"Access ends on": "Доступ прекращается",
 	"Renews on": "Продление",
 	"Current Plan": "Текущий план",
-	Free: "Бесплатно",
 	"{count} days remaining in your free trial.": {
 		one: "До конца бесплатного пробного периода остался {count} день.",
 		few: "До конца бесплатного пробного периода осталось {count} дня.",
@@ -348,6 +340,7 @@ export default {
 	"Most popular": "Самый популярный",
 	"You're on this plan": "Вы используете этот тарифный план",
 	Popular: "Популярный",
+	Free: "Бесплатно",
 	"2,000 notes · 50 AI searches a day · 1 vault":
 		"2000 заметок · 50 запросов к ИИ в день · 1 хранилище",
 	"2,000 notes, all searchable": "2000 заметок, все доступны для поиска",
@@ -356,11 +349,23 @@ export default {
 	"1 vault": "1 хранилище",
 	"1 GB attachments": "1 ГБ вложений",
 	"2 devices": "2 устройства",
+	"Choose Personal": 'Выбрать тариф "Personal"',
+	"2 vaults · 3 GB · 400 tool calls a day":
+		"2 хранилища · 3 ГБ · 400 запросов к инструментам в день",
+	"5,000 notes": "5000 заметок",
+	"2 vaults": "2 хранилища",
+	"Unlimited devices": "Неограниченное количество устройств",
+	"3 GB attachments": "3 ГБ вложений",
+	"400 tool calls a day": "400 запросов к инструментам в день",
+	"Choose Starter": 'Выбрать тариф "Starter"',
+	"10 vaults · 10 GB · unlimited AI": "10 хранилищ · 10 ГБ · неограниченное использование ИИ",
 	"20,000 notes": "20000 заметок",
 	"10 vaults": "10 хранилищ",
-	"Unlimited devices": "Неограниченное количество устройств",
 	"10 GB attachments": "10 ГБ вложений",
 	"Unlimited AI searches": "Неограниченное количество поисков с использованием ИИ",
+	"Choose Pro": 'Выбрать тариф "Pro"',
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Неограниченное количество хранилищ · 50 ГБ · поиск по всем хранилищам + API",
 	"Unlimited vaults": "Неограниченное количество хранилищ",
 	"40,000 notes": "40000 заметок",
 	"50 GB attachments": "50 ГБ вложений",
@@ -402,6 +407,8 @@ export default {
 		'Используйте {action}, расположенную под разделом "Текущий тарифный план", чтобы отменить отмену.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Вы используете бесплатный пробный период. Paddle, наш платежный процессор, не позволяет изменять тарифный план во время пробного периода — ваш пробный период закончится {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Счетчик начинается снова с {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Вы достигли лимита в {cap} заметок. Добавление новых заметок прекращается до тех пор, пока вы не обновите подписку или не удалите некоторые заметки.",
@@ -1141,8 +1148,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Не удалось сохранить ваши ответы, попробуйте ещё раз.",
 	"Choose your plan": "Выберите свой тарифный план",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Платные планы включают 14-дневную гарантию возврата денег.",
 	"Continue with Free →": "Продолжить с бесплатным тарифом →",
 	"{summary} · upgrade anytime": "{summary} · можно обновить в любое время",
 	"Step {step} of {total}": "Шаг {step} из {total}",

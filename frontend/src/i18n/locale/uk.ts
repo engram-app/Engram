@@ -170,15 +170,10 @@ export default {
 		"Оплата не пройшла. Будь ласка, спробуйте ще раз.",
 	"Simulate failure": "Імітувати помилку",
 	"Choose a Plan": "Оберіть тарифний план",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Обидва плани передбачають 14-денну гарантію повернення коштів.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Необмежена кількість сховищ · 50 ГБ · пошук між сховищами + API",
-	"Choose Pro": "Оберіть Pro",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Платні плани передбачають 14-денну гарантію повернення коштів.",
 	"14-day money-back guarantee · cancel anytime":
 		"Гарантія повернення грошей протягом 14 днів · скасувати в будь-який час",
-	"10 vaults · 10 GB · unlimited AI": "10 сховищ · 10 ГБ · необмежений доступ до ШІ",
-	"Choose Starter": "Оберіть Starter",
 	"Choose Free": "Оберіть безкоштовний тариф",
 	"Opening Paddle…": "Відкривається Paddle…",
 	"Open Paddle billing portal": "Відкрити портал оплати Paddle",
@@ -204,14 +199,11 @@ export default {
 	"Keep my subscription": "Зберегти мою підписку",
 	"Canceling…": "Скасування…",
 	"Cancel at period end": "Скасувати в кінці періоду",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Ви будете користуватися планом {tier} до {date}, після чого перейдете на безкоштовний.",
 	"Access ends on": "Доступ закінчується",
 	"Renews on": "Поновлення відбудеться",
 	"Current Plan": "Поточний план",
-	Free: "Безкоштовний",
 	"{count} days remaining in your free trial.": {
 		one: "До кінця безкоштовного пробного періоду залишилося {count} день.",
 		few: "До кінця безкоштовного пробного періоду залишилося {count} дні.",
@@ -347,6 +339,7 @@ export default {
 	"Most popular": "Найпопулярніший",
 	"You're on this plan": "Ви користуєтеся цим тарифним планом",
 	Popular: "Популярні",
+	Free: "Безкоштовний",
 	"2,000 notes · 50 AI searches a day · 1 vault":
 		"2000 заміток · 50 AI-запитів на день · 1 сховище",
 	"2,000 notes, all searchable": "2000 заміток, усі доступні для пошуку",
@@ -355,11 +348,23 @@ export default {
 	"1 vault": "1 сховище",
 	"1 GB attachments": "1 ГБ вкладень",
 	"2 devices": "2 пристрої",
+	"Choose Personal": "Оберіть Personal",
+	"2 vaults · 3 GB · 400 tool calls a day":
+		"2 сховища · 3 ГБ · 400 запитів до інструментів на день",
+	"5,000 notes": "5000 заміток",
+	"2 vaults": "2 сховища",
+	"Unlimited devices": "Необмежена кількість пристроїв",
+	"3 GB attachments": "3 ГБ вкладень",
+	"400 tool calls a day": "400 запитів до інструментів на день",
+	"Choose Starter": "Оберіть Starter",
+	"10 vaults · 10 GB · unlimited AI": "10 сховищ · 10 ГБ · необмежений доступ до ШІ",
 	"20,000 notes": "20000 заміток",
 	"10 vaults": "10 сховищ",
-	"Unlimited devices": "Необмежена кількість пристроїв",
 	"10 GB attachments": "10 ГБ вкладень",
 	"Unlimited AI searches": "Необмежена кількість AI-запитів",
+	"Choose Pro": "Оберіть Pro",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Необмежена кількість сховищ · 50 ГБ · пошук між сховищами + API",
 	"Unlimited vaults": "Необмежена кількість сховищ",
 	"40,000 notes": "40000 заміток",
 	"50 GB attachments": "50 ГБ вкладень",
@@ -401,6 +406,8 @@ export default {
 		'Використовуйте {action} в розділі "Поточний план", щоб скасувати відміну.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Ви перебуваєте на безкоштовному пробному періоді. Paddle, наш платіжний процесор, не дозволяє змінювати план під час пробної підписки — ваш пробний період закінчується {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Лічильник знову починається з {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Ви досягли ліміту у {cap} заміток. Синхронізація нових заміток припиняється, поки ви не оновите підписку або не видалите деякі.",
@@ -1137,8 +1144,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Не вдалося зберегти ваші відповіді, будь ласка, спробуйте ще раз.",
 	"Choose your plan": "Оберіть свій план",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Платні плани передбачають 14-денну гарантію повернення коштів.",
 	"Continue with Free →": "Продовжити з безкоштовного →",
 	"{summary} · upgrade anytime": "{summary} · можливість оновлення в будь-який час",
 	"Step {step} of {total}": "Крок {step} з {total}",

@@ -13,13 +13,13 @@ defmodule Engram.Billing.LimitKeys do
 
   @catalog %{
     # Pricing v2 spec §9.2 — 17 keys
-    # 2,000 / 20,000 / 40,000 notes stored (owner decisions 2026-10-19 and
-    # 2026-10-26). Every stored note is searchable: the upgrade
+    # 2,000 / 5,000 / 20,000 / 40,000 notes stored (owner decisions 2026-10-19,
+    # 2026-10-26, and 2027-01-01 for Personal). Every stored note is searchable: the upgrade
     # levers are `ai_searches_per_day` and `vaults_cap`, not search coverage,
     # and the separate `indexed_notes_cap` was removed.
     notes_cap: %{
       type: :integer,
-      defaults: %{free: 2_000, starter: 20_000, pro: 40_000}
+      defaults: %{free: 2_000, personal: 5_000, starter: 20_000, pro: 40_000}
     },
     # Free index budget (spec: Engram vault `50 Engineering/_Superpowers Specs/
     # 2026-10-18-qdrant-storage-and-free-index-budget-design.md`). Bounds the
@@ -33,13 +33,16 @@ defmodule Engram.Billing.LimitKeys do
     # Change both together.
     index_points_cap: %{
       type: :integer,
-      defaults: %{free: 12_000, starter: 120_000, pro: 240_000}
+      defaults: %{free: 12_000, personal: 30_000, starter: 120_000, pro: 240_000}
     },
     # Dense points one note may hold. A note chunked past it has adjacent
     # chunks merged into exactly this many points, so the whole note stays
     # covered (`Indexing.cap_chunks/3`). 641 prod notes over 128 chunks held
     # 62.6% of all points (2026-10-18 audit).
-    note_points_cap: %{type: :integer, defaults: %{free: 128, starter: 1_024, pro: 1_024}},
+    note_points_cap: %{
+      type: :integer,
+      defaults: %{free: 128, personal: 1_024, starter: 1_024, pro: 1_024}
+    },
     # PACKAGING, NOT A RESOURCE (pricing v3.1, 2026-09-03). An earlier draft
     # justified a Pro ceiling on per-vault CRDT index-room memory. That was
     # wrong three ways and is recorded so it is not re-derived:
@@ -54,7 +57,7 @@ defmodule Engram.Billing.LimitKeys do
     # Residency tracks concurrent connections, which `concurrent_devices`
     # already bounds. Residual risk is scripted vault-row creation, which
     # belongs to the rate limiter, not to a pricing tier.
-    vaults_cap: %{type: :integer, defaults: %{free: 1, starter: 10, pro: nil}},
+    vaults_cap: %{type: :integer, defaults: %{free: 1, personal: 2, starter: 10, pro: nil}},
     # Folders per VAULT, every one of them: the tree read costs one row each.
     # Half of `notes_cap` (owner decision 2026-12-24, replacing a limit on
     # empty folders alone, after one free vault reached 64k). That day p99 was
@@ -62,7 +65,7 @@ defmodule Engram.Billing.LimitKeys do
     # create (`Engram.Folders.cap/1`); moves, renames and undo still pass.
     folders_cap: %{
       type: :integer,
-      defaults: %{free: 1_000, starter: 10_000, pro: 20_000}
+      defaults: %{free: 1_000, personal: 2_500, starter: 10_000, pro: 20_000}
     },
     # 1 / 10 / 50 GiB. Raised from 1 / 3 / 15 GiB in pricing v3.1.
     #
@@ -74,9 +77,17 @@ defmodule Engram.Billing.LimitKeys do
     # DO NOT raise past 50 GiB until attachment downloads are edge-cached.
     attachment_bytes_cap: %{
       type: :integer,
-      defaults: %{free: 1_073_741_824, starter: 10_737_418_240, pro: 53_687_091_200}
+      defaults: %{
+        free: 1_073_741_824,
+        personal: 3_221_225_472,
+        starter: 10_737_418_240,
+        pro: 53_687_091_200
+      }
     },
-    attachments_enabled: %{type: :boolean, defaults: %{free: true, starter: true, pro: true}},
+    attachments_enabled: %{
+      type: :boolean,
+      defaults: %{free: true, personal: true, starter: true, pro: true}
+    },
     # Note version history (#1710). Grant-shaped (true = the user gets it),
     # per the polarity rule this file's tests pin. Every tier has history, so
     # this is a kill switch per tier or per user, gated in
@@ -84,7 +95,10 @@ defmodule Engram.Billing.LimitKeys do
     # (history_max_versions, history_retention_days) land with their
     # enforcement in #1712: a catalog row without a gate is the dead-entry
     # pattern limit_keys_test.exs refuses.
-    history_enabled: %{type: :boolean, defaults: %{free: true, starter: true, pro: true}},
+    history_enabled: %{
+      type: :boolean,
+      defaults: %{free: true, personal: true, starter: true, pro: true}
+    },
     # Every tier gets the full MimeWhitelist surface (images, audio, video,
     # PDFs, office docs). Free used to be text/* only, which made
     # `attachment_bytes_cap` unreachable — 10k notes of markdown is ~50 MB
@@ -104,11 +118,11 @@ defmodule Engram.Billing.LimitKeys do
     # the thing) and that whole failure class cannot come back.
     attachments_all_types: %{
       type: :boolean,
-      defaults: %{free: true, starter: true, pro: true}
+      defaults: %{free: true, personal: true, starter: true, pro: true}
     },
     max_file_bytes: %{
       type: :integer,
-      defaults: %{free: 10_485_760, starter: 209_715_200, pro: 524_288_000}
+      defaults: %{free: 10_485_760, personal: 52_428_800, starter: 209_715_200, pro: 524_288_000}
     },
     # Free's Voyage budget: the CAPACITY of a token bucket that refills
     # continuously at one capacity per 365 days (`UsageMeters.bucket_take/4`),
@@ -118,7 +132,7 @@ defmodule Engram.Billing.LimitKeys do
     # re-embedded densely as tokens refill. nil (paid) = no bucket.
     embed_token_bucket: %{
       type: :integer,
-      defaults: %{free: 6_000_000, starter: nil, pro: nil}
+      defaults: %{free: 6_000_000, personal: nil, starter: nil, pro: nil}
     },
     # The spend ceiling for a user whose `embed_token_bucket` is nil (paid):
     # Voyage index tokens per UTC day (`Engram.EmbedCeiling`, about $2.40 list
@@ -130,7 +144,7 @@ defmodule Engram.Billing.LimitKeys do
     # turns it off for all.
     embed_tokens_per_day: %{
       type: :integer,
-      defaults: %{free: 20_000_000, starter: 20_000_000, pro: 20_000_000}
+      defaults: %{free: 20_000_000, personal: 20_000_000, starter: 20_000_000, pro: 20_000_000}
     },
     # Free gets 2 so the tier can actually DEMONSTRATE sync — laptop + phone is
     # the floor for an Obsidian user, and a 1-device free tier can never show
@@ -141,11 +155,20 @@ defmodule Engram.Billing.LimitKeys do
     # endpoints: this one on the device-flow authorize (`EnforceDeviceCap`),
     # that one on OAuth consent (`EnforceConnectionCap`). Raise one without the
     # other and the un-raised path still 402s at the old number.
-    concurrent_devices: %{type: :integer, defaults: %{free: 2, starter: nil, pro: nil}},
+    concurrent_devices: %{
+      type: :integer,
+      defaults: %{free: 2, personal: nil, starter: nil, pro: nil}
+    },
     # Kept at 24h alongside the 2-device cap: it closes the revoke-and-re-add
     # rotation hole that would otherwise make the device cap advisory.
-    device_swap_cooldown_hours: %{type: :integer, defaults: %{free: 24, starter: 0, pro: 0}},
-    reranker_enabled: %{type: :boolean, defaults: %{free: false, starter: false, pro: true}},
+    device_swap_cooldown_hours: %{
+      type: :integer,
+      defaults: %{free: 24, personal: 0, starter: 0, pro: 0}
+    },
+    reranker_enabled: %{
+      type: :boolean,
+      defaults: %{free: false, personal: false, starter: false, pro: true}
+    },
     # No `search_semantic_enabled` key: semantic search is every tier's. Free is
     # bounded by `notes_cap`, `embed_token_bucket` and
     # `ai_searches_per_day`, not by a feature flag.
@@ -163,7 +186,7 @@ defmodule Engram.Billing.LimitKeys do
     # Kept as a key, not hardcoded, so a per-user override can lift it or set
     # it to 0: 0 refuses every API-key call, REST and socket
     # (`ChannelGate.api_access/2`), which is the per-user kill switch.
-    api_rps_cap: %{type: :integer, defaults: %{free: 30, starter: 30, pro: 30}},
+    api_rps_cap: %{type: :integer, defaults: %{free: 30, personal: 30, starter: 30, pro: 30}},
     # MCP `tools/call` requests per user per minute, for traffic WITHOUT an API
     # key (OAuth grants; API keys are already under `api_rps_cap`). Before it,
     # OAuth MCP was bounded only by `PreAuthRateLimit` (600/min per endpoint
@@ -173,7 +196,10 @@ defmodule Engram.Billing.LimitKeys do
     # constant, so an override can lift it for one heavy agent user, or set it
     # to 0: the per-user kill switch (every OAuth tools/call refused, no
     # Retry-After). One bucket per user, shared by all their OAuth connections.
-    mcp_tool_calls_per_min: %{type: :integer, defaults: %{free: 120, starter: 120, pro: 120}},
+    mcp_tool_calls_per_min: %{
+      type: :integer,
+      defaults: %{free: 120, personal: 120, starter: 120, pro: 120}
+    },
     # REST `POST /api/notes` writes per user per minute, for every caller but
     # an API-key script (`EngramWeb.SyncRateLimit.check_rest_write/1`; the
     # plugin is charged however it signs in). The burst window; the sustained
@@ -182,7 +208,10 @@ defmodule Engram.Billing.LimitKeys do
     # lifts it for one account (the load sim, `e2e/load/grant.sql`), -1 =
     # unlimited, 0 = every REST write refused. Off when limits are not
     # enforced (self-host).
-    rest_writes_per_min: %{type: :integer, defaults: %{free: 300, starter: 300, pro: 300}},
+    rest_writes_per_min: %{
+      type: :integer,
+      defaults: %{free: 300, personal: 300, starter: 300, pro: 300}
+    },
     # THE AI usage meter. One key, one number, every transport.
     #
     # Charged in `Engram.Search.search/4` — the single funnel every retrieval
@@ -212,7 +241,10 @@ defmodule Engram.Billing.LimitKeys do
     # Burst and DoS defence is `EngramWeb.Plugs.PreAuthRateLimit` (600/min on
     # the shared pipeline), which is what the conversation meter was
     # approximating badly on a daily axis.
-    ai_searches_per_day: %{type: :integer, defaults: %{free: 50, starter: nil, pro: nil}},
+    ai_searches_per_day: %{
+      type: :integer,
+      defaults: %{free: 50, personal: nil, starter: nil, pro: nil}
+    },
     # Every successful MCP `tools/call` but `list_vaults` (any credential), and
     # every vault-scoped REST request with a non-plugin API key, spends one unit
     # (`Engram.DailyBudget`). The Free wall for the "use the whole app over MCP
@@ -220,7 +252,10 @@ defmodule Engram.Billing.LimitKeys do
     # search is 13.6% of their calls (PostHog, 2026-12, 30 days). Same fixed
     # 00:00 UTC window as `ai_searches_per_day`. Set by owner decision
     # 2026-12-08 (60); tune from `limit_hit` with `limit_key = interactions_per_day`.
-    interactions_per_day: %{type: :integer, defaults: %{free: 60, starter: nil, pro: nil}},
+    interactions_per_day: %{
+      type: :integer,
+      defaults: %{free: 60, personal: 400, starter: nil, pro: nil}
+    },
     # Grant-shaped, like every other boolean here: `true` == this user is
     # EXEMPT from the free-tier inactivity dunning. Was `inactivity_warn_60_days`
     # (free: true), which is the same inverted shape that broke attachments —
@@ -228,9 +263,12 @@ defmodule Engram.Billing.LimitKeys do
     # self-hosters got free-tier inactivity warnings on their own hardware.
     inactivity_warnings_exempt: %{
       type: :boolean,
-      defaults: %{free: false, starter: true, pro: true}
+      defaults: %{free: false, personal: true, starter: true, pro: true}
     },
-    inactivity_delete_days: %{type: :integer, defaults: %{free: 90, starter: nil, pro: nil}},
+    inactivity_delete_days: %{
+      type: :integer,
+      defaults: %{free: 90, personal: nil, starter: nil, pro: nil}
+    },
     # Safer delete (#609): days a deleted note, folder or attachment stays
     # restorable (`Engram.Folders.restore_op/3`) and its blob is kept
     # (`Engram.Workers.AttachmentBlobGC`). Read ONLY through
@@ -241,15 +279,26 @@ defmodule Engram.Billing.LimitKeys do
     # keep the older one).
     trash_retention_days: %{
       type: :integer,
-      defaults: %{free: 7, starter: Engram.Trash.days(), pro: Engram.Trash.days()}
+      defaults: %{
+        free: 7,
+        personal: Engram.Trash.days(),
+        starter: Engram.Trash.days(),
+        pro: Engram.Trash.days()
+      }
     },
     # Gated in `Engram.Search.cross_vault_allowed/2`; the MCP transport bypasses
     # it deliberately (product decision 2026-07-10).
-    cross_vault_search: %{type: :boolean, defaults: %{free: false, starter: false, pro: true}},
+    cross_vault_search: %{
+      type: :boolean,
+      defaults: %{free: false, personal: false, starter: false, pro: true}
+    },
     # Connections caps — paid tiers unlimited. `obsidian_connections_cap` MUST
     # track `concurrent_devices` (see the note there): same underlying count,
     # two enforcement points.
-    obsidian_connections_cap: %{type: :integer, defaults: %{free: 2, starter: nil, pro: nil}},
+    obsidian_connections_cap: %{
+      type: :integer,
+      defaults: %{free: 2, personal: nil, starter: nil, pro: nil}
+    },
     # No MCP connection cap (#1974, removed). Every tier may hold any number of
     # MCP connections, OAuth grants and API keys alike: a connection costs
     # nothing, and use is metered by `ai_searches_per_day`. The cap only made
@@ -257,20 +306,37 @@ defmodule Engram.Billing.LimitKeys do
     # override row, plan key or env var is inert: every lookup is keyed by the
     # requested key, so nothing reads it.
     # Account export caps — free gets 1 lifetime, paid tiers get 1/24h with 200 GB size cap
-    account_exports_lifetime: %{type: :integer, defaults: %{free: 1, starter: nil, pro: nil}},
+    account_exports_lifetime: %{
+      type: :integer,
+      defaults: %{free: 1, personal: nil, starter: nil, pro: nil}
+    },
     account_export_rate_per_24h: %{
       type: :integer,
-      defaults: %{free: nil, starter: 1, pro: 1}
+      defaults: %{free: nil, personal: 1, starter: 1, pro: 1}
     },
     account_export_max_bytes: %{
       type: :integer,
-      defaults: %{free: 1_000_000_000, starter: 200_000_000_000, pro: 200_000_000_000}
+      defaults: %{
+        free: 1_000_000_000,
+        personal: 200_000_000_000,
+        starter: 200_000_000_000,
+        pro: 200_000_000_000
+      }
     },
     # Search-quality dials (per-tier, live-tunable via SearchProfile)
-    search_full_precision: %{type: :boolean, defaults: %{free: false, starter: false, pro: false}},
-    search_diversity: %{type: :integer, defaults: %{free: 30, starter: 30, pro: 30}},
-    search_candidate_pool: %{type: :integer, defaults: %{free: 20, starter: 20, pro: 30}},
-    search_query_model: %{type: :string, defaults: %{free: nil, starter: nil, pro: nil}}
+    search_full_precision: %{
+      type: :boolean,
+      defaults: %{free: false, personal: false, starter: false, pro: false}
+    },
+    search_diversity: %{type: :integer, defaults: %{free: 30, personal: 30, starter: 30, pro: 30}},
+    search_candidate_pool: %{
+      type: :integer,
+      defaults: %{free: 20, personal: 20, starter: 20, pro: 30}
+    },
+    search_query_model: %{
+      type: :string,
+      defaults: %{free: nil, personal: nil, starter: nil, pro: nil}
+    }
   }
 
   # Per-user control switches stored in `user_limit_overrides` but NOT plan
@@ -292,13 +358,28 @@ defmodule Engram.Billing.LimitKeys do
   def control_key?(name), do: name in @control_keys
 
   @keys Map.keys(@catalog)
-  @tiers [:free, :starter, :pro]
+  # Cheapest first. Every list of plans elsewhere derives from this one.
+  @paid_tiers [:personal, :starter, :pro]
+  @tiers [:free | @paid_tiers]
+  @paid_tier_names Enum.map(@paid_tiers, &Atom.to_string/1)
 
   @spec all() :: [atom(), ...]
   def all, do: @keys
 
-  @spec tiers() :: [:free | :starter | :pro, ...]
+  @type tier :: :free | paid_tier()
+  @type paid_tier :: :personal | :starter | :pro
+
+  @doc "Every plan, cheapest first."
+  @spec tiers() :: [tier(), ...]
   def tiers, do: @tiers
+
+  @doc "The plans that cost money, cheapest first."
+  @spec paid_tiers() :: [paid_tier(), ...]
+  def paid_tiers, do: @paid_tiers
+
+  @doc "`paid_tiers/0` as `subscriptions.tier` stores them."
+  @spec paid_tier_names() :: [String.t(), ...]
+  def paid_tier_names, do: @paid_tier_names
 
   @spec defined?(any()) :: boolean()
   def defined?(key) when is_atom(key), do: key in @keys

@@ -63,6 +63,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.Backfill.TenantScan
   alias Engram.Batch
   alias Engram.Billing
+  alias Engram.Billing.LimitKeys
   alias Engram.Billing.Subscription
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
@@ -1116,7 +1117,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
   # `key`'s plan limit per tier: env override, else default.
   defp by_tier(key),
-    do: Map.new(Engram.Billing.LimitKeys.tiers(), &{&1, Billing.tier_limit(&1, key)})
+    do: Map.new(LimitKeys.tiers(), &{&1, Billing.tier_limit(&1, key)})
 
   defp budget_caps do
     index = by_tier(:index_points_cap)
@@ -1225,16 +1226,18 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     counts = Enum.reject(counts, fn {id, _} -> id in behind end)
     ids = Enum.map(counts, &elem(&1, 0))
 
-    # `Billing.tier/1` in SQL: an entitled Pro, else Starter, else Free.
+    # `Billing.tier/1` in SQL: the highest entitled plan, else Free.
     tiers =
       from(s in Subscription,
         where:
           s.user_id in ^ids and s.status in ^Billing.entitled_statuses() and
-            s.tier in ["starter", "pro"],
+            s.tier in ^LimitKeys.paid_tier_names(),
         select: {s.user_id, s.tier}
       )
       |> per_user.()
-      |> Enum.sort_by(&(elem(&1, 1) == "pro"))
+      |> Enum.sort_by(fn {_id, tier} ->
+        Enum.find_index(LimitKeys.paid_tier_names(), &(&1 == tier))
+      end)
       |> Map.new(fn {id, tier} -> {id, String.to_existing_atom(tier)} end)
 
     counts
@@ -1581,7 +1584,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   end
 
   # Over its user's cap: an override's cap for users who have one, else the
-  # tier's. `tier/1` order: an entitled Starter or Pro subscription, else Free.
+  # tier's. `tier/1` order: an entitled paid subscription, else Free.
   defp over_note_cap_dynamic(tier_caps, overrides) do
     entitled = fn tiers ->
       from(s in Subscription,
@@ -1594,14 +1597,18 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
     overridden = Enum.map(overrides, &elem(&1, 0))
 
-    by_tier =
-      dynamic(
-        [n],
-        n.user_id not in ^overridden and
-          ((exists(entitled.(["pro"])) and ^over(tier_caps.pro)) or
-             (exists(entitled.(["starter"])) and ^over(tier_caps.starter)) or
-             (not exists(entitled.(["starter", "pro"])) and ^over(tier_caps.free)))
-      )
+    free =
+      dynamic([n], not exists(entitled.(LimitKeys.paid_tier_names())) and ^over(tier_caps.free))
+
+    any_tier =
+      Enum.reduce(LimitKeys.paid_tiers(), free, fn tier, acc ->
+        dynamic(
+          [n],
+          ^acc or (exists(entitled.([Atom.to_string(tier)])) and ^over(tier_caps[tier]))
+        )
+      end)
+
+    by_tier = dynamic([n], n.user_id not in ^overridden and ^any_tier)
 
     overrides
     |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))

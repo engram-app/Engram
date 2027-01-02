@@ -53,12 +53,17 @@ defmodule Engram.EmbedModels do
 
   @large "voyage-4-large"
   @plan_defaults %{
-    plan_doc_embed_models: %{free: "voyage-4-lite", starter: @large, pro: @large},
-    plan_query_embed_models: %{free: @large, starter: @large, pro: @large}
+    plan_doc_embed_models: %{
+      free: "voyage-4-lite",
+      personal: @large,
+      starter: @large,
+      pro: @large
+    },
+    plan_query_embed_models: %{free: @large, personal: @large, starter: @large, pro: @large}
   }
   @prices %{"voyage-4-large" => 120_000, "voyage-4-lite" => 20_000}
 
-  @type tier :: :free | :starter | :pro
+  @type tier :: Engram.Billing.LimitKeys.tier()
 
   @doc "The per-plan defaults by config key; an unset env var reads these (runtime.exs)."
   def plan_defaults, do: @plan_defaults
@@ -89,7 +94,7 @@ defmodule Engram.EmbedModels do
   re-embed: its plan's, or any plan or priced API model at least as dear (a
   downgrade keeps large vectors, and so does moving a plan to a cheaper
   model: large vectors stay acceptable after every plan embeds with lite). A
-  paid owner needs the cheaper of the Starter and Pro models, so neither paid
+  paid owner needs the cheapest of the paid plans' models, so no paid
   plan loops. On voyage-4-nano (price 0) only the plan models count, so an
   install that moves to nano still re-embeds.
   """
@@ -103,10 +108,9 @@ defmodule Engram.EmbedModels do
           price(plan_model(:plan_doc_embed_models, :free))
 
         :paid ->
-          min(
-            price(plan_model(:plan_doc_embed_models, :starter)),
-            price(plan_model(:plan_doc_embed_models, :pro))
-          )
+          Billing.LimitKeys.paid_tiers()
+          |> Enum.map(&price(plan_model(:plan_doc_embed_models, &1)))
+          |> Enum.min()
       end
 
     family = if floor > 0, do: Map.keys(prices()), else: []

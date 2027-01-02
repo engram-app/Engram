@@ -103,8 +103,8 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `EMBED_DIMS` | (compile-time) | Override vector dimensions. Sent to Voyage as `output_dimension` ONLY when set, because the older models (`voyage-2`, `voyage-3-lite`, `voyage-law-2`, ...) reject that field and would 400 every embed. Set it only on a model that accepts it: the `voyage-4` family, `voyage-3-large`, `voyage-3.5`, `voyage-code-3`. |
 | `DOC_EMBED_MODEL` | falls back to `EMBED_MODEL` | Asymmetric: doc-indexing model. |
 | `QUERY_EMBED_MODEL` | falls back to `EMBED_MODEL` | Asymmetric: query model. |
-| `DOC_EMBED_MODEL_FREE` / `DOC_EMBED_MODEL_STARTER` / `DOC_EMBED_MODEL_PRO` | `voyage-4-lite` / `voyage-4-large` / `voyage-4-large` | SaaS (billing on) only: doc model by the note owner's plan (`Engram.EmbedModels`). Unset or blank reads the default. Self-host ignores them. |
-| `QUERY_EMBED_MODEL_FREE` / `QUERY_EMBED_MODEL_STARTER` / `QUERY_EMBED_MODEL_PRO` | `voyage-4-large` on every plan (roadmap D15) | SaaS (billing on) only: query model by the searching user's plan. A `search_query_model` override wins. |
+| `DOC_EMBED_MODEL_FREE` / `DOC_EMBED_MODEL_PERSONAL` / `DOC_EMBED_MODEL_STARTER` / `DOC_EMBED_MODEL_PRO` | `voyage-4-lite` / `voyage-4-large` / `voyage-4-large` / `voyage-4-large` | SaaS (billing on) only: doc model by the note owner's plan (`Engram.EmbedModels`). Unset or blank reads the default. Self-host ignores them. |
+| `QUERY_EMBED_MODEL_FREE` / `QUERY_EMBED_MODEL_PERSONAL` / `QUERY_EMBED_MODEL_STARTER` / `QUERY_EMBED_MODEL_PRO` | `voyage-4-large` on every plan (roadmap D15) | SaaS (billing on) only: query model by the searching user's plan. A `search_query_model` override wins. |
 | `EMBED_429_SNOOZE_SECONDS` | `60` | Voyage-429 snooze (worker reschedules without burning an attempt). |
 | `EMBED_SETTLE_SECONDS` | `30` | Settle debounce — a note must sit unedited this long before it embeds, collapsing a burst of saves into one Voyage call. Higher = cheaper, staler index. |
 | `EMBED_AGENT_SETTLE_SECONDS` | `2` | Settle for a write made over MCP by an AI agent, which writes a whole note at once and searches for it seconds later. Capped at `EMBED_SETTLE_SECONDS`; blank reads the default. |
@@ -216,6 +216,8 @@ Paddle is the Merchant-of-Record. Server keys gate API calls; the client token f
 | `PADDLE_API_KEY` | unset | Server-side key; also gates `billing_enabled`. |
 | `PADDLE_NOTIFICATION_SECRET` | unset | Webhook signing secret. Comma-separated to rotate (`old,new`); see `Engram.Webhooks.Paddle`. Unset rejects every Paddle webhook with 400. |
 | `PADDLE_CLIENT_TOKEN` | unset | Public token for the overlay. |
+| `PADDLE_PERSONAL_MONTHLY_PRICE_ID` | unset | Personal monthly `pri_*`. Unset hides the Personal plan in the web app. |
+| `PADDLE_PERSONAL_ANNUAL_PRICE_ID` | unset | Personal annual `pri_*`. |
 | `PADDLE_STARTER_MONTHLY_PRICE_ID` | unset | Starter monthly `pri_*`. |
 | `PADDLE_STARTER_ANNUAL_PRICE_ID` | unset | Starter annual `pri_*`. |
 | `PADDLE_PRO_MONTHLY_PRICE_ID` | unset | Pro monthly `pri_*`. |

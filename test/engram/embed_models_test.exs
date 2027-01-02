@@ -82,12 +82,12 @@ defmodule Engram.EmbedModelsTest do
     # D15 (search-storage roadmap): queries are large on every plan; docs
     # stay per plan. The voyage-4 family shares one space, so a large query
     # searches lite-embedded Free notes with no re-embed.
-    test "Free embeds with lite, Starter and Pro with large; every plan searches with large" do
+    test "Free embeds with lite, paid plans with large; every plan searches with large" do
       free = free_user()
       assert EmbedModels.doc_model(free) == @lite
       assert EmbedModels.query_model(free) == @large
 
-      for tier <- ["starter", "pro"] do
+      for tier <- Engram.Billing.LimitKeys.paid_tier_names() do
         paid = paid_user(tier)
         assert EmbedModels.doc_model(paid) == @large
         assert EmbedModels.query_model(paid) == @large
@@ -279,7 +279,7 @@ defmodule Engram.EmbedModelsTest do
 
       on_exit(fn -> for {k, v} <- prev, do: Application.put_env(:engram, k, v || %{}) end)
 
-      all_nano = %{free: @nano, starter: @nano, pro: @nano}
+      all_nano = %{free: @nano, personal: @nano, starter: @nano, pro: @nano}
       Application.put_env(:engram, :plan_doc_embed_models, all_nano)
       Application.put_env(:engram, :plan_query_embed_models, all_nano)
       Application.put_env(:engram, :billing_enabled, true)
@@ -336,7 +336,7 @@ defmodule Engram.EmbedModelsTest do
       saas!()
       prev = Application.get_env(:engram, :plan_doc_embed_models)
       on_exit(fn -> Application.put_env(:engram, :plan_doc_embed_models, prev || %{}) end)
-      all_lite = %{free: @lite, starter: @lite, pro: @lite}
+      all_lite = %{free: @lite, personal: @lite, starter: @lite, pro: @lite}
       Application.put_env(:engram, :plan_doc_embed_models, all_lite)
 
       assert Enum.sort(EmbedModels.acceptable(:paid)) == [@large, @lite]

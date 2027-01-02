@@ -108,7 +108,7 @@ PostHog; `*_source` records the winner; the existing-user backfill runs itself a
 `PersonOriginBackfill` data migration, see `data-migrations-ledger.md`) and the Paddle `$set` of `plan` and
 `subscription_status` (no email or name, so it always sends).
 
-- Account: `email` and `name` (after 2026-11-11 only), `signed_up_at`, `plan` (`free`/`starter`/`pro`,
+- Account: `email` and `name` (after 2026-11-11 only), `signed_up_at`, `plan` (`free`/`personal`/`starter`/`pro`,
   same rule as `Billing.tier/1`), `subscription_status`.
 - Size: `vault_count`, `total_notes`, `total_note_bytes` (stored size:
   encrypted and maybe compressed), `total_attachments`,

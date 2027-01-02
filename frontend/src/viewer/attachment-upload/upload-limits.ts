@@ -1,3 +1,5 @@
+import type { PlanTier } from "../../billing/tiers";
+
 // Plan limits checked BEFORE an upload, so a file that cannot fit is refused
 // the moment it is picked or dropped, with the numbers, instead of after the
 // user has chosen a folder and waited on a 402. Advisory: the server still
@@ -15,7 +17,7 @@ export interface UploadLimits {
 
 /** What each paid plan allows (capabilities.plan_limits); null = no ceiling. */
 export type PlanLimits = Partial<
-	Record<"starter" | "pro", { max_file_bytes: number | null; attachment_bytes_cap: number | null }>
+	Record<PlanTier, { max_file_bytes: number | null; attachment_bytes_cap: number | null }>
 >;
 
 export interface Screened {

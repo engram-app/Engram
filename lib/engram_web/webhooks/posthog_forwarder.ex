@@ -78,7 +78,9 @@ defmodule EngramWeb.Webhooks.PostHogForwarder do
   @currencies ~w(USD EUR GBP JPY AUD CAD CHF HKD SGD SEK ARS BRL CLP CNY COP CZK DKK HUF ILS INR KRW MXN NOK NZD PEN PLN RUB THB TRY TWD UAH VND ZAR)
   # Paddle amounts are strings in the lowest unit; these have no minor unit.
   @zero_decimal ~w(JPY KRW CLP)
-  @tier_rank %{"free" => 0, "starter" => 1, "pro" => 2}
+  @tier_rank Engram.Billing.LimitKeys.tiers()
+             |> Enum.with_index()
+             |> Map.new(fn {tier, rank} -> {Atom.to_string(tier), rank} end)
   @lapsed ~w(past_due paused canceled)
 
   @doc """

@@ -27,7 +27,7 @@ defmodule Engram.PromEx.RateLimiter do
       instead of in a limiter bucket (no ETS row, no PubSub broadcast per
       call). `kind` is `:search | :interaction`; `surface` is
       `:mcp | :api | :web | :obsidian_sync | :other`; `tier` is
-      `:free | :starter | :pro | :self_host | :other` (at most 2 x 5 x 5
+      `:free | :personal | :starter | :pro | :self_host | :other` (at most 2 x 5 x 6
       series). Metered Free calls are the `:ai_search` / `:interaction`
       purposes of `hit_total`.
 

@@ -168,15 +168,10 @@ export default {
 		"Il pagamento non è andato a buon fine. Riprova.",
 	"Simulate failure": "Simula un errore",
 	"Choose a Plan": "Scegli un piano",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Entrambi i piani includono una garanzia di rimborso di 14 giorni.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Vault illimitati · 50 GB · ricerca tra vault + API",
-	"Choose Pro": "Scegli Pro",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"I piani a pagamento includono una garanzia di rimborso di 14 giorni.",
 	"14-day money-back guarantee · cancel anytime":
 		"Garanzia di rimborso di 14 giorni · puoi disdire quando vuoi",
-	"10 vaults · 10 GB · unlimited AI": "10 vault · 10 GB · AI illimitata",
-	"Choose Starter": "Scegli Starter",
 	"Choose Free": "Scegli Gratuito",
 	"Opening Paddle…": "Apertura di Paddle…",
 	"Open Paddle billing portal": "Apri il portale di fatturazione di Paddle",
@@ -201,14 +196,11 @@ export default {
 	"Keep my subscription": "Mantieni l'abbonamento",
 	"Canceling…": "Cancellazione in corso…",
 	"Cancel at period end": "Cancella alla fine del periodo",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Continuerai ad avere il tuo piano {tier} fino al {date}, poi passerai al piano gratuito.",
 	"Access ends on": "L'accesso termina il",
 	"Renews on": "Rinnovo il",
 	"Current Plan": "Piano attuale",
-	Free: "Gratuito",
 	"{count} days remaining in your free trial.": {
 		one: "{count} giorno rimanente per la tua prova gratuita.",
 		many: "Rimangono {count} giorni alla fine della tua prova gratuita.",
@@ -341,6 +333,7 @@ export default {
 	"Most popular": "Più popolare",
 	"You're on this plan": "Sei su questo piano",
 	Popular: "Popolare",
+	Free: "Gratuito",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2.000 note · 50 ricerche AI al giorno · 1 vault",
 	"2,000 notes, all searchable": "2.000 note, tutte ricercabili",
 	"50 AI searches a day": "50 ricerche AI al giorno",
@@ -348,11 +341,23 @@ export default {
 	"1 vault": "1 vault",
 	"1 GB attachments": "1 GB di allegati",
 	"2 devices": "2 dispositivi",
+	"Choose Personal": "Scegli Personal",
+	"2 vaults · 3 GB · 400 tool calls a day":
+		"2 vault · 3 GB · 400 chiamate allo strumento al giorno",
+	"5,000 notes": "5.000 note",
+	"2 vaults": "2 vault",
+	"Unlimited devices": "Dispositivi illimitati",
+	"3 GB attachments": "3 GB di allegati",
+	"400 tool calls a day": "400 chiamate allo strumento al giorno",
+	"Choose Starter": "Scegli Starter",
+	"10 vaults · 10 GB · unlimited AI": "10 vault · 10 GB · AI illimitata",
 	"20,000 notes": "20.000 note",
 	"10 vaults": "10 vault",
-	"Unlimited devices": "Dispositivi illimitati",
 	"10 GB attachments": "10 GB di allegati",
 	"Unlimited AI searches": "Ricerche AI illimitate",
+	"Choose Pro": "Scegli Pro",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Vault illimitati · 50 GB · ricerca tra vault + API",
 	"Unlimited vaults": "Vault illimitati",
 	"40,000 notes": "40.000 note",
 	"50 GB attachments": "50 GB di allegati",
@@ -393,6 +398,8 @@ export default {
 		"Usa {action} nella sezione Piano attuale per annullare la cancellazione.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Sei in prova gratuita. Paddle, il nostro processore di pagamenti, non permette modifiche al piano durante il periodo di prova: la tua prova terminerà il {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Il conteggio riparte da {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Hai raggiunto il limite di {cap} note. Le nuove note smettono di sincronizzarsi finché non effettui un upgrade o ne elimini alcune.",
@@ -1089,8 +1096,6 @@ export default {
 	"Pick one to continue.": "Scegli una opzione per continuare.",
 	"Couldn't save your answers, please try again.": "Impossibile salvare le tue risposte, riprova.",
 	"Choose your plan": "Scegli il tuo piano",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"I piani a pagamento includono una garanzia di rimborso di 14 giorni.",
 	"Continue with Free →": "Continua con la versione gratuita →",
 	"{summary} · upgrade anytime":
 		"{summary} · puoi passare a un piano a pagamento in qualsiasi momento",

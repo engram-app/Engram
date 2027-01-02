@@ -163,15 +163,10 @@ export default {
 	"Payment did not go through. Please try again.": "Pembayaran gagal. Sila cuba lagi.",
 	"Simulate failure": "Simulasikan kegagalan",
 	"Choose a Plan": "Pilih Pelan",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Kedua-dua pakej ini disertakan dengan jaminan wang kembali selama 14 hari.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Peti nota tanpa had · 50 GB · carian lintas peti nota + API",
-	"Choose Pro": "Pilih Pro",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Pakej berbayar disertakan dengan jaminan wang kembali selama 14 hari.",
 	"14-day money-back guarantee · cancel anytime":
 		"Jaminan wang kembali 14 hari · batalkan bila-bila masa",
-	"10 vaults · 10 GB · unlimited AI": "10 peti nota · 10 GB · AI tanpa had",
-	"Choose Starter": "Pilih Starter",
 	"Choose Free": "Pilih Percuma",
 	"Opening Paddle…": "Membuka Paddle…",
 	"Open Paddle billing portal": "Buka portal pembayaran Paddle",
@@ -197,14 +192,11 @@ export default {
 	"Keep my subscription": "Pertahankan langganan saya",
 	"Canceling…": "Membatalkan…",
 	"Cancel at period end": "Batalkan pada akhir tempoh",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Anda akan terus menggunakan pelan {tier} anda sehingga {date}, kemudian beralih ke percuma.",
 	"Access ends on": "Akses berakhir pada",
 	"Renews on": "Diperbaharui pada",
 	"Current Plan": "Pelan semasa",
-	Free: "Percuma",
 	"{count} days remaining in your free trial.": {
 		other: "{count} hari lagi untuk tempoh percubaan percuma anda.",
 	},
@@ -330,6 +322,7 @@ export default {
 	"Most popular": "Paling popular",
 	"You're on this plan": "Anda menggunakan pelan ini",
 	Popular: "Popular",
+	Free: "Percuma",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2,000 nota · 50 carian AI sehari · 1 peti nota",
 	"2,000 notes, all searchable": "2,000 nota, semua boleh dicari",
 	"50 AI searches a day": "50 carian AI sehari",
@@ -337,11 +330,22 @@ export default {
 	"1 vault": "1 peti nota",
 	"1 GB attachments": "1 GB lampiran",
 	"2 devices": "2 peranti",
+	"Choose Personal": "Pilih Personal",
+	"2 vaults · 3 GB · 400 tool calls a day": "2 peti nota · 3 GB · 400 panggilan alat sehari",
+	"5,000 notes": "5,000 nota",
+	"2 vaults": "2 peti nota",
+	"Unlimited devices": "Peranti tanpa had",
+	"3 GB attachments": "3 GB lampiran",
+	"400 tool calls a day": "400 panggilan alat sehari",
+	"Choose Starter": "Pilih Starter",
+	"10 vaults · 10 GB · unlimited AI": "10 peti nota · 10 GB · AI tanpa had",
 	"20,000 notes": "20,000 nota",
 	"10 vaults": "10 peti nota",
-	"Unlimited devices": "Peranti tanpa had",
 	"10 GB attachments": "10 GB lampiran",
 	"Unlimited AI searches": "Carian AI tanpa had",
+	"Choose Pro": "Pilih Pro",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Peti nota tanpa had · 50 GB · carian lintas peti nota + API",
 	"Unlimited vaults": "Peti nota tanpa had",
 	"40,000 notes": "40,000 nota",
 	"50 GB attachments": "50 GB lampiran",
@@ -382,6 +386,8 @@ export default {
 		"Gunakan {action} di bawah bahagian Pelan Semasa untuk membatalkan pembatalan.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Anda sedang dalam tempoh percubaan. Paddle, pemproses pembayaran kami, tidak membenarkan perubahan pelan semasa langganan dalam tempoh percubaan — tempoh percubaan anda akan tamat pada {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Kiraan bermula semula pada {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Anda telah mencapai had {cap} nota. Nota baharu berhenti disegerakkan sehingga anda meningkatkan atau menghapuskan beberapa.",
@@ -1043,8 +1049,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Tidak dapat menyimpan jawapan anda, sila cuba lagi.",
 	"Choose your plan": "Pilih pelan anda",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Pakej berbayar disertakan dengan jaminan wang kembali selama 14 hari.",
 	"Continue with Free →": "Teruskan dengan Percuma →",
 	"{summary} · upgrade anytime": "{summary} · tingkatkan pada bila-bila masa",
 	"Step {step} of {total}": "Langkah {step} daripada {total}",

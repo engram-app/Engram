@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale } from "@/lib/intl-locale";
 import { notify } from "@/lib/notify";
 import { SUPPORT_MAILTO } from "@/lib/support";
+import { cn } from "@/lib/utils";
 import type { CheckoutMethod } from "../analytics/events";
 import { track } from "../analytics/track";
 import { ApiError, api } from "../api/client";
@@ -43,10 +44,11 @@ import {
 	PLAN_CATALOG,
 	PlanAccordionRow,
 	PlanCard,
-	type PlanTier,
+	plansOnSale,
 	useRenewalNotice,
 } from "./plan-cards";
 import PlanChangePanel from "./plan-change-panel";
+import type { PlanTier, Tier } from "./tiers";
 import { upgradeSource } from "./upgrade-source";
 import { UsagePanel } from "./usage-limits";
 import {
@@ -291,6 +293,8 @@ export default function BillingPage({
 	const { data: billing, isLoading } = useBillingStatus();
 	const { data: config } = useBillingConfig();
 	const catalog = PLAN_CATALOG;
+	const plans = plansOnSale(config);
+	const threePlans = plans.length > 2;
 	const renewal = useRenewalNotice();
 	const { data: me } = useMe();
 	const hasSubscription = Boolean(billing?.subscription);
@@ -314,7 +318,7 @@ export default function BillingPage({
 	// Which tier the currently-open checkout is for — set when the user starts
 	// one, read by the CHECKOUT_LOADED handler (captured pre-render, so it
 	// can't come from a render-time variable).
-	const checkoutTierRef = useRef<"starter" | "pro" | null>(null);
+	const checkoutTierRef = useRef<PlanTier | null>(null);
 	// The cadence the checkout opened with: the Paddle callback below is bound
 	// once, so it cannot read the `cadence` state of a later render.
 	const checkoutCadenceRef = useRef<BillingCadence>("annual");
@@ -387,7 +391,7 @@ export default function BillingPage({
 	const [cadence, setCadence] = useState<BillingCadence>("annual");
 	// Mobile tier accordion: which row is expanded. Exactly one is always open
 	// (re-clicking the open tier keeps it open); Pro is the default.
-	const [openTier, setOpenTier] = useState<"pro" | "starter" | "free">("pro");
+	const [openTier, setOpenTier] = useState<Tier>("pro");
 
 	// View states for the plan-picker section.
 	//   idle      → plan cards visible
@@ -761,7 +765,7 @@ export default function BillingPage({
 	// Open checkout. In inline mode we set checkingOut first so the mount
 	// div is in the DOM before Paddle tries to find it.
 	const handleStartCheckout = useCallback(
-		(tier: "starter" | "pro") => {
+		(tier: PlanTier) => {
 			setSummaryTier(tier);
 			setSummaryTotals(null);
 			// Dev stub: skip the (un-embeddable) Paddle frame, show the stand-in.
@@ -769,7 +773,14 @@ export default function BillingPage({
 				setCheckingOut(true);
 				return;
 			}
-			if (!(paddle && config)) {
+			const ids = config?.price_ids[tier];
+			// Fall back to monthly when the annual id is absent. BillingConfig
+			// types `annual: string`, but billing_controller returns nil when the
+			// env var is unset, and annual is now the DEFAULT cadence — so an env
+			// with monthly ids only would send priceId: undefined into Checkout on
+			// the very first click, and checkoutReady would not catch it.
+			const priceId = ids?.[cadence] ?? ids?.monthly;
+			if (!(paddle && config && priceId)) {
 				return;
 			}
 			// Reset per-attempt tracking state — each Sync click is a fresh attempt
@@ -795,14 +806,9 @@ export default function BillingPage({
 			// the time Paddle queries it on the next microtask.
 			queueMicrotask(() => {
 				const options: CheckoutOpenOptions = {
-					// Fall back to monthly when the annual id is absent. BillingConfig
-					// types `annual: string`, but billing_controller returns nil when the
-					// env var is unset, and annual is now the DEFAULT cadence — so an env
-					// with monthly ids only would send priceId: undefined into Checkout on
-					// the very first click, and checkoutReady would not catch it.
 					items: [
 						{
-							priceId: config.price_ids[tier][cadence] ?? config.price_ids[tier].monthly,
+							priceId,
 							quantity: 1,
 						},
 					],
@@ -1095,66 +1101,54 @@ export default function BillingPage({
 								<>
 									<h2 className="font-semibold text-foreground text-lg">{t("Choose a Plan")}</h2>
 									<p className="text-muted-foreground text-sm">
-										{t("Both plans come with a 14-day money-back guarantee.")}
+										{t("Paid plans come with a 14-day money-back guarantee.")}
 									</p>
 								</>
 							)}
 							<CadenceToggle cadence={cadence} onChange={setCadence} />
 							{/* Desktop: side-by-side full cards. */}
-							<ul className="hidden items-stretch gap-4 sm:grid sm:grid-cols-2">
-								<PlanCard
-									name={catalog.starter.name}
-									cadence={cadence}
-									monthlyPrice={catalog.starter.monthlyPrice}
-									annualPrice={catalog.starter.annualPrice}
-									features={catalog.starter.features}
-									tier="starter"
-									onAction={handleStartCheckout}
-									disabled={!checkoutReady}
-								/>
-								<PlanCard
-									name={catalog.pro.name}
-									cadence={cadence}
-									monthlyPrice={catalog.pro.monthlyPrice}
-									annualPrice={catalog.pro.annualPrice}
-									features={catalog.pro.features}
-									tier="pro"
-									onAction={handleStartCheckout}
-									disabled={!checkoutReady}
-									recommended
-								/>
+							<ul
+								className={cn(
+									"hidden items-stretch gap-4",
+									threePlans ? "lg:grid lg:grid-cols-3" : "sm:grid sm:grid-cols-2",
+								)}
+							>
+								{plans.map((tier) => (
+									<PlanCard
+										key={tier}
+										name={catalog[tier].name}
+										cadence={cadence}
+										monthlyPrice={catalog[tier].monthlyPrice}
+										annualPrice={catalog[tier].annualPrice}
+										features={catalog[tier].features}
+										tier={tier}
+										onAction={handleStartCheckout}
+										disabled={!checkoutReady}
+										recommended={tier === "pro"}
+									/>
+								))}
 							</ul>
-							{/* Mobile: all tiers as a single one-open-at-a-time accordion.
-                  Pro is open by default + visually emphasized; opening any tier
-                  collapses the others. */}
-							<ul className="flex flex-col gap-2 sm:hidden">
-								<PlanAccordionRow
-									name={catalog.pro.name}
-									price={formatPlanPrice(catalog.pro, cadence, t, priceLocale)}
-									summary={t("Unlimited vaults · 50 GB · cross-vault search + API")}
-									features={catalog.pro.features}
-									ctaLabel={t("Choose Pro")}
-									renewalNote={renewal(catalog.pro, cadence)}
-									ctaNote={t("14-day money-back guarantee · cancel anytime")}
-									onClick={() => handleStartCheckout("pro")}
-									disabled={!checkoutReady}
-									recommended
-									open={openTier === "pro"}
-									onOpen={() => setOpenTier("pro")}
-								/>
-								<PlanAccordionRow
-									name={catalog.starter.name}
-									price={formatPlanPrice(catalog.starter, cadence, t, priceLocale)}
-									summary={t("10 vaults · 10 GB · unlimited AI")}
-									features={catalog.starter.features}
-									ctaLabel={t("Choose Starter")}
-									renewalNote={renewal(catalog.starter, cadence)}
-									ctaNote={t("14-day money-back guarantee · cancel anytime")}
-									onClick={() => handleStartCheckout("starter")}
-									disabled={!checkoutReady}
-									open={openTier === "starter"}
-									onOpen={() => setOpenTier("starter")}
-								/>
+							{/* Narrow screens: all tiers as a single one-open-at-a-time accordion,
+                  top plan first. Pro is open by default + visually emphasized;
+                  opening any tier collapses the others. */}
+							<ul className={cn("flex flex-col gap-2", threePlans ? "lg:hidden" : "sm:hidden")}>
+								{[...plans].reverse().map((tier) => (
+									<PlanAccordionRow
+										key={tier}
+										name={catalog[tier].name}
+										price={formatPlanPrice(catalog[tier], cadence, t, priceLocale)}
+										summary={t(catalog[tier].summary)}
+										features={catalog[tier].features}
+										ctaLabel={t(catalog[tier].cta)}
+										renewalNote={renewal(catalog[tier], cadence)}
+										ctaNote={t("14-day money-back guarantee · cancel anytime")}
+										onClick={() => handleStartCheckout(tier)}
+										disabled={!checkoutReady}
+										recommended={tier === "pro"}
+										open={openTier === tier}
+										onOpen={() => setOpenTier(tier)}
+									/>
+								))}
 								{freeOption ? (
 									<PlanAccordionRow
 										name={FREE_TIER.name}

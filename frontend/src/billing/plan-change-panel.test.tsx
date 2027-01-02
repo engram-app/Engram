@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingStatus } from "../api/queries";
@@ -56,6 +56,47 @@ function billing(overrides: Partial<BillingStatus> = {}): BillingStatus {
 }
 
 describe("PlanChangePanel", () => {
+	it("offers Personal only when this server has its price", async () => {
+		const ui = <PlanChangePanel billing={billing()} onClose={vi.fn()} onSwitchToCancel={vi.fn()} />;
+		const { unmount } = render(ui, { wrapper: Wrapper });
+		expect(screen.queryByText("Personal")).not.toBeInTheDocument();
+		unmount();
+
+		qc.setQueryData(["billing", "config"], {
+			...config,
+			price_ids: { personal: { monthly: "pri_l_m", annual: "pri_l_a" }, ...config.price_ids },
+		});
+		post.mockResolvedValue({});
+		render(ui, { wrapper: Wrapper });
+		const card = screen.getByText("Personal").closest("li");
+		expect(card).toHaveTextContent("$3.75/mo");
+		fireEvent.click(within(card!).getByRole("button", { name: "Select" }));
+		await waitFor(() =>
+			expect(JSON.stringify([get, post].map((m) => m.mock.calls))).toContain("pri_l_m"),
+		);
+	});
+
+	it("shows a Personal subscriber their own plan as current", () => {
+		qc.setQueryData(["billing", "config"], {
+			...config,
+			price_ids: { personal: { monthly: "pri_l_m", annual: "pri_l_a" }, ...config.price_ids },
+		});
+		render(
+			<PlanChangePanel
+				billing={billing({
+					tier: "personal",
+					subscription: { status: "active", tier: "personal", current_period_end: "2027-02-01" },
+				})}
+				onClose={vi.fn()}
+				onSwitchToCancel={vi.fn()}
+			/>,
+			{ wrapper: Wrapper },
+		);
+		expect(
+			within(screen.getByText("Personal").closest("li")!).getByText("You're on this plan"),
+		).toBeInTheDocument();
+	});
+
 	it("renders Starter + Pro cards using shared PlanCard styling", () => {
 		render(<PlanChangePanel billing={billing()} onClose={vi.fn()} onSwitchToCancel={vi.fn()} />, {
 			wrapper: Wrapper,

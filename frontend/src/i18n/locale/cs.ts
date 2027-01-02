@@ -167,15 +167,10 @@ export default {
 	"Payment did not go through. Please try again.": "Platba nebyla provedena. Zkuste to znovu.",
 	"Simulate failure": "Simulovat chybu",
 	"Choose a Plan": "Vyberte plán",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Oba plány zahrnují 14denní garanci vrácení peněz.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Neomezený počet trezorů · 50 GB · vyhledávání mezi trezory + API",
-	"Choose Pro": "Vyberte Pro",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Placené plány zahrnují 14denní garanci vrácení peněz.",
 	"14-day money-back guarantee · cancel anytime":
 		"14denní garance vrácení peněz · můžete zrušit kdykoli",
-	"10 vaults · 10 GB · unlimited AI": "10 trezorů · 10 GB · neomezené AI",
-	"Choose Starter": "Vyberte Starter",
 	"Choose Free": "Vyberte Zdarma",
 	"Opening Paddle…": "Otevírám Paddle…",
 	"Open Paddle billing portal": "Otevřít platební portál Paddle",
@@ -200,14 +195,11 @@ export default {
 	"Keep my subscription": "Zachovat mé předplatné",
 	"Canceling…": "Rušení…",
 	"Cancel at period end": "Zrušit na konci období",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Váš plán {tier} bude platný do {date}, poté přejdete na verzi zdarma.",
 	"Access ends on": "Přístup končí dne",
 	"Renews on": "Obnovení proběhne dne",
 	"Current Plan": "Současný plán",
-	Free: "Zdarma",
 	"{count} days remaining in your free trial.": {
 		one: "Zbývá vám {count} den do konce zkušební verze.",
 		few: "Zbývají {count} dny vaší bezplatné zkušební verze.",
@@ -342,6 +334,7 @@ export default {
 	"Most popular": "Nejpopulárnější",
 	"You're on this plan": "Používáte tento tarif",
 	Popular: "Oblíbené",
+	Free: "Zdarma",
 	"2,000 notes · 50 AI searches a day · 1 vault":
 		"2 000 poznámek · 50 AI vyhledávání denně · 1 trezor",
 	"2,000 notes, all searchable": "2 000 poznámek, všechny vyhledávatelné",
@@ -350,11 +343,22 @@ export default {
 	"1 vault": "1 trezor",
 	"1 GB attachments": "1 GB příloh",
 	"2 devices": "2 zařízení",
+	"Choose Personal": "Vyberte Personal",
+	"2 vaults · 3 GB · 400 tool calls a day": "2 trezory · 3 GB · 400 volání nástrojů denně",
+	"5,000 notes": "5000 poznámek",
+	"2 vaults": "2 trezory",
+	"Unlimited devices": "Neomezený počet zařízení",
+	"3 GB attachments": "3 GB příloh",
+	"400 tool calls a day": "400 volání nástrojů denně",
+	"Choose Starter": "Vyberte Starter",
+	"10 vaults · 10 GB · unlimited AI": "10 trezorů · 10 GB · neomezené AI",
 	"20,000 notes": "20 000 poznámek",
 	"10 vaults": "10 trezorů",
-	"Unlimited devices": "Neomezený počet zařízení",
 	"10 GB attachments": "10 GB příloh",
 	"Unlimited AI searches": "Neomezený počet AI vyhledávání",
+	"Choose Pro": "Vyberte Pro",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Neomezený počet trezorů · 50 GB · vyhledávání mezi trezory + API",
 	"Unlimited vaults": "Neomezený počet trezorů",
 	"40,000 notes": "40 000 poznámek",
 	"50 GB attachments": "50 GB příloh",
@@ -395,6 +399,8 @@ export default {
 		"Použijte {action} přímo pod sekcí Aktuální plán, abyste zrušili zrušení.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Používáte bezplatnou zkušební verzi. Paddle, náš platební procesor, neumožňuje změny plánu během zkušební verze – vaše zkušební verze končí dne {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Počet se znovu začíná od {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Dosařili jste limit {cap} poznámek. Nové poznámky se nebudou synchronizovat, dokud neprovedete upgrade nebo neodstraníte některé.",
@@ -1128,8 +1134,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Nepodařilo se uložit vaše odpovědi, zkuste to znovu.",
 	"Choose your plan": "Vyberte si svůj tarif",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Placené plány zahrnují 14denní garanci vrácení peněz.",
 	"Continue with Free →": "Pokračovat s bezplatnou verzí →",
 	"{summary} · upgrade anytime": "{summary} · můžete kdykoli upgradovat",
 	"Step {step} of {total}": "Krok {step} z {total}",

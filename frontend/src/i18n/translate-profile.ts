@@ -1,7 +1,7 @@
 // The web app's translategemma profile: languages, register, glossary and brand
 // names. The pipeline itself is the shared core in ./core (see core/README.md).
 import { type Profile, type Spec, translator } from "./core/core";
-import type { Locale } from "./locales";
+import { LOCALES, type Locale } from "./locales";
 
 type Target = Exclude<Locale, "en">;
 
@@ -108,7 +108,7 @@ const GLOSSARY_KEYS = [
 // Hand overrides, each copied from Obsidian's own translation of the same
 // string: the model's answer meant something else ("Strikethrough" as underline,
 // "Reading" as loading) or differed from the word Obsidian users already know.
-const PINNED: Partial<Record<Target, readonly string[]>> = {
+const OBSIDIAN_WORDS: Partial<Record<Target, readonly string[]>> = {
 	cs: ["Backlinks", "Tags", "Vault", "Vaults", "Wikilink"],
 	de: ["Reading view"],
 	it: ["Outline", "Strikethrough"],
@@ -143,6 +143,19 @@ const PINNED: Partial<Record<Target, readonly string[]>> = {
 	"zh-CN": ["Dark", "Outline", "Reading"],
 	"zh-TW": ["Math", "Redo edit"],
 };
+
+// The Personal plan's name stays English like the other plans, but it is not in
+// BRANDS: BRANDS is part of the fingerprint, so a new entry redoes every string in
+// every locale. The one string that holds the name is pinned instead (each locale's
+// "Choose Starter" with the name swapped). Move it to BRANDS the next time
+// everything is retranslated.
+const PERSONAL_PLAN = ["Choose Personal"];
+const PINNED: Partial<Record<Target, readonly string[]>> = Object.fromEntries(
+	LOCALES.filter((l) => l !== "en").map((l) => [
+		l,
+		[...(OBSIDIAN_WORDS[l] ?? []), ...PERSONAL_PLAN],
+	]),
+);
 
 // What a short label means where it shows, for the translator (see Profile).
 // Add one when a label's words allow two senses; editing one redoes it. Check
