@@ -112,8 +112,7 @@ defmodule Engram.Repo.Migrations.NotesBodyColumnsUnreferencedTest do
     end
 
     # A marker row is the older shape the check still has to hold for.
-    :ok = Engram.ServiceConfig.put_override(:folder_marker_stop, false)
-    {:ok, marker} = Notes.create_folder_marker(ctx.user, ctx.vault, "M")
+    marker = Engram.Fixtures.insert_marker!(ctx.user, ctx.vault, "M")
     marker_id = Ecto.UUID.dump!(marker.id)
 
     assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =

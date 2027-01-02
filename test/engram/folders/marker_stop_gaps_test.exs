@@ -1,5 +1,5 @@
 defmodule Engram.Folders.MarkerStopGapsTest do
-  # With markers stopped (S6 step 4) an empty folder is only its `folders` row:
+  # No marker is written (S6 step 4): an empty folder is only its `folders` row:
   # the "target taken" gate and the restore count must read it.
   use Engram.DataCase, async: false
 
@@ -7,7 +7,6 @@ defmodule Engram.Folders.MarkerStopGapsTest do
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
-    Engram.ServiceConfig.put_override(:folder_marker_stop, true)
     {:ok, vault, _} = Vaults.register_vault(user, "Gaps", Ecto.UUID.generate())
     %{user: user, vault: vault}
   end
@@ -60,9 +59,7 @@ defmodule Engram.Folders.MarkerStopGapsTest do
   end
 
   test "a restored folder that had an old marker is counted", %{user: u, vault: v} do
-    Engram.ServiceConfig.put_override(:folder_marker_stop, false)
-    mark!(u, v, ["M"])
-    Engram.ServiceConfig.put_override(:folder_marker_stop, true)
+    Engram.Fixtures.insert_marker!(u, v, "M")
     op = Ecto.UUID.generate()
     {:ok, _} = Folders.delete(u, v, "M", recursive: true, op_id: op)
 

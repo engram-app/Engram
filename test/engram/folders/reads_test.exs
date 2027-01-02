@@ -300,7 +300,7 @@ defmodule Engram.Folders.ReadsTest do
       put_note(u, v, "Target/n1.md")
       put_note(u, v, "Target/Deep/n2.md")
       other = put_note(u, v, "Other/n3.md")
-      {:ok, _} = Notes.create_folder_markers(u, v, ["Target/Empty"])
+      Engram.Fixtures.insert_markers!(u, v, ["Target/Empty"])
 
       # Corrupt the other folder's envelope. The old scan decrypted one envelope
       # per distinct folder in the vault and raised; reading by reference does not.
@@ -342,7 +342,7 @@ defmodule Engram.Folders.ReadsTest do
     test "control: an old-release marker with no folder row is found", ctx do
       %{user: u, vault: v} = ctx
       put_note(u, v, "Target/n1.md")
-      {:ok, %{folders: [%{id: marker}]}} = Notes.create_folder_markers(u, v, ["Target/Gone"])
+      [%{id: marker}] = Engram.Fixtures.insert_markers!(u, v, ["Target/Gone"])
       Repo.query!("DELETE FROM folders WHERE id = $1", [Ecto.UUID.dump!(marker)])
 
       {:ok, rows} = Notes.scan_folders(u, v, ["Target"])
@@ -560,7 +560,7 @@ defmodule Engram.Folders.ReadsTest do
 
     @tag :mid_upgrade_shape
     test "probe: a marker whose rows died is cleared", %{user: u, vault: v} do
-      {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
+      Engram.Fixtures.insert_marker!(u, v, "F/Sub")
       kill_row!(u, "F/Sub")
       kill_row!(u, "F")
       verified!()

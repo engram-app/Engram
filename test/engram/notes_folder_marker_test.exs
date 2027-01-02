@@ -11,36 +11,18 @@ defmodule Engram.NotesFolderMarkerTest do
     %{user: user, vault: vault}
   end
 
-  # A self-host before its folder ledger closes.
-  describe "marker rows" do
-    setup {Engram.Fixtures, :marker_rows}
+  # A marker row an older release wrote.
+  test "delete soft-deletes an old marker, re-create lists the folder without it", ctx do
+    %{user: user, vault: vault} = ctx
+    marker = Engram.Fixtures.insert_marker!(user, vault, "Trash")
 
-    test "create writes a kind='folder' row with encrypted folder name", %{
-      user: user,
-      vault: vault
-    } do
-      assert {:ok, marker} = Notes.create_folder_marker(user, vault, "Projects/Active")
+    assert {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "Trash")
+    refute is_nil(Engram.Fixtures.raw_note!(marker.id).deleted_at)
+    assert Engram.Fixtures.explicit_folders(user, vault) == []
 
-      assert marker.kind == "folder"
-      assert marker.folder == "Projects/Active"
-      assert is_binary(marker.folder_ciphertext)
-      assert is_binary(marker.folder_nonce)
-      assert is_binary(marker.folder_hmac)
-      assert is_nil(marker.path_ciphertext)
-      assert is_nil(marker.content_ciphertext)
-      assert is_nil(marker.title_ciphertext)
-      assert is_nil(marker.tags_ciphertext)
-    end
-
-    test "delete soft-deletes the row, re-create undeletes it", %{user: user, vault: vault} do
-      {:ok, m1} = Notes.create_folder_marker(user, vault, "Trash")
-      assert {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "Trash")
-      refute is_nil(Engram.Fixtures.raw_note!(m1.id).deleted_at)
-
-      {:ok, m2} = Notes.create_folder_marker(user, vault, "Trash")
-      assert m2.id == m1.id
-      assert is_nil(m2.deleted_at)
-    end
+    {:ok, _} = Notes.create_folder_marker(user, vault, "Trash")
+    assert Engram.Fixtures.live_markers(user, vault) == []
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["Trash"]
   end
 
   describe "create_folder_marker/3" do

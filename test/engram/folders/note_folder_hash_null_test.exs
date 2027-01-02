@@ -50,7 +50,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
       clear_hash!(n)
       assert hash_of(n) == nil
 
-      {:ok, marker} = Notes.create_folder_marker(u, v, "M")
+      marker = Engram.Fixtures.insert_marker!(u, v, "M")
 
       assert_raise Postgrex.Error, ~r/notes_kind_shape_v5_check/, fn ->
         Repo.query!("UPDATE notes SET folder_hmac = NULL WHERE id = $1", [dump(marker.id)])

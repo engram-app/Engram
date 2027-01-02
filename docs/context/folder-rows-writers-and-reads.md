@@ -64,7 +64,7 @@ root notes left NULL by older writers. Tombstones keep NULL: S6 step 9's
 ## One module owns the table
 
 `Engram.Folders.Rows`: hashes, name encryption, `ensure/4` (find-or-create a
-path), `ensure_all/3`, `ensure_markers/3`, `subtree/3`, `subtree_refs/3`,
+path), `ensure_all/3`, `subtree/3`, `subtree_refs/3`,
 `ids_at/3`, `rename/4`, `soft_delete/4`, `restore_op/2`, `unmark_explicit/3`.
 Everything runs inside the caller's `Repo.with_tenant`. `FolderTable` (the
 backfill) shares its primitives and nothing else (it works in memory on the
@@ -83,7 +83,7 @@ no savepoint needed). Call it AFTER the vault seq lock like every other writer.
 | note rename (REST, MCP, ProjectVaultIndex, batch move) | `Notes.do_rename_note_inner` |
 | folder rename / move (REST, MCP, wire) | `Folders.rename/5` -> `Notes.rename_folder_uncascaded/5`: `Rows.rename(.., uncascaded: seq)`, one row, no note row |
 | folder merge (rename onto a live folder), batch move | `Notes.do_rename_folder` (the cascade): `Rows.rename` then `Rows.ensure_all` |
-| folder marker create / revive | `Notes.upsert_folder_batch`, `do_create_folder_marker`: `Rows.ensure_markers` |
+| explicit folder create (`folders.explicit`, no marker row) | `Notes.create_folder_marker`, `Notes.upsert_folder_batch`: `Rows.make_explicit/4` |
 | marker-only delete | `Notes.delete_folder_marker`: `Rows.unmark_explicit` |
 | folder delete / restore | `Folders.delete_scanned`, `Folders.do_restore_op` |
 | attachment upload (single, chunked) | `Attachments.write_row` (via `commit_row`) |
@@ -140,26 +140,25 @@ the `kind = 'folder'` marker rows: `GET /folders/explicit`, `GET /folders`,
 `folders_explicit_vault_live`, and `folders_explicit_user_vault (user_id, vault_id) WHERE explicit`, which keeps a partial-index fallback to one vault; the counts' folder-rows leg can still read `folders_user`, a known gap pending a `folders_user` drop). With names on, `GET /vault/tree` takes the explicit folders and the chains from the counts' rows it already read, not from `Rows.explicit_rows/3`. The id a listing hands out is the folder row's;
 the id-keyed operations (batch delete/move, notes by folder id) resolve it,
 and still resolve a marker's id (a marker made after its folder's row keeps
-its own id, and the previous release listed it). The flag is trusted only
-once it equals the markers (`Rows.explicit_reads?/0`): `FolderTable` sets it
-for every live marker, and `ExplicitFolderReconcile` clears it on every row
-no live marker names (a cascade before #2639 deleted markers without clearing
-the flag on rows it kept, and listed from the flag those would put deleted
-empty folders back on disk). Until both ledgers are done the markers are read.
+its own id, and the previous release listed it). The flag alone is trusted
+once the `folder_table` ledger is done (`Rows.explicit_reads?/0`): `FolderTable`
+sets it for every live marker. Until then (a self-host that skipped releases, or
+whose ledger a blocked row holds open) listings read the markers too, each folder
+once: an empty folder missing from a listing is one the plugin may trash on disk.
 A path delete (`Notes.delete_folder_marker/3`) with no live marker clears the
-flag too.
+flag.
 
-Phase 2 (`Engram.Folders.MarkerStop`, release E): creates stop inserting
-markers and make the row explicit alone (`Rows.make_explicit/3`), stamping
-`folders.explicit_seq` with the vault seq they took. On only once listings read
-the flag and the rollback floor reaches the phase 1 release (a sentinel until
-then). Every flag change bumps the vault seq (caches and etags key on it). A
-folder delete keeps a row made explicit after its scan (`explicit_seq` > the
-seq it read first), the job a live marker did (#2466 H2). A soft delete keeps
+No code writes a marker (the stop shipped in 0.91.0; the writers and their gate
+`MarkerStop` went with Engram#3055). A create makes the row explicit alone
+(`Rows.make_explicit/4`), stamping `folders.explicit_seq` with the vault seq it
+took, whatever the ledger says. Old markers are still read, renamed and
+deleted: self-hosts hold them. On an install whose ledger is open, a rollback to
+a release that reads markers alone until then (0.131.2, say) stops listing the
+empty folders made since, until the ledger closes there; their rows stay. Every
+flag change bumps the vault seq (caches and etags key on it). A folder delete keeps a row made explicit after its scan
+(`explicit_seq` > the seq it read first; #2466 H2). A soft delete keeps
 the flag, so an undo brings an empty explicit folder back with no marker, and
-`Folders.restore_op/3` broadcasts it. `ExplicitFolderReconcile` never clears a
-row with `explicit_seq` set. Phases: D reads (writers still insert markers), E
-writers stop inserting markers, F a ledger deletes them. The catch-up feed
+`Folders.restore_op/3` broadcasts it. The catch-up feed
 never carried markers (#976), and the plugin learns explicit folders only
 from `GET /folders/explicit`, whose shape is unchanged: no plugin shim.
 

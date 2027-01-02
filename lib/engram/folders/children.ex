@@ -22,8 +22,8 @@ defmodule Engram.Folders.Children do
 
   @doc """
   `%{path => notes directly inside}` for the folders directly in `folder`
-  ("" is the root). Needs `Rows.explicit_reads?/0`: before it, folders made on
-  purpose are known only by their marker rows.
+  ("" is the root). Needs `Rows.explicit_reads?/0`: before it, an empty folder
+  from an older release may be known only by its marker row.
 
   Cost: one index probe per child and one index entry per note directly in a
   child, plus the drift (none in steady state).

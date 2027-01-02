@@ -79,8 +79,7 @@ attachments and only S3 versioning saved the blobs (#2159).
   `Attachments.delete_attachment/4`, `batch_delete/4`, `delete_scanned_paths/4`,
   `Folders.delete/4`, `Folders.batch_delete/4`). There is no second delete path.
 - **Only tombstones carry a stamp.** Every undelete clears it: `move_note`'s
-  resurrect, the folder-marker revive in `upsert_folder_marker(s)`, and
-  `Attachments.revive_tombstones/3`. Only live rows can be deleted, so a
+  resurrect and `Attachments.revive_tombstones/3`. Only live rows can be deleted, so a
   tombstone's stamp is always its own delete's. A retried folder delete stamps
   only what IT removed; earlier rows keep the earlier op.
 - **Rename/move tombstones are never stamped**, so an op can never resurrect a

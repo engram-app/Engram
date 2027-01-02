@@ -80,7 +80,7 @@ defmodule Engram.Notes.V1TombstoneTest do
   end
 
   defp legacy_marker!(u, v, folder) do
-    {:ok, marker} = Notes.create_folder_marker(u, v, folder)
+    marker = Fixtures.insert_marker!(u, v, folder)
     {:ok, dek} = Crypto.get_dek(u)
     {ct, nonce} = Crypto.Envelope.encrypt(folder, dek, <<>>)
 
@@ -94,8 +94,7 @@ defmodule Engram.Notes.V1TombstoneTest do
 
   # Both renames: the cascade, and the one that moves the folder row only.
   for {name, rename} <- [cascade: &Notes.rename_folder/4, folder_row: &Engram.Folders.rename/4] do
-    test "a rename of a legacy folder marker (#{name})", %{user: u, vault: v} = ctx do
-      :ok = Fixtures.marker_rows(ctx)
+    test "a rename of a legacy folder marker (#{name})", %{user: u, vault: v} do
       marker = legacy_marker!(u, v, "M")
 
       {:ok, _} = unquote(rename).(u, v, "M", "N")
@@ -108,7 +107,7 @@ defmodule Engram.Notes.V1TombstoneTest do
       assert {:ok, "N"} =
                Crypto.Envelope.decrypt(row.folder_ciphertext, row.folder_nonce, dek, aad)
 
-      assert ["N"] = u |> Notes.list_folder_markers(v) |> Enum.map(& &1.folder)
+      assert ["N"] = Fixtures.live_markers(u, v)
     end
   end
 end

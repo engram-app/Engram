@@ -66,7 +66,7 @@ defmodule Engram.Insights.SnapshotNotesPassTest do
   end
 
   # A marker's explicit folder row, keeping the marker's UUID, as
-  # `Rows.ensure_markers/3` writes it in the marker's own transaction: an
+  # a marker's writer wrote it in the marker's own transaction: an
   # empty folder counts by that row (S6 step 3).
   defp marker_row!(user, vault, id) do
     Repo.query!(

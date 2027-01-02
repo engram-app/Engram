@@ -196,12 +196,11 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
     assert explicit_seqs(user.id) == [0]
   end
 
-  # Delta review L3: a restore with markers written revives the row in one
-  # leg and re-creates its marker (which stamps) in another; the revive
-  # itself stamps, so a failed marker leg leaves no unstamped row.
+  # Delta review L3: a restore brings back an old marker in a later leg, which
+  # may fail; the revive itself stamps the row, with the restore's seq.
   @tag :mid_upgrade_shape
   test "a revived explicit row is stamped by the revive itself", %{user: user, vault: vault} do
-    {:ok, %{folders: [%{id: id}]}} = Notes.create_folder_markers(user, vault, ["Rev"])
+    [%{id: id}] = Engram.Fixtures.insert_markers!(user, vault, ["Rev"])
     op = Ecto.UUID.generate()
     assert {:ok, _} = Folders.delete(user, vault, "Rev", recursive: true, op_id: op)
 
@@ -216,22 +215,18 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
     ])
 
     assert {:ok, _} = Folders.restore_op(user, vault, op)
-    assert explicit_seqs(user.id) == [0]
+    assert explicit_seqs(user.id) == [Engram.Vaults.current_seq(user.id, vault.id)]
   end
 
-  # Review of #2707, MEDIUM 1 and 2: the markers J still writes (a skipping
-  # self-host whose `folder_table` ledger is open, so `MarkerStop` is off) and
-  # the rows `FolderTable` makes explicit from markers are stamped as written:
-  # the boot stamp ran before them.
+  # Review of #2707, MEDIUM 1 and 2: the rows `FolderTable` makes explicit from
+  # an older release's markers are stamped as written: the boot stamp ran
+  # before them.
   @tag :mid_upgrade_shape
-  test "rows J makes explicit from a marker are stamped", %{user: user, vault: vault} do
-    Engram.ServiceConfig.put_override(:folder_marker_stop, true)
-    Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)
-    Engram.DataCase.clear_request_caches()
-    refute Engram.Folders.MarkerStop.on?()
-
-    {:ok, %{id: single}} = Notes.create_folder_marker(user, vault, "Open/One")
-    {:ok, _} = Notes.create_folder_markers(user, vault, ["Open/Two"])
+  test "rows made explicit from a marker are stamped", %{user: user, vault: vault} do
+    %{id: single} = Engram.Fixtures.insert_marker!(user, vault, "Open/One")
+    # FolderTable's missing-row path.
+    Engram.Fixtures.insert_marker!(user, vault, "Open/Two", flagged: false)
+    FolderTable.run_pass(user_ids: [user.id])
     assert explicit_seqs(user.id) == [0, 0]
 
     # FolderTable's present-row path: a marker whose row lost the flag.

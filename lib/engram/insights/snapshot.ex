@@ -403,7 +403,7 @@ defmodule Engram.Insights.Snapshot do
     # for the root when a live note has no reference or names the root row
     # (S6 step 1; a drift note, rare and healed by the drain, counts there
     # too). An empty folder counts by its explicit row (`empty_explicit`
-    # below): a marker keeps one (`Rows.ensure_markers/3`), so markers are
+    # below): a marker keeps one (`FolderTable`), so markers are
     # not counted themselves and never twice. No `folders` read per note (S6
     # step 3: there is no path hash to dedupe a marker by).
     folders_tags =

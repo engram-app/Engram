@@ -146,19 +146,4 @@ defmodule Engram.DeleteOpIdTest do
     row = Repo.get!(Folder, id, skip_tenant_check: true)
     assert {row.deleted_at, row.delete_op_id, row.explicit} == {nil, nil, true}
   end
-
-  # A self-host before its folder ledger closes still writes marker rows.
-  test "undeleting a folder marker row clears its stamp", %{user: user, vault: vault} = ctx do
-    :ok = Engram.Fixtures.marker_rows(ctx)
-    {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs"])
-    op = Ecto.UUID.generate()
-    {:ok, _} = Folders.delete(user, vault, "Docs", op_id: op)
-    [marker_id] = stamped(Note, vault, op)
-
-    {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs"])
-
-    marker = Engram.Fixtures.raw_note!(marker_id)
-    assert is_nil(marker.deleted_at)
-    assert is_nil(marker.delete_op_id)
-  end
 end

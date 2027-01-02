@@ -3,8 +3,8 @@ defmodule Engram.FolderMarkerTombstonesTest do
   # rename onto a deleted name moves the old folder in place beside the
   # name's tombstone. Every lookup by name must prefer the live one, else the
   # newest tombstone (#2121: folder delete raised MultipleResultsError).
-  # On prod the pair is two `folders` rows; until a self-host's folder ledger
-  # closes it is two `kind = 'folder'` marker rows with one folder_hmac.
+  # The pair is two `folders` rows, or, where an older release wrote them, two
+  # `kind = 'folder'` marker rows with one folder_hmac.
   use Engram.DataCase, async: true
 
   alias Engram.{Folders, Notes}
@@ -57,15 +57,13 @@ defmodule Engram.FolderMarkerTombstonesTest do
     end
   end
 
-  describe "marker rows" do
-    setup {Engram.Fixtures, :marker_rows}
-
+  describe "marker rows an older release wrote" do
     # The same pair as one live GateG marker (the moved GateF row) plus
     # GateG's tombstone.
     defp rename_onto_tombstone!(user, vault) do
-      {:ok, _} = Notes.create_folder_marker(user, vault, "GateG")
+      Engram.Fixtures.insert_marker!(user, vault, "GateG")
       {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "GateG")
-      {:ok, moved} = Notes.create_folder_marker(user, vault, "GateF")
+      moved = Engram.Fixtures.insert_marker!(user, vault, "GateF")
       {:ok, _} = Notes.rename_folder(user, vault, "GateF", "GateG")
       moved
     end
@@ -74,30 +72,31 @@ defmodule Engram.FolderMarkerTombstonesTest do
       user: user,
       vault: vault
     } do
-      rename_onto_tombstone!(user, vault)
+      moved = rename_onto_tombstone!(user, vault)
+      assert Engram.Fixtures.live_markers(user, vault) == ["GateG"]
 
       assert {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "GateG")
+      assert Engram.Fixtures.raw_note!(moved.id).deleted_at
+      assert Engram.Fixtures.explicit_folders(user, vault) == []
       assert {:ok, :not_found} = Notes.delete_folder_marker(user, vault, "GateG")
     end
 
-    test "re-creating that folder returns the live marker, not a new one", %{
-      user: user,
-      vault: vault
-    } do
-      moved = rename_onto_tombstone!(user, vault)
+    test "re-creating that folder changes nothing", %{user: user, vault: vault} do
+      rename_onto_tombstone!(user, vault)
 
-      assert {:ok, marker} = Notes.create_folder_marker(user, vault, "GateG")
-      assert marker.id == moved.id
-      assert marker.deleted_at == nil
+      assert {:ok, _} = Notes.create_folder_marker(user, vault, "GateG")
+      assert Engram.Fixtures.live_markers(user, vault) == ["GateG"]
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["GateG"]
     end
 
-    test "with only tombstones, re-create revives the newest one", %{user: user, vault: vault} do
-      moved = rename_onto_tombstone!(user, vault)
+    test "with only tombstones, re-create lists the folder and revives no marker", ctx do
+      %{user: user, vault: vault} = ctx
+      rename_onto_tombstone!(user, vault)
       {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "GateG")
 
-      assert {:ok, revived} = Notes.create_folder_marker(user, vault, "GateG")
-      assert revived.id == moved.id
-      assert revived.deleted_at == nil
+      assert {:ok, _} = Notes.create_folder_marker(user, vault, "GateG")
+      assert Engram.Fixtures.live_markers(user, vault) == []
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["GateG"]
     end
   end
 end

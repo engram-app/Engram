@@ -1,16 +1,15 @@
 defmodule Engram.Folders.MarkerStopTest do
-  # S6 step 4, phase 2 (Engram#2523): with markers stopped, a folder create
+  # S6 step 4 (Engram#2523): a folder create
   # makes the `folders` row explicit and inserts no `kind = 'folder'` row;
   # every listing, delete and undo works from the flag, and the vault seq
   # moves on each change as the marker write moved it.
   use Engram.DataCase, async: false
 
   alias Engram.{FolderRows, Folders, Notes, Repo, Vaults}
-  alias Engram.Folders.{MarkerStop, Rows}
+  alias Engram.Folders.Rows
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
-    Engram.ServiceConfig.put_override(:folder_marker_stop, true)
     %{user: user, vault: insert(:vault, user: user)}
   end
 
@@ -24,12 +23,6 @@ defmodule Engram.Folders.MarkerStopTest do
   end
 
   defp seq(user, vault), do: Vaults.current_seq(user.id, vault.id)
-
-  # The rollback floor is above release D (0.90.0, `Engram.Release.FloorTest`):
-  # the stop is live with no floor check.
-  test "the stop is live" do
-    assert MarkerStop.on?()
-  end
 
   test "a create writes no marker, lists the folder and moves the seq", %{user: u, vault: v} do
     before = seq(u, v)
@@ -149,7 +142,6 @@ defmodule Engram.Folders.MarkerStopTest do
   test "both stops: a nested explicit folder renamed into a doomed one is kept", ctx do
     %{user: u, vault: v} = ctx
     assert Engram.Folders.WriteStop.on?()
-    assert MarkerStop.on?()
 
     {:ok, %{folders: made}} = Folders.create_markers(u, v, ["B", "A", "A/x"])
     # A note in A: a bare tree takes the cascading bare-folder move instead.
@@ -237,12 +229,9 @@ defmodule Engram.Folders.MarkerStopTest do
     assert delete_since(u, v, "F", since) == ["F/M"]
   end
 
-  test "control: with markers written, a rename and an undo into a doomed folder are kept", %{
-    user: u,
-    vault: v
-  } do
-    Engram.ServiceConfig.put_override(:folder_marker_stop, false)
-    {:ok, _} = Folders.create_markers(u, v, ["F", "X", "F/Y"])
+  test "a rename and an undo of folders with old markers into a doomed one are kept", ctx do
+    %{user: u, vault: v} = ctx
+    Engram.Fixtures.insert_markers!(u, v, ["F", "X", "F/Y"])
     op = Ecto.UUID.generate()
     {:ok, _} = Folders.delete(u, v, "F/Y", recursive: true, op_id: op)
     since = seq(u, v)
@@ -252,11 +241,11 @@ defmodule Engram.Folders.MarkerStopTest do
     assert delete_since(u, v, "F", since) == ["F", "F/X", "F/Y"]
     assert markers(v) == 3
 
-    # Stamped though markers are written: release J writes no hash, so
-    # release I's reconcile must not judge these rows after a rollback.
-    assert %{rows: [[0, 0]]} =
+    # Every explicit row is stamped: with the seq of the op that placed it, or 0.
+    assert %{rows: [[0]]} =
              Repo.query!(
-               "SELECT max(explicit_seq), min(explicit_seq) FROM folders WHERE vault_id = $1",
+               "SELECT count(*) FROM folders " <>
+                 "WHERE vault_id = $1 AND explicit AND explicit_seq IS NULL",
                [Ecto.UUID.dump!(v.id)]
              )
   end
@@ -310,16 +299,9 @@ defmodule Engram.Folders.MarkerStopTest do
     assert "G/New" in Engram.Fixtures.explicit_folders(u, v)
   end
 
-  test "the test lever off: creates insert markers (an open ledger's path)", %{user: u, vault: v} do
-    Engram.ServiceConfig.put_override(:folder_marker_stop, false)
-    {:ok, _} = Folders.create_markers(u, v, ["K"])
-    assert markers(v) == 1
-    assert Engram.Fixtures.explicit_folders(u, v) == ["K"]
-  end
-
-  # Review of #2707, MEDIUM 2: release J has no runtime switch back to
-  # markers. A `folder_marker_stop` override row (left from release I, or
-  # written by hand) is ignored: a marker J wrote would live forever.
+  # Review of #2707, MEDIUM 2: there is no runtime switch back to markers. A
+  # `folder_marker_stop` override row (left from release I, or written by
+  # hand) is ignored.
   test "a folder_marker_stop override row cannot bring markers back", %{user: u, vault: v} do
     Engram.ServiceConfig.put_override(:service_overrides_enabled, true)
     Engram.Cache.clear_local(:service_overrides)
@@ -330,7 +312,6 @@ defmodule Engram.Folders.MarkerStopTest do
     )
 
     ExUnit.CaptureLog.capture_log(fn ->
-      assert MarkerStop.on?()
       {:ok, _} = Folders.create_markers(u, v, ["Off"])
       {:ok, _} = Notes.create_folder_marker(u, v, "Off/One")
     end)
@@ -406,13 +387,6 @@ defmodule Engram.Folders.MarkerStopTest do
     Engram.ReleaseIReconcile.pre_k_schema!()
     Engram.ReleaseIReconcile.run!()
     refute "C" in Engram.Fixtures.explicit_folders(u, v)
-  end
-
-  test "control: with the test lever off, creates still insert markers", %{user: u, vault: v} do
-    Engram.ServiceConfig.put_override(:folder_marker_stop, false)
-    {:ok, _} = Folders.create_markers(u, v, ["M"])
-    assert markers(v) == 1
-    assert Engram.Fixtures.explicit_folders(u, v) == ["M"]
   end
 
   test "the reconcile never clears a folder the stop made explicit", %{user: u, vault: v} do
