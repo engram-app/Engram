@@ -13,7 +13,7 @@
 alias Engram.Repo
 alias Engram.Billing.{LimitKeys, Plan, PlanCache}
 
-# Seed the three pricing tiers from LimitKeys catalog. Idempotent —
+# Seed the pricing tiers from LimitKeys catalog. Idempotent —
 # on_conflict replaces the limits JSONB so re-running ecto.setup drives
 # the matrix back to catalog defaults. Releases do NOT run this file, and
 # `engram_app` cannot write `plans` (#1766). Editing these rows does not
