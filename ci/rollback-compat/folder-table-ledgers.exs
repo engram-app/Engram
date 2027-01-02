@@ -43,7 +43,7 @@ Engram.Cache.evict_local(:explicit_folders, :done)
 # Location.on?/0 caches "not done" for a minute; drop it before reading.
 location = Engram.Notes.Location
 Code.ensure_loaded(location)
-if function_exported?(location, :forget_done, 1), do: apply(location, :forget_done, [nn.name()])
+if function_exported?(location, :forget_done, 1), do: location.forget_done(nn.name())
 
 IO.puts("LEDGERS_DONE=#{ft_done}")
 IO.puts("NOTE_NAME_DONE=#{nn_done}")
