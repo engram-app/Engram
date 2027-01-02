@@ -335,9 +335,8 @@ defmodule Engram.VaultTreeTest do
   end
 
   test "an old folder marker is never a note, live or deleted", %{user: u, vault: v} do
-    :ok = Engram.Fixtures.marker_rows(%{})
     note(u, v, "n.md")
-    {:ok, marker} = Engram.Notes.create_folder_marker(u, v, "A")
+    marker = Engram.Fixtures.insert_marker!(u, v, "A")
     assert marker.kind == "folder"
 
     for {:ok, _} = reply <- [

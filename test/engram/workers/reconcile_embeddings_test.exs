@@ -861,15 +861,14 @@ defmodule Engram.Workers.ReconcileEmbeddingsTest do
       refute_enqueued(worker: EmbedNote)
     end
 
-    test "skips folder marker rows (kind='folder')", ctx do
-      # Prod's old marker rows are of this kind; only a self-host still writes them.
-      :ok = Engram.Fixtures.marker_rows(ctx)
+    test "skips folder marker rows (kind='folder')" do
+      # Prod's old marker rows are of this kind; a self-host still holds them.
       user = insert(:user)
       insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
       {:ok, vault, _} = Engram.Vaults.register_vault(user, "Test", Ecto.UUID.generate())
 
-      {:ok, marker} = Engram.Notes.create_folder_marker(user, vault, "Empty")
+      marker = Engram.Fixtures.insert_marker!(user, vault, "Empty")
       # Sanity: marker has nil embed_hash, so the unfiltered query would pick it up.
       assert marker.kind == "folder"
       assert is_nil(marker.embed_hash)

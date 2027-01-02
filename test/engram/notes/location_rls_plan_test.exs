@@ -64,12 +64,11 @@ defmodule Engram.Notes.LocationRlsPlanTest do
 
     # Siblings at every level, so a probe by parent alone reads many rows
     # and the planner weighs the name (as LocationPlanTest does).
-    {:ok, _} =
-      Engram.Folders.create_markers(
-        user,
-        vault,
-        for(i <- 1..60, do: "R#{i}") ++ for(i <- 1..60, do: "A/S#{i}")
-      )
+    Engram.Fixtures.insert_markers!(
+      user,
+      vault,
+      for(i <- 1..60, do: "R#{i}") ++ for(i <- 1..60, do: "A/S#{i}")
+    )
 
     # Every note keyed, as S5 leaves a vault before its first move without
     # a cascade (the only state the name probe runs in). CI seed 805596 read
@@ -103,7 +102,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
   # The vault holds a folder renamed without a cascade (an empty marker, so
   # no note's chain changes): the S5 write shape.
   defp mark_moved!(user, vault) do
-    {:ok, _} = Engram.Folders.create_markers(user, vault, ["Moved"])
+    Engram.Fixtures.insert_markers!(user, vault, ["Moved"])
 
     Repo.query!(
       "UPDATE folders SET notes_cascaded = false WHERE vault_id = $1 AND parent_id IS NULL",

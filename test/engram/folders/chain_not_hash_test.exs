@@ -123,7 +123,7 @@ defmodule Engram.Folders.ChainNotHashTest do
   @tag :mid_upgrade_shape
   test "a folder delete keeps a row a live marker names by its chain path", ctx do
     %{user: u, vault: v} = ctx
-    {:ok, _} = Notes.create_folder_marker(u, v, "C/B")
+    Engram.Fixtures.insert_marker!(u, v, "C/B")
     b = row_id(u, v, "C/B")
 
     _ = tenant!(u, fn -> Rows.soft_delete(u, v.id, ["C"], Ecto.UUID.generate()) end)

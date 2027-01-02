@@ -298,7 +298,7 @@ defmodule Engram.Folders.LiveRefTest do
 
     test "batch move", %{user: u, vault: v} do
       put_note(u, v, "Box/n.md")
-      {:ok, %{folders: [%{id: marker}]}} = Notes.create_folder_markers(u, v, ["Box"])
+      [%{id: marker}] = Engram.Fixtures.insert_markers!(u, v, ["Box"])
       put_note(u, v, "Shelf/x.md")
 
       free? =

@@ -325,29 +325,6 @@ defmodule Engram.Folders.Rows do
 
   defp root_of(folder, root), do: if(normalize(folder) == "", do: root)
 
-  @doc """
-  Makes each `{folder, marker_id}` an explicit folder keeping the marker's UUID
-  (see the `explicit:` option of `ensure/4`). Sorted for the reason
-  `ensure_all/3` is.
-  """
-  @spec ensure_markers(map(), Ecto.UUID.t(), [{String.t(), Ecto.UUID.t()}]) :: :ok
-  def ensure_markers(user, vault_id, markers), do: ensure_markers(user, vault_id, markers, true)
-
-  # `stamp?` false: the caller stamps the rows itself (`make_explicit/3`, with
-  # the vault seq), so they are written once.
-  defp ensure_markers(user, vault_id, markers, stamp?) do
-    targets =
-      markers
-      |> Enum.uniq()
-      |> Enum.sort()
-      |> Enum.reverse()
-      |> Map.new(fn {folder, marker_id} -> {normalize(folder), marker_id} end)
-
-    # With no cap, the key is all that can fail.
-    _ = user |> ensure_set(vault_id, targets, stamp?) |> Crypto.unwrap_key!()
-    :ok
-  end
-
   # Every path `targets` needs, ancestors too, and the ids of those there now.
   defp known_paths(ctx, targets) do
     paths = targets |> Map.keys() |> Enum.flat_map(&prefixes/1) |> Enum.uniq()
@@ -1223,14 +1200,12 @@ defmodule Engram.Folders.Rows do
     do: from(f in Folder, where: f.user_id == ^user_id and f.vault_id == ^vault_id)
 
   @doc """
-  Whether folder listings read explicit folders from `folders.explicit`
-  instead of the `kind = 'folder'` marker rows (S6 step 4, Engram#2523):
-  once the flag equals the markers. `FolderTable`'s marker step SETS it for
-  every live marker (every marker writer has set it since the folders table
-  shipped), and the reconcile (the `ExplicitFolderReconcile` ledger until
-  release I, then boot migration 20261125100100) CLEARS it on every row no
-  live marker names. Until `FolderTable` is done (a self-host that skipped
-  releases) the markers are read.
+  Whether `folders.explicit` alone names every explicit folder (S6 step 4,
+  Engram#2523): once `FolderTable`'s marker step has set it for every live
+  `kind = 'folder'` marker an older release left. Until that ledger is done (a
+  self-host that skipped releases, or whose ledger a blocked row holds open) a
+  listing also reads the markers, or an empty folder would drop out of it. No
+  writer depends on this: a create sets the flag and writes no marker.
 
   Read from the ledger rows, cached a minute per node (`:explicit_folders`),
   so an open ledger costs one read a minute, not one a call, and a reopened
@@ -1241,16 +1216,9 @@ defmodule Engram.Folders.Rows do
   def explicit_reads? do
     Engram.ServiceConfig.get(:explicit_folders_ledger, :read) == :done or
       Engram.Cache.fetch(:explicit_folders, :done, fn ->
-        Enum.all?(gate_ledgers(), fn m ->
-          Engram.DataMigrations.completed_at(m.name(), m.version()) != nil
-        end)
+        Engram.DataMigrations.completed_at(FolderTable.name(), FolderTable.version()) != nil
       end)
   end
-
-  # The marker stop's floor is reached (no rollback target writes markers
-  # without the flag reads): folders the stop created have no marker to fall
-  # back to, so only `FolderTable` gates.
-  defp gate_ledgers, do: [FolderTable]
 
   @doc """
   The live explicit folder rows of `vault_id` (all of them, or only those
@@ -1761,7 +1729,7 @@ defmodule Engram.Folders.Rows do
     # may have no marker, so the reconcile must never clear it.
     _ = stamp_unseq([keeper])
 
-    # And, once markers stop, with this op's seq, like every row a move places.
+    # And with this op's seq, like every row a move places.
     :ok = stamp_placed(row.vault_id, [keeper])
 
     # Dead, it is out of the live-name index: its own name hash back.
@@ -1954,8 +1922,7 @@ defmodule Engram.Folders.Rows do
 
   # Folder ids (among `ids`) made explicit after `since_seq`, the vault seq
   # the delete read before its scan (`make_explicit/3` stamps it): a folder
-  # created inside the doomed one while its legs ran, which no marker marks
-  # once markers stop.
+  # created inside the doomed one while its legs ran.
   defp explicit_since(_ids, nil), do: MapSet.new()
 
   defp explicit_since(ids, since_seq) do
@@ -2140,24 +2107,18 @@ defmodule Engram.Folders.Rows do
   # stamped with the vault seq the op bumped in this transaction (every
   # caller does, under the seq lock), as `make_explicit/3` stamps a create:
   # `soft_delete/5`'s fence then keeps one placed inside a folder whose
-  # delete read its seq before, as the marker the op re-wrote kept it.
-  # Only once markers stop: before, that marker keeps it, and a stamp would
-  # hide the row from `ExplicitFolderReconcile` across a rollback.
+  # delete read its seq before.
   defp stamp_placed(_vault_id, []), do: :ok
 
   defp stamp_placed(vault_id, ids) do
-    if Engram.Folders.MarkerStop.on?() do
-      seq = Engram.Vaults.raw_current_seq(vault_id)
+    seq = Engram.Vaults.raw_current_seq(vault_id)
 
-      ids
-      |> Enum.chunk_every(@revive_page)
-      |> Enum.each(fn page ->
-        from(f in Folder, where: f.id in ^page and f.explicit)
-        |> Repo.update_all(set: [explicit_seq: seq])
-      end)
-    end
-
-    :ok
+    ids
+    |> Enum.chunk_every(@revive_page)
+    |> Enum.each(fn page ->
+      from(f in Folder, where: f.id in ^page and f.explicit)
+      |> Repo.update_all(set: [explicit_seq: seq])
+    end)
   end
 
   # The flag a merge moves onto a live row, stamped (`explicit_seq` 0 unless
@@ -2378,8 +2339,7 @@ defmodule Engram.Folders.Rows do
   end
 
   @doc """
-  Makes `folders` explicit on their rows alone, with no marker row
-  (`Engram.Folders.MarkerStop`), creating missing rows and ancestors.
+  Makes `folders` explicit on their rows, creating missing rows and ancestors.
   Returns `%{folder => id}` for the folders this call made explicit (none
   for those that already were). Takes the vault seq lock (lock order: the
   vault row before folder rows) only when something changes, bumps the seq
@@ -2406,7 +2366,10 @@ defmodule Engram.Folders.Rows do
       # Again under the lock: a concurrent create may have done some.
       new = not_explicit(user, vault_id, folders)
       {todo, past, _count} = split_fitting(user, vault_id, new, cap)
-      :ok = ensure_markers(user, vault_id, Enum.map(todo, &{&1, mint_id()}), false)
+      # Unstamped: the update below stamps the rows with this op's seq, once.
+      # With no cap, the key is all that can fail.
+      targets = Map.new(todo, &{normalize(&1), mint_id()})
+      _ = user |> ensure_set(vault_id, targets, false) |> Crypto.unwrap_key!()
       ids = ids_by_path(user, vault_id, todo)
 
       from(f in Folder, where: f.vault_id == ^vault_id and f.id in ^Map.values(ids))

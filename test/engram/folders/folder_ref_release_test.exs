@@ -314,12 +314,12 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       vault: v
     } do
       Engram.LegacyNullRefs.allow!()
-      {:ok, marker} = Notes.create_folder_marker(u, v, "Src")
+      marker = Engram.Fixtures.insert_marker!(u, v, "Src")
       note!(u, v, "Src/n.md")
       src = FolderRows.tree(u)["Src"].id
       straggler = straggler!(u, v, src)
       emptied_folder!(u, v, "T/Src")
-      {:ok, target} = Notes.create_folder_marker(u, v, "T")
+      target = Engram.Fixtures.insert_marker!(u, v, "T")
 
       assert {:ok, _} =
                rest_call!(fn -> Engram.Folders.batch_move(u, v, [marker.id], target.id) end)
@@ -387,7 +387,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # writers take, the marker is either seen here or created after.
     @tag :mid_upgrade_shape
     test "the marker's row and its ancestors stay", %{user: u, vault: v} do
-      {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
+      Engram.Fixtures.insert_marker!(u, v, "F/Sub")
       t = FolderRows.tree(u)
 
       assert Repo.with_tenant!(u.id, fn -> Rows.soft_delete(u, v.id, ["F"], nil) end) == 0
@@ -397,7 +397,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
     @tag :mid_upgrade_shape
     test "a recursive delete still removes the marker and its rows", %{user: u, vault: v} do
-      {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
+      Engram.Fixtures.insert_marker!(u, v, "F/Sub")
       t = FolderRows.tree(u)
 
       assert {:ok, _} = Engram.Folders.delete(u, v, "F", recursive: true)
@@ -412,7 +412,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       user: u,
       vault: v
     } do
-      {:ok, m} = Notes.create_folder_marker(u, v, "F/Sub")
+      m = Engram.Fixtures.insert_marker!(u, v, "F/Sub")
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
@@ -427,7 +427,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
     @tag :mid_upgrade_shape
     test "a delete that removed its markers logs nothing", %{user: u, vault: v} do
-      {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
+      Engram.Fixtures.insert_marker!(u, v, "F/Sub")
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
@@ -439,7 +439,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
     @tag :mid_upgrade_shape
     test "a deleted marker does not keep its row", %{user: u, vault: v} do
-      {:ok, m} = Notes.create_folder_marker(u, v, "F")
+      m = Engram.Fixtures.insert_marker!(u, v, "F")
       Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [dump(m.id)])
 
       assert Repo.with_tenant!(u.id, fn -> Rows.soft_delete(u, v.id, ["F"], nil) end) == 1
@@ -482,7 +482,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
     @tag :mid_upgrade_shape
     test "a live marker whose rows died gets a live row again", %{user: u, vault: v} do
-      {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
+      Engram.Fixtures.insert_marker!(u, v, "F/Sub")
       t = FolderRows.tree(u)
       kill_row!(u, t["F/Sub"].id)
       kill_row!(u, t["F"].id)
@@ -618,7 +618,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
     @tag :mid_upgrade_shape
     test "soft_delete's marker lookup is an index read", %{user: u, vault: v} do
-      {:ok, _} = Notes.create_folder_marker(u, v, "Clean1/M")
+      Engram.Fixtures.insert_marker!(u, v, "Clean1/M")
 
       {_, queries} =
         QueryRecorder.record(fn ->

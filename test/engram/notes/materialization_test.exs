@@ -69,28 +69,6 @@ defmodule Engram.Notes.MaterializationTest do
     assert {:ok, %{inserted: 0, existing: 2}} = Materialization.run(user, vault)
   end
 
-  # A self-host before its folder ledger closes still writes marker rows.
-  test "preserves HMAC binding on inserted markers", %{user: user, vault: vault} = ctx do
-    :ok = Engram.Fixtures.marker_rows(ctx)
-
-    {:ok, _} =
-      Notes.upsert_note(
-        user,
-        vault,
-        %{
-          "path" => "Projects/notes.md",
-          "content" => "x",
-          "mtime" => 1.0
-        },
-        actor: "api"
-      )
-
-    {:ok, _} = Materialization.run(user, vault)
-    [marker] = Notes.list_folder_markers(user, vault)
-    assert marker.folder_hmac != nil
-    assert byte_size(marker.folder_hmac) == 32
-  end
-
   test "brings a deleted folder back and counts it as inserted", %{
     user: user,
     vault: vault

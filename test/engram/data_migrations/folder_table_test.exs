@@ -54,7 +54,7 @@ defmodule Engram.DataMigrations.FolderTableTest do
   end
 
   defp seed!(user, vault) do
-    {:ok, marker} = Notes.create_folder_marker(user, vault, "Empty/Deep")
+    marker = Engram.Fixtures.insert_marker!(user, vault, "Empty/Deep")
 
     notes = %{
       root: note!(user, vault, "Root.md"),
@@ -220,7 +220,7 @@ defmodule Engram.DataMigrations.FolderTableTest do
 
     test "creates folders and markers `batch` to a transaction", %{user: u, vault: v} do
       for i <- 1..5, do: note!(u, v, "F#{i}/N.md")
-      for i <- 1..5, do: {:ok, _} = Notes.create_folder_marker(u, v, "M#{i}")
+      for i <- 1..5, do: Engram.Fixtures.insert_marker!(u, v, "M#{i}")
       unresolve!()
 
       {_, queries} =

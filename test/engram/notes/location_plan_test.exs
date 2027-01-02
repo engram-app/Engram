@@ -32,12 +32,11 @@ defmodule Engram.Notes.LocationPlanTest do
 
     # Siblings at every level, so a probe by parent alone reads many rows
     # and the planner weighs the name.
-    {:ok, _} =
-      Engram.Folders.create_markers(
-        user,
-        vault,
-        for(i <- 1..60, do: "R#{i}") ++ for(i <- 1..60, do: "A/S#{i}")
-      )
+    Engram.Fixtures.insert_markers!(
+      user,
+      vault,
+      for(i <- 1..60, do: "R#{i}") ++ for(i <- 1..60, do: "A/S#{i}")
+    )
 
     # Statistics and layout from these rows only, as prod's are current:
     # dead keys earlier tests leave in `notes_name_key_live` flip the name
@@ -50,7 +49,7 @@ defmodule Engram.Notes.LocationPlanTest do
   end
 
   defp mark_moved!(user, vault) do
-    {:ok, _} = Engram.Folders.create_markers(user, vault, ["Moved"])
+    Engram.Fixtures.insert_markers!(user, vault, ["Moved"])
 
     Repo.query!("UPDATE folders SET notes_cascaded = false WHERE vault_id = $1", [
       Ecto.UUID.dump!(vault.id)

@@ -1,8 +1,7 @@
 defmodule EngramWeb.MarkerStopSurfacesTest do
-  # S6 step 4, phase 2 (#2649 review, M3): every folder surface with markers
-  # stopped (`Engram.Folders.MarkerStop` on). REST, MCP and the plugin wire
-  # each create, rename or move, and delete an EMPTY folder, which with the
-  # stop on is a bare explicit folder row and nothing else; no marker row is
+  # S6 step 4 (#2649 review, M3): every folder surface. REST, MCP and the
+  # plugin wire each create, rename or move, and delete an EMPTY folder, which
+  # is a bare explicit folder row and nothing else; no marker row is
   # ever written, and the explicit listing follows each step.
   use EngramWeb.ConnCase, async: false
 
@@ -13,8 +12,6 @@ defmodule EngramWeb.MarkerStopSurfacesTest do
   setup :authed_api_conn
 
   setup %{user: user} do
-    Engram.ServiceConfig.put_override(:folder_marker_stop, true)
-    assert Engram.Folders.MarkerStop.on?()
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
     %{user: user}
   end

@@ -270,7 +270,7 @@ defmodule Engram.Folders.RenameRefusalTest do
 
       assert {:ok, %{notes: 3}} = Folders.rename(u, v, "A", "A")
 
-      {:ok, _} = Folders.create_markers(u, v, ["E"])
+      Engram.Fixtures.insert_markers!(u, v, ["E"])
       assert {:ok, _} = Folders.rename(u, v, "E", "F")
       assert folder_row(u, v, "F")
 

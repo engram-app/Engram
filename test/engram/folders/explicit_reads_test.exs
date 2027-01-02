@@ -2,17 +2,17 @@ defmodule Engram.Folders.ExplicitReadsTest do
   # S6 step 4, phase 1 (Engram#2523): folder listings read explicit folders
   # from `folders.explicit`, not from the `kind = 'folder'` marker rows, and
   # an id a listing hands out resolves for the id-keyed folder operations.
-  # Writers still insert markers in this release (the previous release reads
-  # them), so a marker with no explicit row, or the reverse, only exists here
-  # by a raw write: the reverse is what the write stop (phase 2) leaves.
+  # No writer inserts a marker; an older release's (`Fixtures.insert_marker!/4`)
+  # is read too until the `folder_table` ledger has flagged its folder.
   use Engram.DataCase, async: false
 
-  # Tagged: marker rows, which prod no longer writes or reads.
+  # Tagged: marker rows, which prod no longer holds.
   setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.{DataMigrations, FolderRows, Notes, QueryPlan, QueryRecorder, Repo}
   alias Engram.DataMigrations.FolderTable
   alias Engram.Folders.Rows
+  alias Engram.MCP.Handlers
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -26,13 +26,9 @@ defmodule Engram.Folders.ExplicitReadsTest do
     note
   end
 
-  # An explicit folder row with no live marker: what a cascade before #2639
-  # left on a row it kept (stale, the explicit-flag reconcile clears it), and
-  # what a writer leaves once markers stop (phase 2). The marker create makes
-  # the explicit row; the marker goes.
+  # An explicit folder row with no live marker: what every create leaves.
   defp explicit_without_marker!(user, vault, folder) do
     {:ok, %{folders: [%{id: id}]}} = Notes.create_folder_markers(user, vault, [folder])
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(id)])
     assert FolderRows.tree(user)[folder].explicit
     id
   end
@@ -64,7 +60,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
       %{user: u, vault: v} = ctx
       put_note(u, v, "D/n.md")
       row = FolderRows.tree(u)["D"].id
-      {:ok, %{folders: [%{id: marker}]}} = Notes.create_folder_markers(u, v, ["D"])
+      [%{id: marker}] = Engram.Fixtures.insert_markers!(u, v, ["D"])
       assert marker != row
 
       assert payload_ids(u, v)["D"] == row
@@ -86,17 +82,47 @@ defmodule Engram.Folders.ExplicitReadsTest do
       end
     end
 
-    @tag :mid_upgrade_shape
-    test "control: a self-host whose ledgers are open reads the markers", ctx do
-      %{user: u, vault: v} = ctx
+    # A self-host whose `folder_table` ledger is still open. An empty folder
+    # missing from a listing is one the plugin may trash on disk, so a marker
+    # the ledger has not reached is listed beside the folders made since.
+    test "an open ledger: an unflagged marker is listed everywhere", %{user: u, vault: v} do
       Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)
       refute Rows.explicit_reads?()
 
-      explicit_without_marker!(u, v, "NoMarker")
-      {:ok, %{folders: [%{id: m}]}} = Notes.create_folder_markers(u, v, ["Marked"])
+      made = explicit_without_marker!(u, v, "Made")
+      %{id: old} = Engram.Fixtures.insert_marker!(u, v, "Old/Empty", flagged: false)
+      flagged = put_flagged_over_marker!(u, v, "Both")
 
-      assert {:ok, ["Marked"]} = Notes.list_explicit_folders(u, v)
-      assert payload_ids(u, v) == %{"Marked" => m}
+      assert {:ok, ["Both", "Made", "Old/Empty"]} = Notes.list_explicit_folders(u, v)
+      # One listed twice by its marker and its row goes by the row's id.
+      assert payload_ids(u, v) == %{"Made" => made, "Old/Empty" => old, "Both" => flagged}
+      assert {:ok, ["Old/Empty"]} = Notes.resolve_folder_markers(u, v, [old])
+
+      assert {:ok, _, listing} = Handlers.handle("list_folder", u, v, %{"folder" => "Old"})
+      assert inspect(listing) =~ "Old/Empty"
+
+      # The ledger's pass flags it; the flag alone then lists it.
+      FolderTable.run_pass(user_ids: [u.id])
+      Engram.ServiceConfig.put_override(:explicit_folders_ledger, :done)
+      assert {:ok, ["Both", "Made", "Old/Empty"]} = Notes.list_explicit_folders(u, v)
+    end
+
+    test "an open ledger: an old unflagged marker's folder can be deleted", ctx do
+      %{user: u, vault: v} = ctx
+      Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)
+      Engram.Fixtures.insert_marker!(u, v, "Old", flagged: false)
+
+      assert {:ok, ["Old"]} = Notes.list_explicit_folders(u, v)
+      assert {:ok, :deleted} = Notes.delete_folder_marker(u, v, "Old")
+      assert {:ok, []} = Notes.list_explicit_folders(u, v)
+    end
+
+    # A marker made after its folder's row: each keeps its own id.
+    defp put_flagged_over_marker!(u, v, folder) do
+      id = explicit_without_marker!(u, v, folder)
+      %{id: marker} = Engram.Fixtures.insert_marker!(u, v, folder)
+      assert marker != id
+      id
     end
   end
 
@@ -287,7 +313,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
   @tag :mid_upgrade_shape
   test "a cascade that deletes a marker clears the flag on the row it keeps", ctx do
     %{user: u, vault: v} = ctx
-    {:ok, _} = Notes.create_folder_markers(u, v, ["K"])
+    Engram.Fixtures.insert_markers!(u, v, ["K"])
     put_note(u, v, "K/n.md")
     {:ok, rows} = Notes.scan_folders(u, v, ["K"])
     marker_rows = Enum.filter(rows, &(&1.kind == "folder"))

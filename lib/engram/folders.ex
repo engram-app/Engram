@@ -44,7 +44,6 @@ defmodule Engram.Folders do
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Folders.CreateGate
-  alias Engram.Folders.MarkerStop
   alias Engram.Folders.Rows
   alias Engram.Folders.ToolFolders
   alias Engram.Folders.Wire
@@ -664,14 +663,11 @@ defmodule Engram.Folders do
     e in Crypto.DekUnavailableError -> {:error, e.reason}
   end
 
-  # Markers stopped (S6 step 4): the vault seq before the scan, so the row
-  # delete keeps a folder made explicit inside the doomed one meanwhile
-  # (`Rows.soft_delete/5`), the job a live marker did. One seq read.
-  defp since_seq(user, vault, opts) do
-    if MarkerStop.on?(),
-      do: Keyword.put(opts, :since_seq, Vaults.current_seq(user.id, vault.id)),
-      else: opts
-  end
+  # The vault seq before the scan, so the row delete keeps a folder made
+  # explicit inside the doomed one meanwhile (`Rows.soft_delete/5`). One seq
+  # read.
+  defp since_seq(user, vault, opts),
+    do: Keyword.put(opts, :since_seq, Vaults.current_seq(user.id, vault.id))
 
   # Attachments, then content notes, then folder markers: each leg in
   # chunks, each chunk its own transaction (#2159). Markers go last so a
@@ -847,7 +843,7 @@ defmodule Engram.Folders do
       {:ok,
        %{
          notes: length(n.restored),
-         # Markers stopped, a revived folder is its row, not a marker.
+         # A revived folder is its row; `folders` counts an old marker's.
          folders: folders + length(explicit),
          attachments: length(a.restored),
          skipped: notes.skipped ++ atts.skipped ++ n.skipped ++ a.skipped
@@ -864,22 +860,16 @@ defmodule Engram.Folders do
   def restorable_until(user),
     do: Trash.expires_at(DateTime.utc_now(:second), Billing.trash_retention_days(user))
 
-  # Revives the op's folder rows. Markers stopped (S6 step 4), an empty
-  # explicit folder has no marker to re-create, so the explicit rows that came
-  # back are returned as created entries for `broadcast_created/4` (peers
-  # re-poll `/folders/explicit`). Markers on: none, `restore_markers/3` does it.
+  # Revives the op's folder rows. The explicit ones that came back are
+  # returned as created entries for `broadcast_created/4` (peers re-poll
+  # `/folders/explicit`).
   defp restore_rows(user, vault, op_id) do
     # Each page is back at once, so clients hear of it even if a later one fails.
     reread = fn -> broadcast_reread(user, vault) end
 
-    if MarkerStop.on?() do
-      # Revived explicit rows and the live rows an explicit one merged into.
-      {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id, reread)
-      restored_entries(user, vault, ids)
-    else
-      _ = Rows.restore_op_explicit(user, vault.id, op_id, reread)
-      []
-    end
+    # Revived explicit rows and the live rows an explicit one merged into.
+    {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id, reread)
+    restored_entries(user, vault, ids)
   end
 
   defp restored_entries(_user, _vault, []), do: []
@@ -901,8 +891,8 @@ defmodule Engram.Folders do
       else: broadcast_created(user, vault, entries, nil)
   end
 
-  # The marker create path already revives a tombstoned marker in place
-  # (and leaves a live one alone), so a restore is a create of the names.
+  # Markers an older release wrote, in a delete this op undoes: each comes back
+  # as its folder's explicit row. The marker itself stays deleted.
   defp restore_markers(user, vault, names) do
     names
     |> Enum.chunk_every(Notes.max_batch_folders())

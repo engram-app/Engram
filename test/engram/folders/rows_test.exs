@@ -283,11 +283,6 @@ defmodule Engram.Folders.RowsTest do
       ids
     end
 
-    defp ensure_markers!(user, vault, markers) do
-      {:ok, :ok} =
-        Repo.with_tenant(user.id, fn -> Rows.ensure_markers(user, vault.id, markers) end)
-    end
-
     test "non-normalized folder strings resolve to their leaf, \"\" to the root", %{
       user: u,
       vault: v
@@ -328,24 +323,6 @@ defmodule Engram.Folders.RowsTest do
       assert c.parent_id == ab
       assert by_id[ids["A/E"]].parent_id == a
       assert by_id[by_id[ids["F/G"]].parent_id].parent_id == nil
-    end
-
-    test "tombstoned markers are revived inside a batch, keeping their ids", %{user: u, vault: v} do
-      m1 = Ecto.UUID.generate()
-      m2 = Ecto.UUID.generate()
-      ensure!(u, v, "Gone/One", explicit: m1)
-
-      Repo.with_tenant(u.id, fn ->
-        Repo.update_all(from(f in Folder, where: f.id == ^m1),
-          set: [deleted_at: DateTime.utc_now()]
-        )
-      end)
-
-      ensure_markers!(u, v, [{"Gone/One", m1}, {"Gone/Two", m2}, {"Fresh", Ecto.UUID.generate()}])
-
-      live = rows(u, v) |> Enum.reject(& &1.deleted_at) |> Map.new(&{&1.id, &1})
-      assert live[m1].explicit and live[m2].explicit
-      assert length(Map.keys(live)) == 4
     end
 
     test "a batch adopts an existing row as a parent", ctx do
