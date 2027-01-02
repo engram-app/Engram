@@ -84,14 +84,15 @@ def slow_first_poll(monkeypatch):
 
 
 VAULT_ID = "00000000-0000-0000-0000-000000000001"
+NOTE_ID = "00000000-0000-0000-0000-000000000002"
 
 
 def test_slow_first_poll_does_not_use_up_the_chunk_wait(monkeypatch, slow_first_poll):
     monkeypatch.setattr(crypto_probe, "psql_one", lambda *a: str(int(slow_first_poll())))
-    crypto_probe.wait_for_chunks_committed(VAULT_ID, "abc123==", timeout=30)
+    crypto_probe.wait_for_chunks_committed(VAULT_ID, NOTE_ID, timeout=30)
 
 
 def test_slow_first_poll_does_not_use_up_the_index_wait(monkeypatch, slow_first_poll):
     monkeypatch.setattr(crypto_probe, "_qdrant_has_point", slow_first_poll)
     monkeypatch.setattr(crypto_probe, "_embed_job_state", lambda *a: ("completed", ""))
-    crypto_probe.wait_for_qdrant_indexed(VAULT_ID, "abc123==", timeout=30)
+    crypto_probe.wait_for_qdrant_indexed(VAULT_ID, NOTE_ID, timeout=30)

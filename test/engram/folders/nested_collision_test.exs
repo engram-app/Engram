@@ -212,8 +212,7 @@ defmodule Engram.Folders.NestedCollisionTest do
           "SELECT indexname FROM pg_indexes WHERE tablename = 'notes' AND indexdef LIKE 'CREATE UNIQUE INDEX%'"
         )
 
-      # Release L's name guard ships dark (`NotesPathExpand.steps/1`), so the
-      # index exists only where its flag turned it on.
+      # `:mid_upgrade_shape` is from before release L built its name guard.
       live = [Engram.Release.NotesPathExpand.unique_index() | List.flatten(rows)]
       assert Folders.path_uniques() -- live == []
     end

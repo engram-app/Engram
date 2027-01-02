@@ -50,6 +50,22 @@ defmodule EngramWeb.McpImportChatFilesTest do
         }
       )
 
+  test "only ChatGPT is offered the tool: no other app can fill `files`", %{conn: conn} do
+    listed = fn agent ->
+      conn
+      |> recycle()
+      |> put_req_header("user-agent", agent)
+      |> post("/api/mcp", %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"})
+      |> json_response(200)
+      |> get_in(["result", "tools"])
+      |> Enum.count(&(&1["name"] == "import_chat_files"))
+    end
+
+    assert listed.("openai-mcp/1.0.0") == 1
+    assert listed.("claude-code/2.1.357") == 0
+    assert listed.("Claude-User") == 0
+  end
+
   test "starts one import job for up to 20 files and reports each file",
        %{conn: conn, user: user} do
     body =

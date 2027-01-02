@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.141.0](https://github.com/engram-app/Engram/compare/0.140.2...0.141.0) (2027-01-01)
+
+
+### Features
+
+* Claude plugin and ChatGPT listing for skills ([#3521](https://github.com/engram-app/Engram/issues/3521)) ([a8a9095](https://github.com/engram-app/Engram/commit/a8a9095ae712f06a65ac9f438db6822eb0bbb647))
+* clear empty folders in over-limit vaults ([#3503](https://github.com/engram-app/Engram/issues/3503)) ([a7b26f3](https://github.com/engram-app/Engram/commit/a7b26f310a458aff1606cd83c48e597a4e0e2955))
+* empty old stored note text (off) ([#3511](https://github.com/engram-app/Engram/issues/3511)) ([9839a77](https://github.com/engram-app/Engram/commit/9839a770e3a26b47ea461c0a441fcef5ef5b2999))
+* keep trashed vectors for a set time ([#3510](https://github.com/engram-app/Engram/issues/3510)) ([73078d2](https://github.com/engram-app/Engram/commit/73078d2193eb04f38564dc11d6fa5687b94e2ce4))
+* notes stop storing a folder copy (off) ([#3517](https://github.com/engram-app/Engram/issues/3517)) ([c609460](https://github.com/engram-app/Engram/commit/c60946083b55275dda133be0814595b33e0d3d8b))
+* repair listed notes with two texts (off) ([#3514](https://github.com/engram-app/Engram/issues/3514)) ([ec0bb53](https://github.com/engram-app/Engram/commit/ec0bb53132212a549a917338840a3b84f753ab6e))
+* scoped keys for the vector DB ([#3507](https://github.com/engram-app/Engram/issues/3507)) ([65c14cf](https://github.com/engram-app/Engram/commit/65c14cfea6620e337d2e2417f287c24ca0f08aac))
+* self-host reaches the current notes shape ([#3520](https://github.com/engram-app/Engram/issues/3520)) ([66b4d4f](https://github.com/engram-app/Engram/commit/66b4d4f46c7b0e749e4266d10b6e98db2f54f722))
+* support a two-server vector DB ([#3508](https://github.com/engram-app/Engram/issues/3508)) ([782742a](https://github.com/engram-app/Engram/commit/782742a2c534fac4d2a855af51004a778de87783))
+* test the AI skills, cut eight to six ([#3512](https://github.com/engram-app/Engram/issues/3512)) ([135cd20](https://github.com/engram-app/Engram/commit/135cd20a1f5373694a0494c65565499cd4373adb))
+
+
+### Bug Fixes
+
+* read vector collection before creating it ([#3515](https://github.com/engram-app/Engram/issues/3515)) ([c9d660f](https://github.com/engram-app/Engram/commit/c9d660f7e3ac93a797319c7d9f0f32c159d23e33))
+
 ## [0.140.2](https://github.com/engram-app/Engram/compare/0.140.1...0.140.2) (2027-01-01)
 
 

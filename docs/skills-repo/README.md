@@ -1,19 +1,14 @@
-# Engram skills
+# Engram AI Memory
 
-Skills that teach an AI app to work well with your [Engram](https://engram.page) notes.
+Engram is AI memory you can read and edit. It keeps what you save as plain markdown notes, and you can open the same notes in Obsidian, in the Engram web app or on your phone. This plugin connects Claude to your notes and adds six skills for keeping them in order.
 
-## Install
+You need an [Engram](https://engram.page) account. Add the plugin, connect **Engram** under Connectors and sign in.
 
-1. Connect Engram to your AI app. Its MCP address is `https://mcp.engram.page`, and the [docs](https://engram.page/docs) have the steps for each app.
-2. Add the skills:
+## Try it
 
-```bash
-npx skills add engram-app/skills
-```
+<!-- try-it -->
 
-In ChatGPT, the Engram plugin brings the skills with it.
-
-## What is in here
+## Skills
 
 | Skill | What it does |
 |---|---|
@@ -21,8 +16,28 @@ In ChatGPT, the Engram plugin brings the skills with it.
 | `save` | Saves to the right note without overwriting or duplicating |
 | `organize` | Checks a folder against its index, merges duplicates, and changes only what you pick |
 | `make-a-template` | Turns notes that look alike into a template |
-| `make-a-skill` | Writes a skill for a job you repeat |
-| `bring-skills-in` | Copies skills you already have into Engram |
+| `make-a-skill` | Writes a skill for a job you repeat, as a note you can edit |
+| `bring-skills-in` | Copies skills you already have into Engram, one list for you to pick from |
+
+## What it can reach
+
+- **Your Engram notes.** Claude searches, reads, writes, moves and deletes notes, and adds files you choose to upload, through `https://mcp.engram.page`, in the vaults you allow when you sign in. Deleted notes go to a trash you can restore from for a limited time.
+- **Skill files on your computer, only with `bring-skills-in`.** When you ask for it, and the app can read local files, Claude looks in skill folders such as `~/.claude/skills`. It shows you a list and copies only the ones you pick to your Engram account. The skill tells Claude to leave passwords and keys out.
+- **The Engram team, only for feedback.** When you ask, or an Engram tool fell short, Claude can send us a short message. It is told never to include your notes or personal data.
+
+The plugin has no scripts and no hooks. What you save is stored in your Engram account, encrypted at rest. You can revoke access from your account at any time. See the [privacy policy](https://engram.page/privacy).
+
+## Help
+
+[Setup for each app](https://engram.page/docs/mcp), [every tool explained](https://engram.page/docs/mcp/tools), and [support](https://engram.page/support).
+
+## Other AI apps
+
+Connect `https://mcp.engram.page` in the app, then add the skills:
+
+```bash
+npx skills add engram-app/skills
+```
 
 ## Changes
 

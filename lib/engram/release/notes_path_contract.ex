@@ -26,7 +26,7 @@ defmodule Engram.Release.NotesPathContract do
       names-only reads: a later reopen of `note_name_key` by its daily
       re-verify never sends reads back to the dropped keys;
     * the name collision guard `notes_name_live` is VALID (L's
-      `notes_name_unique_build`, flag default off on a self-host): O reads
+      `notes_name_unique_build`, which runs before this): O reads
       by name alone only then (`Engram.Notes.Location.names_only?/0`), and
       it replaces `notes_path_live` and `notes_user_vault_path_v2`, which
       this drops (a warning each boot);
@@ -34,7 +34,9 @@ defmodule Engram.Release.NotesPathContract do
       credential, `NotesPathExpand.count/2`): every live note must be
       findable by its folder row and name once its path keys are gone. The
       key trigger leaves `name_key` NULL on a note with no folder reference,
-      so this also holds the drop for a root note that never got one.
+      so this also holds the drop for a root note that never got one. A
+      login that row security filters would count 0 whatever is there, so it
+      holds the drop instead (`BootStep.cross_tenant/3`).
 
   Then, in order, each statement once per boot (`BootStep.exec/3`): the
   `notes_derive_core_keys` function and trigger without the two link keys
@@ -114,8 +116,8 @@ defmodule Engram.Release.NotesPathContract do
     end
   end
 
-  # A warning: the install is not ready yet (a self-host with the guard's
-  # flag off, a backfill still running), not broken.
+  # A warning: the install is not ready yet (the guard not built, a backfill
+  # still running), not broken.
   defp deferred(reason) do
     Logger.warning(
       "notes_path_contract #{reason}; the drop waits for it",

@@ -5,7 +5,8 @@ defmodule Engram.ProdShape do
     * release P's `notes.path_*` contract and release R5's `chunks` drop,
       which `mix engram.migrate` holds back under `:contract_floors`
       `:hold` (config/test.exs);
-    * `notes_name_live`, built in prod and off by default on a fresh install;
+    * `notes_name_live`, which the boot steps build: put back here in case a
+      killed run left the database without it;
     * no PUBLIC privilege on `public`: the PG18 wipe recreated prod's schema
       with grants to named roles only (#3096).
 
