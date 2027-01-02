@@ -344,3 +344,11 @@
 # note_folder_copy_drop_not_null_expand (Engram#3052): one ALTER TABLE
 # statement for both columns. Not yet confirmed by a run.
 20270101150000 ALTER TABLE public.notes
+
+# subscriptions_tier_personal_expand (the Personal plan): DROP CONSTRAINT IF
+# EXISTS (it exists since 20260702150100, so the drop is logged too), ADD
+# CONSTRAINT NOT VALID and VALIDATE. Not yet confirmed by a run.
+20270101210000 ALTER TABLE public.subscriptions
+20270101210000 ALTER TABLE public.subscriptions
+20270101210000 ALTER TABLE public.subscriptions
+20270101210000 DROP table constraint subscriptions_tier_check on public.subscriptions
