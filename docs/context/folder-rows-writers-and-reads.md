@@ -64,7 +64,7 @@ root notes left NULL by older writers. Tombstones keep NULL: S6 step 9's
 ## One module owns the table
 
 `Engram.Folders.Rows`: hashes, name encryption, `ensure/4` (find-or-create a
-path), `ensure_all/3`, `ensure_markers/3`, `subtree/3`, `subtree_refs/3`,
+path), `ensure_all/3`, `subtree/3`, `subtree_refs/3`,
 `ids_at/3`, `rename/4`, `soft_delete/4`, `restore_op/2`, `unmark_explicit/3`.
 Everything runs inside the caller's `Repo.with_tenant`. `FolderTable` (the
 backfill) shares its primitives and nothing else (it works in memory on the
@@ -83,7 +83,7 @@ no savepoint needed). Call it AFTER the vault seq lock like every other writer.
 | note rename (REST, MCP, ProjectVaultIndex, batch move) | `Notes.do_rename_note_inner` |
 | folder rename / move (REST, MCP, wire) | `Folders.rename/5` -> `Notes.rename_folder_uncascaded/5`: `Rows.rename(.., uncascaded: seq)`, one row, no note row |
 | folder merge (rename onto a live folder), batch move | `Notes.do_rename_folder` (the cascade): `Rows.rename` then `Rows.ensure_all` |
-| folder marker create / revive | `Notes.upsert_folder_batch`, `do_create_folder_marker`: `Rows.ensure_markers` |
+| explicit folder create (`folders.explicit`, no marker row) | `Notes.create_folder_marker`, `Notes.upsert_folder_batch`: `Rows.make_explicit/4` |
 | marker-only delete | `Notes.delete_folder_marker`: `Rows.unmark_explicit` |
 | folder delete / restore | `Folders.delete_scanned`, `Folders.do_restore_op` |
 | attachment upload (single, chunked) | `Attachments.write_row` (via `commit_row`) |
