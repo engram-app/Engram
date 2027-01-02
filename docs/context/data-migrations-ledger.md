@@ -90,9 +90,8 @@ Bump `version/0` to reopen a migration. `DataMigrations.done?/2` treats a stored
 higher version as done, so a rollback to older code does not redo work. Only
 `true` is cached (in `:persistent_term`). A done migration goes back to
 not-done only through a code change (which restarts the node) or
-`DataMigrations.reopen/2` (a re-verify that finds work, or the runbook
-below), which drops the cache on every connected node (a cache-sync
-broadcast).
+`DataMigrations.reopen/2` (a re-verify that finds work), which drops the
+cache on every connected node (a cache-sync broadcast).
 
 `IndexVersions` is the exception: its `name/0` embeds the chunker, keyword and
 embed model versions, so bumping any of them is a new, not-done migration.
