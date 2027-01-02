@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.142.0](https://github.com/engram-app/Engram/compare/0.141.0...0.142.0) (2027-01-02)
+
+
+### Features
+
+* **billing:** add the Personal plan ([#3522](https://github.com/engram-app/Engram/issues/3522)) ([e8786c0](https://github.com/engram-app/Engram/commit/e8786c0cb2896d963f20432c5bac881e7b99b12c))
+
+
+### Bug Fixes
+
+* **billing:** show real plan change amounts ([#3524](https://github.com/engram-app/Engram/issues/3524)) ([441d41e](https://github.com/engram-app/Engram/commit/441d41ec7ffc82e1e4ff37b37b287b8e9efa02bc))
+
 ## [0.141.0](https://github.com/engram-app/Engram/compare/0.140.2...0.141.0) (2027-01-01)
 
 
