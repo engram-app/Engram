@@ -2,11 +2,11 @@ import type { MsgKey } from "@/i18n/ui-text";
 import { useBillingStatus } from "../api/queries";
 import { useConfig } from "../config-context";
 import { isMember } from "../lib/is-member";
-import { FREE_TIER, PLAN_CATALOG } from "./plan-cards";
+import { TIER_NAMES, TIERS, type Tier } from "./tiers";
 
 export interface CurrentPlan {
 	name: MsgKey;
-	tier: "free" | "starter" | "pro";
+	tier: Tier;
 }
 
 /**
@@ -21,10 +21,5 @@ export function usePlan(): CurrentPlan | null {
 	if (!(billingEnabled && data)) {
 		return null;
 	}
-	if (data.tier === "free") {
-		return { name: FREE_TIER.name, tier: "free" };
-	}
-	return isMember(Object.keys(PLAN_CATALOG), data.tier)
-		? { name: PLAN_CATALOG[data.tier].name, tier: data.tier }
-		: null;
+	return isMember(TIERS, data.tier) ? { name: TIER_NAMES[data.tier], tier: data.tier } : null;
 }

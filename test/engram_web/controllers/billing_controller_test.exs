@@ -263,6 +263,8 @@ defmodule EngramWeb.BillingControllerTest do
 
       assert body["client_token"] == "live_token_test_fake"
       assert body["environment"] == "sandbox"
+      assert body["price_ids"]["personal"]["monthly"] == "pri_personal_monthly_test"
+      assert body["price_ids"]["personal"]["annual"] == "pri_personal_annual_test"
       assert body["price_ids"]["starter"]["monthly"] == "pri_starter_monthly_test"
       assert body["price_ids"]["starter"]["annual"] == "pri_starter_annual_test"
       assert body["price_ids"]["pro"]["monthly"] == "pri_pro_monthly_test"
@@ -850,10 +852,11 @@ defmodule EngramWeb.BillingControllerTest do
 
         {:ok,
          %{
-           "old_total" => 1400,
-           "new_total" => 700,
-           "immediate_charge_or_credit" => -700,
-           "next_billed_at" => "2026-07-01T00:00:00Z"
+           "next_billed_at" => "2026-07-01T00:00:00Z",
+           "immediate_transaction" => %{
+             "details" => %{"totals" => %{"grand_total" => "0", "credit_to_balance" => "700"}}
+           },
+           "next_transaction" => %{"details" => %{"totals" => %{"grand_total" => "700"}}}
          }}
       end)
 
@@ -862,8 +865,11 @@ defmodule EngramWeb.BillingControllerTest do
         |> post("/api/billing/plan-change/preview", %{"target_price_id" => "pri_pro_monthly_test"})
         |> json_response(200)
 
-      assert body["old_total"] == 1400
-      assert body["new_total"] == 700
+      assert body == %{
+               "immediate_charge_or_credit" => -700,
+               "new_total" => 700,
+               "next_billed_at" => "2026-07-01T00:00:00Z"
+             }
     end
 
     test "missing target_price_id returns 422", %{conn: conn} do

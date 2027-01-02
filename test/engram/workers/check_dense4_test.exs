@@ -11,9 +11,6 @@ defmodule Engram.Workers.CheckDense4Test do
   import Engram.ServiceFlagsHelpers
   import ExUnit.CaptureLog
 
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.Entry
-  alias Engram.DataMigrations.NoteIndexState, as: Ledger
   alias Engram.FakeDenseStore, as: Store
   alias Engram.Maintenance.Cursor
   alias Engram.ServiceConfig
@@ -43,16 +40,9 @@ defmodule Engram.Workers.CheckDense4Test do
 
     on_exit(fn ->
       clear()
-      DataMigrations.reset_cache()
       Logger.configure(level: level)
     end)
 
-    Repo.insert!(
-      %Entry{name: Ledger.name(), version: Ledger.version(), completed_at: DateTime.utc_now()},
-      skip_tenant_check: true
-    )
-
-    DataMigrations.reset_cache()
     accounts = %{small: account(4_999), middle: account(5_000), large: account(25_000)}
 
     points =

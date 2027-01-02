@@ -8,8 +8,6 @@ defmodule Engram.Insights.SnapshotNotesPassTest do
   """
   use Engram.DataCase, async: false
 
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.NoteSizes
   alias Engram.FolderRows
   alias Engram.Insights.Snapshot
   alias Engram.Insights.VaultDailyMetric
@@ -66,7 +64,7 @@ defmodule Engram.Insights.SnapshotNotesPassTest do
   end
 
   # A marker's explicit folder row, keeping the marker's UUID, as
-  # `Rows.ensure_markers/3` writes it in the marker's own transaction: an
+  # a marker's writer wrote it in the marker's own transaction: an
   # empty folder counts by that row (S6 step 3).
   defp marker_row!(user, vault, id) do
     Repo.query!(
@@ -215,9 +213,8 @@ defmodule Engram.Insights.SnapshotNotesPassTest do
   # Red before: the statement planned two scans of `notes`, one per subquery.
   test "the vault scan reads notes once" do
     fixtures()
-    # Sizes from the narrow state rows, so `notes` is read for folders and
-    # tags only (the wide size path is the pre-ledger fallback).
-    DataMigrations.mark_done(NoteSizes.name(), NoteSizes.version())
+    # Sizes come from the narrow state rows, so `notes` is read for folders
+    # and tags only.
 
     {_, queries} = QueryRecorder.record(fn -> Snapshot.run() end)
     me = self()

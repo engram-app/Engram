@@ -28,16 +28,16 @@ config :engram, :name_reads_ledger, :done
 # Every row a test writes is keyed by the trigger, so the suite runs as
 # done; a test of the gate puts `:note_name_key_ledger, :read`.
 config :engram, :note_name_key_ledger, :done
-# Folder listings read `folders.explicit` as in prod, where its ledgers are
-# done (`Engram.Folders.Rows.explicit_reads?/0`). A test of the marker
-# fallback puts a per-process override of `:explicit_folders_ledger`, `:read`.
+# Folder listings read `folders.explicit` alone, as in prod, where the
+# `folder_table` ledger is done (`Engram.Folders.Rows.explicit_reads?/0`). A
+# test of an open ledger puts a per-process override of
+# `:explicit_folders_ledger`, `:read`.
 config :engram, :explicit_folders_ledger, :done
-# Prod's post-contract shape: the marker write stop is live (release D),
-# `notes.path_*` writes are stopped and release P's drop has run. The test DB
-# matches (`Engram.ProdShape`). A test of an older shape restores it and puts
-# `put_override(:folder_marker_stop | :path_write_gate | :path_contracted,
-# false)` per process.
-config :engram, :folder_marker_stop, true
+
+# Prod's post-contract shape: `notes.path_*` writes are stopped and release
+# P's drop has run. The test DB matches (`Engram.ProdShape`). A test of an
+# older shape restores it and puts
+# `put_override(:path_write_gate | :path_contracted, false)` per process.
 config :engram, :path_write_gate, true
 config :engram, :path_contracted, true
 # Holds the boot contracts so `engram.migrate` alone never drops anything;
@@ -206,6 +206,8 @@ config :engram, :clerk_issuer, nil
 config :engram, :paddle_api_key, "pdl_apns_test_fake"
 config :engram, :paddle_notification_secret, "pdl_ntfn_test_fake"
 config :engram, :paddle_client_token, "live_token_test_fake"
+config :engram, :paddle_personal_monthly_price_id, "pri_personal_monthly_test"
+config :engram, :paddle_personal_annual_price_id, "pri_personal_annual_test"
 config :engram, :paddle_starter_monthly_price_id, "pri_starter_monthly_test"
 config :engram, :paddle_starter_annual_price_id, "pri_starter_annual_test"
 config :engram, :paddle_pro_monthly_price_id, "pri_pro_monthly_test"

@@ -110,7 +110,7 @@ Definitions that are easy to get wrong:
 - **Paid** = a `payment_completed` with a non-zero `amount_bucket`, or a
   non-discounted `subscription_started`. A 100%-off comp never counts.
 - **MRR** counts only entitled subscriptions whose user has a real payment
-  in the event log, at list price (Starter $7, Pro $14). Comped accounts,
+  in the event log, at list price (Personal $3.75, Starter $7, Pro $14). Comped accounts,
   trials and subscriptions older than the event log show as
   `unverified_subscriptions`. Expect MRR to under-read until the first
   renewal of every real subscription lands in the log.

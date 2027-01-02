@@ -246,16 +246,7 @@ defmodule EngramWeb.BillingController do
     json(
       conn,
       Map.merge(paddle_client_config(), %{
-        price_ids: %{
-          starter: %{
-            monthly: Application.get_env(:engram, :paddle_starter_monthly_price_id),
-            annual: Application.get_env(:engram, :paddle_starter_annual_price_id)
-          },
-          pro: %{
-            monthly: Application.get_env(:engram, :paddle_pro_monthly_price_id),
-            annual: Application.get_env(:engram, :paddle_pro_annual_price_id)
-          }
-        },
+        price_ids: Billing.price_ids(),
         customer_email: user.email,
         customer_id: customer_id,
         retain_customer_id: Billing.retain_customer_id(customer_id),
@@ -529,21 +520,12 @@ defmodule EngramWeb.BillingController do
   defp maybe_put(map, key, value) when is_binary(value), do: Map.put(map, key, value)
   defp maybe_put(map, _key, _other), do: map
 
-  # Allow-list: only the 4 catalog price IDs surfaced by /billing/config are
+  # Allow-list: only the catalog price IDs surfaced by /billing/config are
   # valid plan-change targets. Without this guard a caller could submit an
   # arbitrary Paddle price (sibling product, archived $0, deprecated tier) and
   # Paddle might accept the swap, letting users escape the catalog.
   defp valid_catalog_price_id?(price_id) do
-    catalog =
-      [
-        Application.get_env(:engram, :paddle_starter_monthly_price_id),
-        Application.get_env(:engram, :paddle_starter_annual_price_id),
-        Application.get_env(:engram, :paddle_pro_monthly_price_id),
-        Application.get_env(:engram, :paddle_pro_annual_price_id)
-      ]
-      |> Enum.filter(&is_binary/1)
-
-    price_id in catalog
+    price_id in Enum.flat_map(Billing.price_ids(), fn {_tier, ids} -> Map.values(ids) end)
   end
 
   @doc "Mint a transaction id for the in-app Paddle.js payment-method overlay."

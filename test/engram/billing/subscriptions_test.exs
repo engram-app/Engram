@@ -60,6 +60,23 @@ defmodule Engram.Billing.SubscriptionsTest do
     end
   end
 
+  # The fields of Paddle's `PATCH /subscriptions/{id}/preview` reply we read,
+  # with amounts as sandbox sent them on 2027-01-01 (strings, in cents).
+  defp paddle_preview(immediate_totals, next_grand_total) do
+    %{
+      "next_billed_at" => "2027-02-02T02:10:48.041Z",
+      "immediate_transaction" => %{"details" => %{"totals" => immediate_totals}},
+      "next_transaction" => %{"details" => %{"totals" => %{"grand_total" => next_grand_total}}}
+    }
+  end
+
+  defp preview(data) do
+    user = insert(:user)
+    insert(:subscription, user: user)
+    expect(Engram.Paddle.ClientMock, :preview_subscription_update, fn _, _, _ -> {:ok, data} end)
+    Subscriptions.preview_plan_change(user, "pri_new")
+  end
+
   describe "preview_plan_change/2" do
     test "calls Paddle preview with items + prorated_immediately mode" do
       user = insert(:user)
@@ -70,17 +87,57 @@ defmodule Engram.Billing.SubscriptionsTest do
         assert [%{price_id: "pri_new", quantity: 1}] = items
         assert Keyword.get(opts, :proration_billing_mode) == "prorated_immediately"
 
-        {:ok,
-         %{
-           old_total: 1400,
-           new_total: 700,
-           immediate_charge_or_credit: -700,
-           next_billed_at: ~U[2026-07-01 00:00:00Z]
-         }}
+        {:ok, paddle_preview(%{"grand_total" => "354", "credit_to_balance" => "0"}, "762")}
       end)
 
-      assert {:ok, %{immediate_charge_or_credit: -700}} =
-               Subscriptions.preview_plan_change(user, "pri_new")
+      assert Subscriptions.preview_plan_change(user, "pri_new") ==
+               {:ok,
+                %{
+                  immediate_charge_or_credit: 354,
+                  new_total: 762,
+                  next_billed_at: "2027-02-02T02:10:48.041Z"
+                }}
+    end
+
+    test "a downgrade's credit to the balance is a negative amount today" do
+      assert {:ok, %{immediate_charge_or_credit: -354, new_total: 408}} =
+               preview(
+                 paddle_preview(%{"grand_total" => "0", "credit_to_balance" => "354"}, "408")
+               )
+    end
+
+    test "an upgrade fully paid from the balance charges nothing today" do
+      assert {:ok, %{immediate_charge_or_credit: 0}} =
+               preview(
+                 paddle_preview(
+                   %{"total" => "354", "grand_total" => "0", "credit_to_balance" => "0"},
+                   "762"
+                 )
+               )
+    end
+
+    test "no immediate transaction charges nothing today" do
+      data = %{paddle_preview(%{}, "762") | "immediate_transaction" => nil}
+      assert {:ok, %{immediate_charge_or_credit: 0, new_total: 762}} = preview(data)
+    end
+
+    test "a reply without readable totals is an error, never a made-up amount" do
+      ok = %{"grand_total" => "354", "credit_to_balance" => "0"}
+
+      for data <- [
+            paddle_preview(%{}, "762"),
+            paddle_preview(ok, nil),
+            %{paddle_preview(ok, "762") | "next_billed_at" => nil},
+            %{paddle_preview(ok, "762") | "next_transaction" => nil},
+            Map.delete(paddle_preview(ok, "762"), "immediate_transaction")
+          ] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, :paddle_unavailable} = preview(data)
+          end)
+
+        assert log =~ "paddle_preview_unreadable"
+      end
     end
 
     test "no active subscription returns {:error, :no_active_subscription}" do

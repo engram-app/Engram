@@ -1,3 +1,4 @@
+import { PLAN_TIERS } from "@/billing/tiers";
 /** Every event this app may emit. Adding one here is a deliberate act —
  *  see the property rules in track.ts before you do. */
 export type EngramEvent =
@@ -40,10 +41,8 @@ export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
 export const CHECKOUT_METHODS = ["card", "apple_pay", "google_pay", "paypal", "unknown"] as const;
 export type CheckoutMethod = (typeof CHECKOUT_METHODS)[number];
 
-// Mirrors billing/plan-cards.tsx's PlanTier. Kept local rather than imported —
-// every other enum here is self-contained, and importing from billing would
-// be the only cross-domain edge in this file.
-export const CHECKOUT_TIERS = ["starter", "pro"] as const;
+// The paid plans, from the one tier list (billing/tiers.ts).
+export const CHECKOUT_TIERS = PLAN_TIERS;
 
 // Mirrors api/queries.ts's BillingCadence.
 export const CHECKOUT_CADENCES = ["monthly", "annual"] as const;

@@ -191,8 +191,7 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
   # a pass that updated the folder first held it while it waited for the vault,
   # the reverse of a note create (vault, then the folder's row).
   test "a pass takes the vault before a folder it marks explicit", %{user: user, vault: vault} do
-    :ok = Engram.Fixtures.marker_rows(%{})
-    {:ok, _} = Engram.Notes.create_folder_marker(user, vault, "Kept")
+    Engram.Fixtures.insert_marker!(user, vault, "Kept")
     vault_id = Ecto.UUID.dump!(vault.id)
 
     {:ok, _} =

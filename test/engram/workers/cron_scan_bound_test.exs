@@ -25,7 +25,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.WarmCrdtHeads =>
       "sync change feed (notes vault_id/seq index) since the last run, plus a 5,000-row note_bodies primary-key window; the jobs re-read only the cold ids by primary key (daily: a cursor walk per vault with a cold candidate)",
     Engram.Workers.CrdtBloatSweep =>
-      "reads note_index_state (narrow) once NoteSizes is done, a 50,000-row key window per hour from a persisted cursor; size refresh for the change feed plus a 20,000-row key window",
+      "reads note_index_state (narrow), a 50,000-row key window per hour from a persisted cursor; size refresh for the change feed plus a 20,000-row key window",
     Engram.Workers.DataMigrationsRunner =>
       "id windows (IdWindows.heal_pass) with a 240 s budget; daily re-verify only for reopening ledgers",
     Engram.Workers.ReconcileEmbeddings =>
@@ -67,7 +67,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.ToolFolderCleanup =>
       "vaults by primary key in pages of 50, one probe of folders_explicit_vault_live each, then for a vault that has an explicit one a folder count that stops at its limit + 1 and its folders, deleted 1,000 ids a transaction; up to three walks per flag flip while a vault failed, plus one per tick while a vault waits for its owner's plugin minimum to settle (about a minute), resumed from its maintenance_cursors row, one read of that row read otherwise; off unless the tool_folder_cleanup flag is dry_run or on",
     Engram.Workers.CrdtCompact =>
-      "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
+      "note_index_state (narrow), 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",
     Engram.Billing.Workers.OverrideExpirySweep => "expired overrides only, by expiry",
     Engram.Workers.CleanupDeviceAuthWorker =>

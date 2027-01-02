@@ -2,21 +2,17 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
   @moduledoc """
   The sweep reads stored sizes from the narrow `note_index_state` copy (body
   sizes set by the `note_bodies_sizes` BEFORE trigger, copied by the sweep for
-  written notes; liveness from the state-row upsert; old rows filled by the
-  `NoteSizes` ledger) instead of aggregating the wide `notes` heap.
+  written notes; liveness from the state-row upsert) instead of aggregating the wide `notes` heap.
   """
   use Engram.DataCase, async: false
 
   import Ecto.Query
 
   alias Engram.Crypto.{Envelope, HMAC}
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.NoteSizes
   alias Engram.Notes
   alias Engram.Notes.{CrdtBloat, Note}
   alias Engram.Repo
   alias Engram.Workers.CrdtBloatSweep
-  alias Engram.Workers.DataMigrationsRunner
 
   setup do
     user = insert(:user)
@@ -48,16 +44,6 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
       )
 
     row
-  end
-
-  defp notes_rows_read do
-    %{rows: [[n]]} =
-      Repo.query!("""
-      SELECT coalesce(seq_tup_read + idx_tup_fetch, 0)::bigint
-      FROM pg_stat_xact_user_tables WHERE relname = 'notes'
-      """)
-
-    n
   end
 
   # Forwards every sweep event's measurements to the test as `{:sweep, meas}`.
@@ -224,49 +210,19 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     assert state == body
   end
 
-  test "the ledger fills rows the trigger never saw, then the sweep reads no notes", %{
-    notes: notes
-  } do
-    r0 = notes_rows_read()
-    old = CrdtBloatSweep.measure_and_emit()
-    old_reads = notes_rows_read() - r0
+  # Red before the narrow read: the aggregate read every notes row. `notes` is
+  # read only through the change feed (an index range of the sync index,
+  # ChangeFeedTest pins the plan); the sizes come from the narrow copy.
+  test "the sweep aggregates no notes rows" do
+    {reading, queries} = Engram.QueryRecorder.record(&CrdtBloatSweep.measure_and_emit/0)
+    assert reading.notes == 3
 
-    Repo.query!("ALTER TABLE note_bodies DISABLE TRIGGER note_bodies_sizes")
-
-    Repo.query!(
-      "UPDATE note_bodies SET content_bytes = NULL, state_bytes = NULL, envelope_legacy = NULL"
-    )
-
-    Repo.query!("ALTER TABLE note_bodies ENABLE TRIGGER note_bodies_sizes")
-
-    Repo.query!(
-      "UPDATE note_index_state SET note_live = NULL, content_bytes = NULL, state_bytes = NULL, has_state = NULL"
-    )
-
-    refute NoteSizes.done?()
-    assert {:more, rows: 6} = NoteSizes.run_pass()
-    assert :done = NoteSizes.run_pass()
-    assert Enum.all?(notes, &(sizes(&1) |> Enum.at(0) |> is_integer()))
-    assert :done = DataMigrationsRunner.run(NoteSizes)
-    assert NoteSizes.done?()
-
-    {new, queries} = Engram.QueryRecorder.record(&CrdtBloatSweep.measure_and_emit/0)
-
-    # Red before: the aggregate read every notes row (the old path read all
-    # 3). Now notes is read only through the change feed (an index range of
-    # the sync index, ChangeFeedTest pins the plan); the sizes come from the
-    # narrow copy.
-    assert old_reads >= 3
     notes_reads = Enum.filter(queries, &(&1.sql =~ ~r/FROM notes\b/))
 
     assert Enum.all?(notes_reads, &(&1.sql == Engram.Maintenance.ChangeFeed.notes_sql())),
            inspect(notes_reads)
 
     refute Enum.any?(queries, &(&1.sql =~ "octet_length(n."))
-
-    # The second run also has a save-rate baseline; compare the gauges both report.
-    keys = Map.keys(old) -- [:measured_at_unix, :last_run_at_unix]
-    assert Map.take(new, keys) == Map.take(old, keys)
   end
 
   # 12-03 audit F7: the hourly aggregate read every note_index_state row
@@ -282,7 +238,6 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
           )
       end
 
-      assert :done = DataMigrationsRunner.run(NoteSizes)
       whole = CrdtBloatSweep.measure_and_emit()
       assert whole.notes == 5
 
@@ -300,7 +255,7 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
       {first, queries} = Engram.QueryRecorder.record(&CrdtBloatSweep.measure_and_emit/0)
       refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
 
-      assert Enum.any?(queries, &(&1.sql =~ "FROM note_index_state" and &1.sql =~ "LIMIT $8")),
+      assert Enum.any?(queries, &(&1.sql =~ "FROM note_index_state" and &1.sql =~ "LIMIT $6")),
              "the sweep did not read a key window"
 
       # 5 or more rows at 2 per window: at least one more partial run, then
@@ -394,12 +349,6 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     assert CrdtBloatSweep.hist_percentile(%{}, 0.5, 0.0) == 0.0
   end
 
-  test "a note with no state row keeps the ledger open", %{notes: [n | _]} do
-    Repo.query!("DELETE FROM note_index_state WHERE note_id = $1", [Ecto.UUID.dump!(n.id)])
-    assert {:more, _} = NoteSizes.run_pass()
-    refute DataMigrations.done?(NoteSizes.name(), NoteSizes.version())
-  end
-
   # A write as the change feed sees it: the version moves AND the note takes
   # the vault's next seq, which is what `ChangeFeed.changed/1` walks.
   defp bump_with_seq!(user, vault, note, by) do
@@ -414,16 +363,13 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
       end)
   end
 
-  test "the narrow path logs a save-loop note with its owner's hashed id", %{
+  test "the sweep logs a save-loop note with its owner's hashed id", %{
     notes: [looping, steady | _],
     user: user,
     vault: vault
   } do
     Engram.Cache.evict(:crdt_sweep_versions, :last)
     on_exit(fn -> Engram.Cache.evict(:crdt_sweep_versions, :last) end)
-
-    assert :done = DataMigrationsRunner.run(NoteSizes)
-    assert NoteSizes.done?()
 
     # 1st sweep starts the feed cursor; 2nd records a baseline for the notes
     # written in between; 3rd diffs against it.
@@ -449,11 +395,10 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     for id <- [user.id, looping.id, steady.id], do: refute(log =~ id)
   end
 
-  test "the narrow path names a bloated note with its owner's hashed id", %{
+  test "the sweep names a bloated note with its owner's hashed id", %{
     notes: [bloated | _],
     user: user
   } do
-    assert :done = DataMigrationsRunner.run(NoteSizes)
     floor = CrdtBloat.alert_min_state_bytes()
 
     tag = Envelope.tag_bytes()

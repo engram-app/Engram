@@ -32,9 +32,6 @@ defmodule Engram.NotesScopeLintTest do
     # selected upstream by the embed pipeline (which excludes markers via
     # notes_only/0); the query itself is kind-agnostic by design.
     "engram/workers/embed_note.ex",
-    # Wave 3 catch-up: folder markers need their derived keys too
-    # (`is_folder`, `folder_id`), so the touch is kind-agnostic.
-    "engram/data_migrations/note_split.ex",
     # Vault purge deletes every row of the vault by id, folder markers
     # included (`HardDelete.delete_rows!/2`); the trash strip there filters
     # `kind == "note"` itself.

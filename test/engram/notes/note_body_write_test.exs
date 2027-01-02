@@ -21,7 +21,6 @@ defmodule Engram.Notes.NoteBodyWriteTest do
 
   alias Engram.Crypto
   alias Engram.Crypto.{AadRebind, DekCache, Envelope}
-  alias Engram.DataMigrations.NoteSplit
   alias Engram.Notes
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, CrdtPersistence, CrdtTransport, Note, NoteBody}
   alias Engram.Repo
@@ -424,19 +423,16 @@ defmodule Engram.Notes.NoteBodyWriteTest do
     end
   end
 
-  describe "R8(c): the head step (sync!) and NoteSplit never touch a body ciphertext" do
-    # What remains of the copy from `notes` (the head self-heal, NoteSplit's
-    # core keys) over `notes` ciphertexts that are NULL or stale while the
-    # nonces stay current: neither reads them.
+  describe "R8(c): the head step (sync!) never touches a body ciphertext" do
+    # What remains of the copy from `notes` (the head self-heal) over
+    # `notes` ciphertexts that are NULL or stale while the nonces stay
+    # current: it does not read them.
     setup %{user: u, vault: v} do
       note = write!(u, v, "a.md", "first")
       %{note: note, id: Ecto.UUID.dump!(note.id), before: body_row(note.id)}
     end
 
-    defp old_copy!(note_id) do
-      NoteBody.sync!([note_id], [:crdt_head])
-      NoteSplit.run_pass()
-    end
+    defp old_copy!(note_id), do: NoteBody.sync!([note_id], [:crdt_head])
 
     defp assert_body_kept!(ctx) do
       assert body_row(ctx.note.id) == ctx.before

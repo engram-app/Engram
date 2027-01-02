@@ -377,8 +377,8 @@ defmodule Engram.NotesBatchTest do
       assert {:ok, %{notes: ^notes}} = result
 
       # Statements that ran at least once per note. Not the total of two
-      # sizes: the `:note_split` cache is node-wide and lives 60 s, so either
-      # run can pay one more read (`DataCase.clear_request_caches/0`).
+      # sizes: a node-wide cache entry can expire between the two runs, so
+      # either can pay one more read (`DataCase.clear_request_caches/0`).
       me = self()
 
       per_note =

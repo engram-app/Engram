@@ -8,7 +8,7 @@ defmodule EngramWeb.LimitResponse do
       %{
         "error" => "limit_exceeded",
         "reason" => "<machine_key>",
-        "tier" => "free" | "starter" | "pro" | nil,
+        "tier" => "free" | "personal" | "starter" | "pro" | nil,
         "limit_key" => "<key>" | nil,
         "limit" => integer() | boolean() | nil,
         "current" => integer() | nil,

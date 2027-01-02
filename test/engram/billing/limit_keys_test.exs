@@ -145,8 +145,39 @@ defmodule Engram.Billing.LimitKeysTest do
   end
 
   describe "tiers/0" do
-    test "returns the three tier atoms" do
-      assert LimitKeys.tiers() == [:free, :starter, :pro]
+    test "returns every plan, cheapest first" do
+      assert LimitKeys.tiers() == [:free, :personal, :starter, :pro]
+      assert LimitKeys.paid_tiers() == [:personal, :starter, :pro]
+      assert LimitKeys.paid_tier_names() == ["personal", "starter", "pro"]
+    end
+
+    test "every key has a default on every plan" do
+      for key <- LimitKeys.all(), tier <- LimitKeys.tiers() do
+        LimitKeys.default_for(key, tier)
+      end
+    end
+  end
+
+  # Owner decision 2027-01-01 ($3.75 a month).
+  describe "the Personal plan" do
+    test "sits between Free and Starter" do
+      assert LimitKeys.default_for(:interactions_per_day, :personal) == 400
+      assert LimitKeys.default_for(:vaults_cap, :personal) == 2
+      assert LimitKeys.default_for(:notes_cap, :personal) == 5_000
+      assert LimitKeys.default_for(:attachment_bytes_cap, :personal) == 3 * 1_073_741_824
+      assert LimitKeys.default_for(:max_file_bytes, :personal) == 50 * 1_048_576
+      assert LimitKeys.default_for(:cross_vault_search, :personal) == false
+    end
+
+    test "no integer limit drops when a user moves up a plan" do
+      for key <- LimitKeys.all(),
+          LimitKeys.type(key) == :integer,
+          key not in [:device_swap_cooldown_hours, :account_export_rate_per_24h],
+          [lower, higher] <- Enum.chunk_every(LimitKeys.tiers(), 2, 1, :discard) do
+        low = LimitKeys.default_for(key, lower)
+        high = LimitKeys.default_for(key, higher)
+        assert is_nil(high) or (is_integer(low) and low <= high), "#{key}: #{lower} > #{higher}"
+      end
     end
   end
 
@@ -251,7 +282,7 @@ defmodule Engram.Billing.LimitKeysTest do
     assert LimitKeys.default_for(:index_points_cap, :starter) == 120_000
     assert LimitKeys.default_for(:index_points_cap, :pro) == 240_000
 
-    for tier <- [:free, :starter, :pro] do
+    for tier <- LimitKeys.tiers() do
       assert LimitKeys.default_for(:index_points_cap, tier) ==
                LimitKeys.default_for(:notes_cap, tier) * 6
     end
@@ -274,7 +305,7 @@ defmodule Engram.Billing.LimitKeysTest do
 
   # Owner decision 2026-12-24: every folder counts, half of notes_cap.
   test "folders_cap is half of notes_cap on every plan" do
-    for {tier, n} <- [free: 1_000, starter: 10_000, pro: 20_000] do
+    for {tier, n} <- [free: 1_000, personal: 2_500, starter: 10_000, pro: 20_000] do
       assert LimitKeys.default_for(:folders_cap, tier) == n
       assert LimitKeys.default_for(:notes_cap, tier) == 2 * n
     end

@@ -162,15 +162,10 @@ export default {
 		"Ödeme işlemi başarısız oldu. Lütfen tekrar deneyin.",
 	"Simulate failure": "Başarısızlığı simüle et",
 	"Choose a Plan": "Bir plan seçin",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Her iki plan da 14 günlük para iade garantisi ile gelir.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Sınırsız kasa · 50 GB · kasa arası arama + API",
-	"Choose Pro": "Pro seçin",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Ücretli planlar 14 günlük para iade garantisi ile gelir.",
 	"14-day money-back guarantee · cancel anytime":
 		"14 günlük para iade garantisi · istediğiniz zaman iptal edin",
-	"10 vaults · 10 GB · unlimited AI": "10 kasa · 10 GB · sınırsız yapay zeka",
-	"Choose Starter": "Starter seçin",
 	"Choose Free": "Ücretsiz seçin",
 	"Opening Paddle…": "Paddle açılıyor…",
 	"Open Paddle billing portal": "Paddle ödeme portalını açın",
@@ -196,14 +191,11 @@ export default {
 	"Keep my subscription": "Aboneliğimi koru",
 	"Canceling…": "İptal ediliyor…",
 	"Cancel at period end": "Dönem sonunda iptal et",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"{tier} planınızı kullanmaya {date} tarihine kadar devam edersiniz, ardından Free'ye geçersiniz.",
 	"Access ends on": "Erişim şu tarihte sona erer:",
 	"Renews on": "Otomatik yenilenir",
 	"Current Plan": "Mevcut Plan",
-	Free: "Ücretsiz",
 	"{count} days remaining in your free trial.": {
 		one: "Ücretsiz denemeniz sona ermeye {count} gün kaldı.",
 		other: "Ücretsiz denemenize {count} gün kaldı.",
@@ -269,8 +261,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Ücretsiz planınızda, web uygulaması, Obsidian eklentisi ve MCP istemciler arasında paylaşılan günde 50 AI araması bulunur. Sınırsız kullanım için yükseltin.",
 	"Daily tool call limit reached": "Günlük araç kullanım limiti aşıldı",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"AI uygulamalarınız ve API anahtarlarınız, Ücretsiz planın günlük araç kullanım limitini doldurdu. Sınırsız kullanım için yükseltin.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"AI uygulamalarınız ve API anahtarlarınız, aboneliğinizdeki araç kullanımını bugün tüketti. Sınırsız kullanım için yükseltin.",
 	"Free plan: text attachments only": "Ücretsiz plan: Sadece metin ekleri",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Ücretsiz planınızla metin dosyaları (.md, .txt, .csv, .html, kod) ekleyebilirsiniz. Resim, ses, video, PDF ve ofis belgeleri eklemek için yükseltin.",
@@ -333,6 +325,7 @@ export default {
 	"Most popular": "En popüler",
 	"You're on this plan": "Şu paketi kullanıyorsunuz",
 	Popular: "Popüler",
+	Free: "Ücretsiz",
 	"2,000 notes · 50 AI searches a day · 1 vault":
 		"2.000 not · Günde 50 yapay zeka sorgusu · 1 kasa",
 	"2,000 notes, all searchable": "2.000 not, hepsi aranabilir",
@@ -341,11 +334,22 @@ export default {
 	"1 vault": "1 kasa",
 	"1 GB attachments": "1 GB ek",
 	"2 devices": "2 cihaz",
+	"Choose Personal": "Personal seçin",
+	"2 vaults · 3 GB · 400 tool calls a day": "2 kasa · 3 GB · Günde 400 araç çağrısı",
+	"5,000 notes": "5.000 not",
+	"2 vaults": "2 kasa",
+	"Unlimited devices": "Sınırsız cihaz",
+	"3 GB attachments": "3 GB ek",
+	"400 tool calls a day": "Günde 400 araç çağrısı",
+	"Choose Starter": "Starter seçin",
+	"10 vaults · 10 GB · unlimited AI": "10 kasa · 10 GB · sınırsız yapay zeka",
 	"20,000 notes": "20.000 not",
 	"10 vaults": "10 kasa",
-	"Unlimited devices": "Sınırsız cihaz",
 	"10 GB attachments": "10 GB ek",
 	"Unlimited AI searches": "Sınırsız yapay zeka araması",
+	"Choose Pro": "Pro seçin",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Sınırsız kasa · 50 GB · kasa arası arama + API",
 	"Unlimited vaults": "Sınırsız kasa",
 	"40,000 notes": "40.000 not",
 	"50 GB attachments": "50 GB ek",
@@ -386,6 +390,8 @@ export default {
 		'İptali geri almak için, "Mevcut Plan" bölümünün hemen altındaki {action} seçeneğini kullanın.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Ücretsiz bir deneme sürümündesiniz. Paddle, ödeme işlemcimiz, bir abonelik deneme süresi boyunca plan değişikliklerine izin vermiyor; denemeniz {date} tarihinde sona erecek.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Sayım {time} ile yeniden başlıyor.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap} notaya ulaştınız. Yeni notlar, yükseltme yapana veya bazılarını silene kadar senkronize olmayacaktır.",
@@ -1051,8 +1057,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Cevaplarınızı kaydedemedik, lütfen tekrar deneyin.",
 	"Choose your plan": "Planınızı seçin",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Ücretli planlar 14 günlük para iade garantisi ile gelir.",
 	"Continue with Free →": "Ücretsiz sürümle devam et →",
 	"{summary} · upgrade anytime": "{summary} · istediğiniz zaman yükseltin",
 	"Step {step} of {total}": "{step} adımı, {total} toplam",

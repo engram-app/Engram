@@ -82,6 +82,24 @@ defmodule Engram.BillingTest do
                Billing.tier_from_subscription(%{"items" => [%{"price" => %{"id" => starter}}]})
     end
 
+    test "returns {:ok, :personal} for both personal price ids" do
+      for id <- ["pri_personal_monthly_test", "pri_personal_annual_test"] do
+        assert {:ok, :personal} ==
+                 Billing.tier_from_subscription(%{"items" => [%{"price" => %{"id" => id}}]})
+      end
+    end
+
+    test "an unset price id never matches a payload without one" do
+      old = Application.get_env(:engram, :paddle_personal_monthly_price_id)
+      Application.put_env(:engram, :paddle_personal_monthly_price_id, nil)
+      on_exit(fn -> Application.put_env(:engram, :paddle_personal_monthly_price_id, old) end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :unknown_price_id} ==
+                 Billing.tier_from_subscription(%{"items" => [%{"price" => %{"id" => nil}}]})
+      end)
+    end
+
     test "returns {:ok, :pro} for pro monthly price id" do
       pro = Application.get_env(:engram, :paddle_pro_monthly_price_id)
 
@@ -180,6 +198,22 @@ defmodule Engram.BillingTest do
     test "returns :starter when user has active starter subscription" do
       user = build(:user) |> with_subscription(tier: "starter", status: "active")
       assert Billing.tier(user) == :starter
+    end
+
+    test "an entitled personal subscription is a paid plan" do
+      for status <- Billing.entitled_statuses() do
+        user = build(:user) |> with_subscription(tier: "personal", status: status)
+        assert Billing.tier(user) == :personal
+        assert Billing.paid?(user)
+      end
+
+      refute Billing.paid?(build(:user) |> with_subscription(tier: "personal", status: "paused"))
+    end
+
+    test "the database stores a personal subscription" do
+      user = insert(:user)
+      insert(:subscription, user: user, tier: "personal", status: "active")
+      assert Billing.tier(Engram.Accounts.get_user!(user.id)) == :personal
     end
 
     test "returns :pro when user has active pro subscription" do
@@ -321,6 +355,10 @@ defmodule Engram.BillingTest do
       user = insert(:user, free_tier_accepted_at: nil)
 
       assert Billing.capabilities(user).plan_limits == %{
+               "personal" => %{
+                 "max_file_bytes" => Billing.tier_cap(:personal, :max_file_bytes),
+                 "attachment_bytes_cap" => Billing.tier_cap(:personal, :attachment_bytes_cap)
+               },
                "starter" => %{
                  "max_file_bytes" => Billing.tier_cap(:starter, :max_file_bytes),
                  "attachment_bytes_cap" => Billing.tier_cap(:starter, :attachment_bytes_cap)
@@ -333,6 +371,18 @@ defmodule Engram.BillingTest do
 
       assert Billing.capabilities(user).plan_limits["pro"]["max_file_bytes"] == 524_288_000
     end
+
+    for unset <- [nil, ""] do
+      test "omits Personal when its price is #{inspect(unset)}" do
+        old = Application.get_env(:engram, :paddle_personal_monthly_price_id)
+        Application.put_env(:engram, :paddle_personal_monthly_price_id, unquote(unset))
+        on_exit(fn -> Application.put_env(:engram, :paddle_personal_monthly_price_id, old) end)
+
+        limits = Billing.capabilities(insert(:user)).plan_limits
+        assert limits |> Map.keys() |> Enum.sort() == ["pro", "starter"]
+        assert Billing.price_ids().personal.monthly == nil
+      end
+    end
   end
 
   describe "the helper and the capabilities map cannot drift" do
@@ -343,6 +393,7 @@ defmodule Engram.BillingTest do
     # types binds the two paths, so this test does.
     for {tier, opts} <- [
           free: [free_tier_accepted_at: nil],
+          personal: [subscription: {"personal", "active"}],
           starter: [subscription: {"starter", "active"}],
           pro: [subscription: {"pro", "active"}]
         ] do

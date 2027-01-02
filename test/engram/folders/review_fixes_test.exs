@@ -235,7 +235,7 @@ defmodule Engram.Folders.ReviewFixesTest do
     @tag :mid_upgrade_shape
     test "a marker whose UUID names a tombstoned row revives it instead of failing", ctx do
       %{user: u, vault: v} = ctx
-      {:ok, %{folders: [%{id: marker}]}} = Notes.create_folder_markers(u, v, ["Mk"])
+      [%{id: marker}] = Engram.Fixtures.insert_markers!(u, v, ["Mk"])
 
       Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(marker)])
 

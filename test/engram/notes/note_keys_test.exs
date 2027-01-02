@@ -1,13 +1,10 @@
 defmodule Engram.Notes.NoteKeysTest do
-  # Wave 3 readers: once the NoteSplit ledger is done, lookups filter on the
-  # 16-byte ids and use the (vault_id, ...) partial indexes. Same answers as
-  # the HMAC form (the full suites pass in both modes); this pins the plans.
+  # Wave 3 readers: lookups filter on the 16-byte ids and use the
+  # (vault_id, ...) partial indexes. This pins the plans.
   #
-  # Not async: the mode is a node-wide cache entry, and an async neighbour
-  # matching an HMAC statement must not see it flip.
+  # Not async: ALTER TABLE and ANALYZE on `notes`.
   use Engram.DataCase, async: false
 
-  alias Engram.DataMigrations
   alias Engram.Links
   alias Engram.Notes
   alias Engram.Notes.Keys
@@ -15,22 +12,11 @@ defmodule Engram.Notes.NoteKeysTest do
   alias Engram.QueryRecorder
 
   setup do
-    on_exit(fn ->
-      Engram.Cache.clear_local(:note_split)
-      DataMigrations.reset_cache()
-    end)
-
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
     {:ok, vault, _} = Engram.Vaults.register_vault(user, "Keys", Ecto.UUID.generate())
     %{user: user, vault: vault}
-  end
-
-  defp ids_on! do
-    :ok = DataMigrations.mark_done("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-    assert Keys.ids?()
   end
 
   defp write!(user, vault, path, content \\ "x") do
@@ -53,38 +39,12 @@ defmodule Engram.Notes.NoteKeysTest do
     QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true)
   end
 
-  test "the mode follows the ledger", %{user: u, vault: v} do
-    refute Keys.ids?()
-    note = write!(u, v, "a.md")
-    ids_on!()
-    assert {:ok, %{id: id}} = Notes.get_note(u, v, "a.md")
-    assert id == note.id
-  end
-
-  test "the ids go off when another node reopens the ledger" do
-    :ok = DataMigrations.mark_done("note_split", 1)
-    # This node has seen it done: `done?/2` keeps that for the node's lifetime.
-    assert DataMigrations.done?("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-    assert Keys.ids?()
-
-    # Another node's re-verify reopens it: the row changes, this node's
-    # cached `done?/2` term does not. The ids must still go off here.
-    Engram.Repo.query!("UPDATE data_migrations SET completed_at = NULL WHERE name = 'note_split'")
-    assert DataMigrations.done?("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-    refute Keys.ids?()
-  end
-
-  test "a passed mode picks the column, not the cache" do
+  test "a key filter reads the id column" do
     hmac = :crypto.strong_rand_bytes(32)
-    refute Keys.ids?()
 
-    assert inspect(Keys.eq(:path, hmac, true)) =~ "path_id"
-    assert inspect(Keys.in_any(:folder, [hmac], true)) =~ "folder_id"
-    assert inspect(Keys.eq(:path, hmac, false)) =~ "path_hmac"
-    assert inspect(Keys.kind_match(:note, true)) =~ "is_folder"
-    assert inspect(Keys.kind_match(:note, false)) == inspect(dynamic(true))
+    assert inspect(Keys.eq(:path, hmac)) =~ "path_id"
+    assert inspect(Keys.in_any(:folder, [hmac])) =~ "folder_id"
+    assert inspect(Keys.kind_match(:note)) =~ "is_folder"
   end
 
   # One test, seeded once: the plans only mean something on a vault big
@@ -110,10 +70,9 @@ defmodule Engram.Notes.NoteKeysTest do
     assert p =~ "notes_path_live", p
 
     {_, p} =
-      plan.(fn -> Notes.create_folder_marker(u, v, "Marked") end, ~r/"folder_id" (= ANY|=)/)
+      plan.(fn -> Notes.delete_folder_marker(u, v, "Marked") end, ~r/"folder_id" (= ANY|=)/)
 
-    # Tombstoned markers too (an undelete), so the non-partial folder index.
-    assert p =~ "notes_folder", p
+    assert p =~ ~r/notes_(user_vault_)?folder/, p
 
     assert_shared_plans!(u, v, target, plan)
   end
@@ -175,7 +134,6 @@ defmodule Engram.Notes.NoteKeysTest do
     )
 
     Engram.Repo.query!("ANALYZE notes")
-    ids_on!()
 
     plan = fn fun, pattern ->
       {result, qs} = QueryRecorder.record(fun)

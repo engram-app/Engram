@@ -9,7 +9,7 @@ defmodule Engram.Notes.Location do
   what the plugin holds and what the unique `notes_path_live` slot names.
   With `on?/0`:
 
-    * **by-path lookup** (`at_any/7`): in a vault `named?/2`
+    * **by-path lookup** (`at_any/6`): in a vault `named?/2`
       finds moved, ONE statement, `(path_key AND here) OR id = <name match>`.
       A live note whose stored path key is the asked path is that path's
       note unless a folder on its own chain was renamed without a cascade
@@ -74,7 +74,7 @@ defmodule Engram.Notes.Location do
   moves (`Engram.Folders.WriteStop.on?/0`: off, a folder move is refused).
 
   Release M lookups: a note with no stored path key is found by name only
-  (`at_any/7`'s name arm, the root's included): `named?/2` and the in-statement
+  (`at_any/6`'s name arm, the root's included): `named?/2` and the in-statement
   gate (`WalkSql.named/0`) also probe for such a note, so a vault without
   one (every vault before release N) sends exactly L's lookup. Every other
   row is found by its stored key, which for a row shown at its derived path
@@ -156,7 +156,7 @@ defmodule Engram.Notes.Location do
   def on?, do: PathWrites.contracted?() or ledger_done?()
 
   # Read from the ledger row itself, not `NoteName.done?/0`, whose `true` is
-  # kept for the node's lifetime (`Engram.Notes.Keys.ids?/0` does the same).
+  # kept for the node's lifetime.
   # `:name_reads_ledger` is unset in prod (the row is read); the test suite
   # sets `:done`, prod's state, since its DB never completes the ledger
   # (`config/test.exs`).
@@ -197,7 +197,7 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  What a by-path lookup in `vault_id` passes `at_any/7` as
+  What a by-path lookup in `vault_id` passes `at_any/6` as
   `named?`: names are on AND the vault holds a folder moved without a
   cascade. One statement, a single probe of `folders_moved_live` (empty
   everywhere until S5), in `user_id`'s tenant transaction (the caller's
@@ -242,10 +242,8 @@ defmodule Engram.Notes.Location do
 
   @doc """
   The filter for the live notes at any of `paths` (sanitized, a few dozen at
-  most) in `vault_id`, under the user's `filter_key`. `ids?` (`Keys.ids?/0`)
-  and `named?` (`named?/2`) are read once by the caller, so the filter and the
-  partial-index predicates agree. Not `named?`: 0.83.0's path-key filter,
-  nothing more.
+  most) in `vault_id`, under the user's `filter_key`. `named?` (`named?/2`) is
+  read once by the caller. Not `named?`: 0.83.0's path-key filter, nothing more.
 
   Release O: once names are the only address (`names_only?/0`), by folder row
   and name alone (`by_name/4`), never a stored path key, whose live indexes
@@ -254,21 +252,21 @@ defmodule Engram.Notes.Location do
   answer that turns over in between cannot pair one lookup's filter with the
   other's scope.
   """
-  @spec at_any(map(), binary(), Ecto.UUID.t(), [String.t()], boolean(), boolean(), boolean()) ::
+  @spec at_any(map(), binary(), Ecto.UUID.t(), [String.t()], boolean(), boolean()) ::
           Ecto.Query.dynamic_expr()
-  def at_any(user, filter_key, vault_id, paths, ids?, named?, by_name? \\ names_only?()) do
+  def at_any(user, filter_key, vault_id, paths, named?, by_name? \\ names_only?()) do
     if by_name?,
       do: by_name(user, filter_key, vault_id, paths),
-      else: stored_or_named(filter_key, vault_id, paths, ids?, named?)
+      else: stored_or_named(filter_key, vault_id, paths, named?)
   end
 
-  defp stored_or_named(filter_key, _vault_id, [path], ids?, false),
-    do: Keys.eq(:path, Crypto.hmac_field(filter_key, path), ids?)
+  defp stored_or_named(filter_key, _vault_id, [path], false),
+    do: Keys.eq(:path, Crypto.hmac_field(filter_key, path))
 
-  defp stored_or_named(filter_key, _vault_id, paths, ids?, false),
-    do: Keys.in_any(:path, Enum.map(paths, &Crypto.hmac_field(filter_key, &1)), ids?)
+  defp stored_or_named(filter_key, _vault_id, paths, false),
+    do: Keys.in_any(:path, Enum.map(paths, &Crypto.hmac_field(filter_key, &1)))
 
-  defp stored_or_named(filter_key, vault_id, paths, ids?, true) do
+  defp stored_or_named(filter_key, vault_id, paths, true) do
     paths
     |> Enum.uniq()
     |> Enum.map(fn path ->
@@ -276,8 +274,7 @@ defmodule Engram.Notes.Location do
         filter_key,
         vault_id,
         path,
-        Keys.eq(:path, Crypto.hmac_field(filter_key, path), ids?),
-        ids?
+        Keys.eq(:path, Crypto.hmac_field(filter_key, path))
       )
     end)
     |> Enum.reduce(dynamic(false), &dynamic(^&2 or ^&1))
@@ -392,7 +389,7 @@ defmodule Engram.Notes.Location do
   `%{path => id}` for the live notes SHOWN at `paths` by name alone: under
   a folder moved without a cascade, on their own chain (the output rule),
   which no stored path key names. For a batch (a cascade claim, a restore)
-  where `at_any/7`'s walk per path is too many: ONE walk of the distinct
+  where `at_any/6`'s walk per path is too many: ONE walk of the distinct
   folder parts (`Rows.ids_by_path/3`) and ONE probe set on
   `notes_name_key_live`, so O(distinct folders + paths) index probes in two
   statements. The lowest id per path. Callers merge their stored-key
@@ -508,7 +505,7 @@ defmodule Engram.Notes.Location do
   # only a stale key, `WalkSql`). In a vault with no such folder,
   # every lookup, push, delete and CRDT create reads stored paths exactly as
   # 0.83.0 did.
-  defp named(filter_key, vault_id, path, path_key, ids?) do
+  defp named(filter_key, vault_id, path, path_key) do
     case path |> String.split("/") |> Enum.split(-1) do
       {[], [name]} ->
         key = Name.ci_hmac(filter_key, name) <> Ecto.UUID.dump!(Rows.root_id(vault_id))
@@ -516,7 +513,7 @@ defmodule Engram.Notes.Location do
 
         dynamic(
           [n],
-          ^path_key or n.id == ^root_match(vault_id, key, Name.hmac(filter_key, name), hmac, ids?)
+          ^path_key or n.id == ^root_match(vault_id, key, Name.hmac(filter_key, name), hmac)
         )
 
       {folders, [name]} ->
@@ -528,7 +525,7 @@ defmodule Engram.Notes.Location do
         dynamic(
           [n],
           (^path_key and ^here()) or
-            n.id == ^name_match(vault_id, segs, ci, exact, hmac, ids?)
+            n.id == ^name_match(vault_id, segs, ci, exact, hmac)
         )
     end
   end
@@ -542,7 +539,7 @@ defmodule Engram.Notes.Location do
   rule (`derivable?/1`), so a stale row (a `note_name` refill, a
   previous-release rename) is found where it is shown. A filter on the
   rows the path key matched: no index, O(depth) primary-key probes for
-  them only. Every by-path reader uses it (`at_any/7`, `Notes` batch lookups).
+  them only. Every by-path reader uses it (`at_any/6`, `Notes` batch lookups).
   """
   @spec here() :: Ecto.Query.dynamic_expr()
   def here do
@@ -554,7 +551,7 @@ defmodule Engram.Notes.Location do
     )
   end
 
-  defp name_match(vault_id, segs, ci, exact, hmac, true) do
+  defp name_match(vault_id, segs, ci, exact, hmac) do
     dynamic(
       fragment(
         WalkSql.name_match_by_id(),
@@ -574,27 +571,7 @@ defmodule Engram.Notes.Location do
     )
   end
 
-  defp name_match(vault_id, segs, ci, exact, hmac, false) do
-    dynamic(
-      fragment(
-        WalkSql.name_match_by_hmac(),
-        type(^vault_id, Ecto.UUID),
-        type(^vault_id, Ecto.UUID),
-        type(^vault_id, Ecto.UUID),
-        type(^vault_id, Ecto.UUID),
-        type(^segs, {:array, :binary}),
-        type(^vault_id, Ecto.UUID),
-        type(^segs, {:array, :binary}),
-        type(^ci, :binary),
-        ^length(segs),
-        type(^exact, :binary),
-        type(^vault_id, Ecto.UUID),
-        type(^hmac, :binary)
-      )
-    )
-  end
-
-  defp root_match(vault_id, key, exact, hmac, true) do
+  defp root_match(vault_id, key, exact, hmac) do
     dynamic(
       fragment(
         WalkSql.root_match_by_id(),
@@ -604,20 +581,6 @@ defmodule Engram.Notes.Location do
         type(^exact, :binary),
         type(^vault_id, Ecto.UUID),
         type(^Keys.id(hmac), Ecto.UUID)
-      )
-    )
-  end
-
-  defp root_match(vault_id, key, exact, hmac, false) do
-    dynamic(
-      fragment(
-        WalkSql.root_match_by_hmac(),
-        type(^vault_id, Ecto.UUID),
-        type(^vault_id, Ecto.UUID),
-        type(^key, :binary),
-        type(^exact, :binary),
-        type(^vault_id, Ecto.UUID),
-        type(^hmac, :binary)
       )
     )
   end
@@ -1013,7 +976,7 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  `note`, found by `at_any/7` at `path`, shown at that path: the folder chain
+  `note`, found by `at_any/6` at `path`, shown at that path: the folder chain
   and the name it matched ARE its location, whatever its stored path still
   says. (Found by its path key, the two are the same path.)
   """

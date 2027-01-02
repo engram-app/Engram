@@ -32,12 +32,12 @@ defmodule Engram.Insights.Snapshot do
   alias Engram.Attachments.Attachment
   alias Engram.Billing
   alias Engram.Billing.UserLimitOverride
-  alias Engram.DataMigrations.NoteSizes
   alias Engram.Folders.Folder
   alias Engram.Insights.UserDailyMetric
   alias Engram.Insights.VaultDailyMetric
   alias Engram.Links.NoteLink
   alias Engram.Notes.Note
+  alias Engram.Notes.NoteIndexState
   alias Engram.Repo
   alias Engram.Repo.Utc
   alias Engram.Vaults.Vault
@@ -302,9 +302,8 @@ defmodule Engram.Insights.Snapshot do
   # reading every note again, which is most vaults on most days. Two things
   # move without a seq and are handled here: links are written after their
   # note's commit (ExtractNoteLinks), so they are always recounted, and a
-  # re-encode (DEK rotation, envelope format) changes stored bytes, so a
-  # vault is read again once its last real read is a week old.
-  @rescan_days 7
+  # re-encode (DEK rotation, envelope format) changes stored bytes, so note
+  # sizes are always read fresh (`refresh_sizes/3`).
   @copied_fields [:vault_id, :user_id, :vault_created_at, :change_seq, :scanned_on] ++
                    [:notes, :note_bytes, :attachments, :attachment_bytes, :folders, :tags]
 
@@ -312,16 +311,10 @@ defmodule Engram.Insights.Snapshot do
     # Read BEFORE the sizes, so a write landing mid-scan leaves a seq older
     # than the sizes: the next day reads the vault again.
     seqs = Map.new(repo.all(from(v in Vault, where: v.id in ^ids, select: {v.id, v.change_seq})))
-    # With kept sizes (seeded on create, refreshed by the hourly
-    # CrdtBloatSweep) the weekly byte rescan is not needed.
-    since =
-      if NoteSizes.done?(),
-        do: ~D[1970-01-01],
-        else: Date.add(day, -@rescan_days)
 
     copies =
       from(m in VaultDailyMetric,
-        where: m.vault_id in ^ids and m.date == ^Date.add(day, -1) and m.scanned_on > ^since
+        where: m.vault_id in ^ids and m.date == ^Date.add(day, -1) and not is_nil(m.scanned_on)
       )
       |> repo.all()
       |> Enum.filter(&(&1.change_seq == Map.get(seqs, &1.vault_id)))
@@ -350,27 +343,23 @@ defmodule Engram.Insights.Snapshot do
   end
 
   defp notes_in(ids) do
-    from(x in NoteSizes.live_totals_by_vault(), where: x.vault_id in ^ids)
+    from(x in NoteIndexState.live_totals_by_vault(), where: x.vault_id in ^ids)
   end
 
-  # Once `NoteSizes` is done the stored sizes are kept (seeded on create,
-  # refreshed by the hourly CrdtBloatSweep), so a copied vault takes its
-  # note count and bytes fresh from the narrow state rows (a re-encode moves
-  # bytes without a seq) and is never rescanned for them.
+  # The stored sizes are kept (seeded on create, refreshed by the hourly
+  # CrdtBloatSweep), so a copied vault takes its note count and bytes fresh
+  # from the narrow state rows (a re-encode moves bytes without a seq) and is
+  # never rescanned for them.
   defp refresh_sizes(rows, _repo, []), do: rows
 
   defp refresh_sizes(rows, repo, ids) do
-    if NoteSizes.done?() do
-      totals =
-        ids |> notes_in() |> repo.all(timeout: @chunk_timeout) |> Map.new(&{&1.vault_id, &1})
+    totals =
+      ids |> notes_in() |> repo.all(timeout: @chunk_timeout) |> Map.new(&{&1.vault_id, &1})
 
-      Enum.map(rows, fn r ->
-        t = Map.get(totals, r.vault_id, %{n: 0, bytes: 0})
-        %{r | notes: t.n, note_bytes: t.bytes || 0}
-      end)
-    else
-      rows
-    end
+    Enum.map(rows, fn r ->
+      t = Map.get(totals, r.vault_id, %{n: 0, bytes: 0})
+      %{r | notes: t.n, note_bytes: t.bytes || 0}
+    end)
   end
 
   # Every count here is `count()` (`count(*)`), never `count(x.id)`: the id
@@ -403,7 +392,7 @@ defmodule Engram.Insights.Snapshot do
     # for the root when a live note has no reference or names the root row
     # (S6 step 1; a drift note, rare and healed by the drain, counts there
     # too). An empty folder counts by its explicit row (`empty_explicit`
-    # below): a marker keeps one (`Rows.ensure_markers/3`), so markers are
+    # below): a marker keeps one (`FolderTable`), so markers are
     # not counted themselves and never twice. No `folders` read per note (S6
     # step 3: there is no path hash to dedupe a marker by).
     folders_tags =

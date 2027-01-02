@@ -3,7 +3,7 @@ defmodule Engram.SearchTenantIdfDbErrorTest do
   Review 2094 M3: a failed point count (the tenant IDF threshold) falls back
   to global IDF, and the search still answers. Not a 500.
   """
-  # async: false: the test renames `chunks` inside its sandbox transaction,
+  # async: false: the test renames `note_index_state` inside its sandbox transaction,
   # an ACCESS EXCLUSIVE lock other tests' connections would wait on.
   use Engram.DataCase, async: false
 
@@ -48,7 +48,7 @@ defmodule Engram.SearchTenantIdfDbErrorTest do
       # The count ran before this request; put the table back for the
       # display-field rehydration after it.
       Ecto.Adapters.SQL.Sandbox.allow(Repo, test, self())
-      Repo.query!("ALTER TABLE chunk_points_unavailable RENAME TO chunk_points")
+      Repo.query!("ALTER TABLE note_index_state_unavailable RENAME TO note_index_state")
 
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
@@ -56,7 +56,7 @@ defmodule Engram.SearchTenantIdfDbErrorTest do
     end)
 
     # The count's query now fails with undefined_table (a Postgrex.Error).
-    Repo.query!("ALTER TABLE chunk_points RENAME TO chunk_points_unavailable")
+    Repo.query!("ALTER TABLE note_index_state RENAME TO note_index_state_unavailable")
 
     log =
       capture_log(fn ->

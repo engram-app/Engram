@@ -43,8 +43,8 @@ defmodule Engram.Release.FloorTest do
   end
 
   # S6 (Engram#2523): root writes (`Engram.Folders.Rows`), the marker stop
-  # (`Engram.Folders.MarkerStop`) and the attachment write stop
-  # (`Engram.Attachments.WriteStop`) run with no floor check, so the floor
+  # (no create writes one) and folder renames that leave attachment rows
+  # alone run with no floor check, so the floor
   # must stay at or above their readers' release (release D), and the tag
   # must contain 2641 (`priv/release_floor_contains`).
   test "the floor covers the S6 root-row, explicit-folder and attachment readers" do

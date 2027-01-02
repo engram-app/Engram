@@ -71,8 +71,8 @@ defmodule Engram.Folders.Folder do
     field :notes_cascaded, :boolean, default: true
     field :dek_version, :integer
     field :explicit, :boolean, default: false
-    # The vault seq a create made it explicit at with no marker (phase 2,
-    # `Engram.Folders.MarkerStop`); the explicit-flag reconcile never clears such a row.
+    # The vault seq a create made it explicit at (`Rows.make_explicit/4`), 0 on
+    # a row an older release's marker made explicit.
     field :explicit_seq, :integer
     field :deleted_at, :utc_datetime_usec
     field :delete_op_id, Ecto.UUID

@@ -171,15 +171,10 @@ export default {
 		"Die Zahlung ist fehlgeschlagen. Bitte versuche es erneut.",
 	"Simulate failure": "Fehler simulieren",
 	"Choose a Plan": "Wähle einen Plan",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Beide Pläne haben eine 14-tägige Geld-zurück-Garantie.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Unbegrenzte Vaults · 50 GB · Suche über Vaults + API",
-	"Choose Pro": "Pro wählen",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Bezahlte Pläne haben eine 14-tägige Geld-zurück-Garantie.",
 	"14-day money-back guarantee · cancel anytime":
 		"14-Tage Geld-zurück-Garantie · jederzeit kündigen",
-	"10 vaults · 10 GB · unlimited AI": "10 Vaults · 10 GB · unbegrenzte KI",
-	"Choose Starter": "Starter wählen",
 	"Choose Free": "Kostenlose Version wählen",
 	"Opening Paddle…": "Paddle wird geöffnet…",
 	"Open Paddle billing portal": "Paddle-Abrechnungsportal öffnen",
@@ -205,14 +200,11 @@ export default {
 	"Keep my subscription": "Behalte mein Abonnement",
 	"Canceling…": "Kündigen…",
 	"Cancel at period end": "Kündigung am Ende des Zeitraums",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Du behältst deinen {tier}-Plan bis zum {date} und wechselst dann zu Free.",
 	"Access ends on": "Zugriff endet am",
 	"Renews on": "Verlängerung am",
 	"Current Plan": "Aktueller Plan",
-	Free: "Kostenlos",
 	"{count} days remaining in your free trial.": {
 		one: "Noch {count} Tag in deiner kostenlosen Testphase.",
 		other: "Noch {count} Tage in deiner kostenlosen Testphase.",
@@ -278,8 +270,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Dein kostenloses Abonnement beinhaltet 50 KI-Suchen pro Tag, die für die Web-App, das Obsidian-Plugin und die MCP-Clients gelten. Upgrade für unbegrenzte Nutzung.",
 	"Daily tool call limit reached": "Tägliche Nutzungsgrenze für Tools erreicht",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Deine KI-Apps und API-Schlüssel haben heute die verfügbaren Tool-Aufrufe im kostenlosen Plan genutzt. Upgrade für unbegrenzte Nutzung.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Deine KI-Apps und API-Schlüssel haben heute die zulässige Anzahl an Aufrufen für dein Abonnement erreicht. Upgrade für unbegrenzte Nutzung.",
 	"Free plan: text attachments only": "Kostenloses Konto: Nur Text-Anhänge",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Dein kostenloses Konto kann Textdateien (.md, .txt, .csv, .html, Code) anhängen. Upgrade, um Bilder, Audio, Video, PDFs und Office-Dokumente anzuhängen.",
@@ -342,6 +334,7 @@ export default {
 	"Most popular": "Beliebtest",
 	"You're on this plan": "Du nutzt diesen Plan",
 	Popular: "Beliebt",
+	Free: "Kostenlos",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2.000 Notizen · 50 KI-Suchen pro Tag · 1 Vault",
 	"2,000 notes, all searchable": "2.000 Notizen, alle durchsuchbar",
 	"50 AI searches a day": "50 KI-Suchen pro Tag",
@@ -349,11 +342,22 @@ export default {
 	"1 vault": "1 Vault",
 	"1 GB attachments": "1 GB Anhänge",
 	"2 devices": "2 Geräte",
+	"Choose Personal": "Personal wählen",
+	"2 vaults · 3 GB · 400 tool calls a day": "2 Vaults · 3 GB · 400 Tool-Aufrufe pro Tag",
+	"5,000 notes": "5.000 Notizen",
+	"2 vaults": "2 Vaults",
+	"Unlimited devices": "Unbegrenzte Geräte",
+	"3 GB attachments": "3 GB Anhänge",
+	"400 tool calls a day": "400 Tool-Aufrufe pro Tag",
+	"Choose Starter": "Starter wählen",
+	"10 vaults · 10 GB · unlimited AI": "10 Vaults · 10 GB · unbegrenzte KI",
 	"20,000 notes": "20.000 Notizen",
 	"10 vaults": "10 Vaults",
-	"Unlimited devices": "Unbegrenzte Geräte",
 	"10 GB attachments": "10 GB Anhänge",
 	"Unlimited AI searches": "Unbegrenzte AI-Suchen",
+	"Choose Pro": "Pro wählen",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Unbegrenzte Vaults · 50 GB · Suche über Vaults + API",
 	"Unlimited vaults": "Unbegrenzte Vaults",
 	"40,000 notes": "40.000 Notizen",
 	"50 GB attachments": "50 GB Anhänge",
@@ -395,6 +399,8 @@ export default {
 		'Verwende {action} direkt unter dem Abschnitt "Aktueller Plan", um die Kündigung rückgängig zu machen.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Du bist in einer kostenlosen Testphase. Paddle, unser Zahlungsdienstleister, erlaubt keine Änderungen des Abonnements während der Testphase – deine Testphase endet am {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Die Anzahl beginnt wieder bei {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Du hast dein Limit von {cap} Notizen erreicht. Neue Notizen werden nicht mehr synchronisiert, bis du ein Upgrade kaufst oder einige löschst.",
@@ -1072,8 +1078,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Deine Antworten konnten nicht gespeichert werden, bitte versuche es erneut.",
 	"Choose your plan": "Wähle deinen Plan",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Bezahlte Pläne haben eine 14-tägige Geld-zurück-Garantie.",
 	"Continue with Free →": "Mit kostenloser Version fortfahren →",
 	"{summary} · upgrade anytime": "{summary} · jederzeit upgraden",
 	"Step {step} of {total}": "Schritt {step} von {total}",

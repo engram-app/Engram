@@ -144,9 +144,9 @@ defmodule Engram.Paddle.Client do
 
   Paddle endpoint: `PATCH /subscriptions/{id}/preview` with body
   `{"items": [...], "proration_billing_mode": "..."}`. Returns the decoded
-  `data` map; surfaces `old_total`, `new_total`, `immediate_charge_or_credit`,
-  `next_billed_at` for the inline PlanChangePanel to render. Read-only on
-  Paddle's side — safe to call freely.
+  `data` map as Paddle sends it (`immediate_transaction`, `next_transaction`,
+  `next_billed_at`, ...); `Engram.Billing.Subscriptions.preview_plan_change/2`
+  reduces it to what the panel shows. Read-only on Paddle's side.
   """
   @callback preview_subscription_update(
               subscription_id :: String.t(),

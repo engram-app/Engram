@@ -74,7 +74,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
 
   ## A rolling key window, a reading per completed cycle
 
-  Once `NoteSizes` is done, each run reads the next `window_rows/0` rows of
+  Each run reads the next `window_rows/0` rows of
   `note_index_state` in key order from a persisted cursor (`Engram.Maintenance.Cursor`)
   and adds their partial sums to the cycle's running totals, so a run costs
   O(window), not O(every note) (12-03 audit F7: the whole-table aggregate ran
@@ -93,8 +93,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
   Counts, byte sums and the max add across windows exactly. Percentiles do
   not: a cycle of one window reports them exactly (`percentile_cont`), a
   cycle of several from a histogram of 1% log-spaced ratio buckets, so within
-  about 0.5%. The wide path (before `NoteSizes`) still reads every live note
-  in one run.
+  about 0.5%.
 
   ## Percentiles exclude trivially small notes
 
@@ -120,13 +119,10 @@ defmodule Engram.Workers.CrdtBloatSweep do
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 1
 
-  import Ecto.Query
-
-  alias Engram.Crypto.{Envelope, HMAC}
-  alias Engram.DataMigrations.NoteSizes
+  alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{CrdtBloat, Note, NoteBody}
+  alias Engram.Notes.CrdtBloat
   alias Engram.Repo
 
   require Logger
@@ -175,9 +171,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
                    notes_over_threshold measured_at_unix)a
   @save_rate_keys [:notes_save_rate_over_threshold, :save_rate_max_per_hour]
   @unset_gauges Map.new(@reading_keys ++ @save_rate_keys, &{&1, nil})
-
-  # With no baseline, the first window is the last hour plus slack.
-  @first_window_s 3_900
 
   # Matches the `>5x` panel on the engram-crdt dashboard. Changing it here
   # without changing the `le` bucket there makes the two disagree silently.
@@ -265,23 +258,41 @@ defmodule Engram.Workers.CrdtBloatSweep do
     )
   end
 
+  # The window's per-note sizes, one row per state row: the copy on
+  # `note_index_state` (`refresh_sizes/1` brought the notes written since the
+  # last sweep up to date first). The next $6 rows in key order after $5
+  # (primary key), live or not, so a window of trashed rows still moves the
+  # cursor.
+  @sized_rows """
+  SELECT
+    s.note_id AS id,
+    s.user_id,
+    coalesce(s.note_live, false) AS live,
+    s.has_state,
+    coalesce(s.state_bytes, 0) AS state_bytes,
+    coalesce(s.content_bytes, 0) AS content_bytes,
+    coalesce(s.content_bytes, 0) >= $2::int AS big,
+    coalesce(s.state_bytes, 0)::float8 / greatest(coalesce(s.content_bytes, 0), 1)::float8 AS ratio
+  FROM (
+    SELECT note_id, user_id, note_live, has_state, state_bytes, content_bytes
+    FROM note_index_state
+    WHERE $5::uuid IS NULL OR note_id > $5::uuid
+    ORDER BY note_id
+    LIMIT $6::int
+  ) s
+  """
+
   @spec measure() :: measurements() | no_cycle()
   defp measure do
-    tag = Envelope.tag_bytes()
     now = DateTime.utc_now()
     baseline = baseline(now)
-    since = if baseline, do: elem(baseline, 0), else: DateTime.add(now, -@first_window_s)
-    narrow? = NoteSizes.done?()
+    {versions, owners, commit} = written_versions()
+    refresh_sizes(Map.keys(versions) ++ backstop_ids())
 
-    {written, owners, commit} =
-      if narrow?, do: written_versions(), else: {nil, nil, fn -> :ok end}
-
-    _ = if narrow?, do: refresh_sizes(Map.keys(written) ++ backstop_ids())
-
-    # The narrow path's window: where it starts and the cycle so far.
-    window = if narrow?, do: Cursor.get(@window_cursor) || %{}, else: %{}
+    # Where this run's window starts, and the cycle so far.
+    window = Cursor.get(@window_cursor) || %{}
     after_id = window["note_id"]
-    rows_cap = if narrow?, do: window_rows(), else: 0
+    rows_cap = window_rows()
 
     %Postgrex.Result{rows: [row]} =
       Repo.maintenance().query!(
@@ -290,15 +301,15 @@ defmodule Engram.Workers.CrdtBloatSweep do
           -- `over` is the one definition `notes_over_threshold` and the
           -- per-note lines share.
           SELECT r.*,
-            r.live AND r.has_state AND r.big AND r.ratio > $2::float8
-              AND r.state_bytes >= $4::int AS over
-          FROM (#{sized_rows(narrow?)}) r
+            r.live AND r.has_state AND r.big AND r.ratio > $1::float8
+              AND r.state_bytes >= $3::int AS over
+          FROM (#{@sized_rows}) r
         ),
         -- Ratio histogram of the measured notes, for a cycle of several
         -- windows (see "A rolling key window").
         hist AS (
           SELECT
-            CASE WHEN ratio > 0 THEN floor(ln(ratio) / ln($9::float8))::int::text ELSE 'z' END AS b,
+            CASE WHEN ratio > 0 THEN floor(ln(ratio) / ln($7::float8))::int::text ELSE 'z' END AS b,
             count(*)::bigint AS n
           FROM sized WHERE live AND has_state AND big GROUP BY 1
         )
@@ -322,11 +333,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
           coalesce(sum(state_bytes) FILTER (WHERE live), 0)::bigint,
           coalesce(sum(content_bytes) FILTER (WHERE live), 0)::bigint,
           count(*) FILTER (WHERE over)::bigint,
-          -- All ORDER BY id: aggregates have no shared order otherwise, and
-          -- the arrays are zipped id to version and id to owner.
-          coalesce(array_agg(id ORDER BY id) FILTER (WHERE written), '{}'),
-          coalesce(array_agg(version ORDER BY id) FILTER (WHERE written), '{}'),
-          coalesce(array_agg(user_id ORDER BY id) FILTER (WHERE written), '{}'),
           -- The over-threshold notes themselves, worst first, for
           -- `log_bloated_notes/2`. Sliced so a mass event cannot ship every
           -- row back; the per-account caps apply after.
@@ -336,23 +342,20 @@ defmodule Engram.Workers.CrdtBloatSweep do
                 'id', id, 'user_id', user_id, 'state_bytes', state_bytes,
                 'content_bytes', content_bytes, 'ratio', ratio
               ) ORDER BY ratio DESC, id
-            ) FILTER (WHERE over))[1:$6::int],
+            ) FILTER (WHERE over))[1:$4::int],
             '{}'
           ),
           -- Rows the window read (live or not), then its last key and ratio
-          -- histogram (narrow path only: the wide one is always one cycle).
+          -- histogram.
           count(*)::bigint,
-          #{window_tail(narrow?)}
+          (SELECT id FROM sized ORDER BY id DESC LIMIT 1),
+          (SELECT coalesce(json_object_agg(b, n), '{}') FROM hist)
         FROM sized
         """,
         [
-          tag,
           @bloat_threshold * 1.0,
           CrdtBloat.min_content_bytes(),
           CrdtBloat.alert_min_state_bytes(),
-          # A UTC DateTime: `n.updated_at >= $5` types it from the column, so
-          # it is the same instant in `timestamp` or `timestamptz`.
-          since,
           @bloat_log_scan,
           after_id && Ecto.UUID.dump!(after_id),
           rows_cap,
@@ -372,9 +375,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
       state_bytes,
       content_bytes,
       over,
-      ids,
-      versions,
-      users,
       bloated,
       rows_read,
       last_id,
@@ -386,12 +386,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
       Enum.map(bloated, &{&1["id"], &1["state_bytes"], &1["content_bytes"], &1["ratio"]}),
       Map.new(bloated, &{&1["id"], &1["user_id"]})
     )
-
-    ids = Enum.map(ids, &Ecto.UUID.load!/1)
-    versions = if narrow?, do: written, else: Map.new(Enum.zip(ids, versions))
-
-    owners =
-      if narrow?, do: owners, else: Map.new(Enum.zip(ids, Enum.map(users, &Ecto.UUID.load!/1)))
 
     Engram.Cache.put(:crdt_sweep_versions, :last, {now, versions})
     # The feed moves only once its rows are refreshed and measured.
@@ -412,8 +406,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
     }
 
     acc = merge_window(window["acc"], part)
-    # The wide path reads every live note at once: always a whole cycle.
-    complete? = not narrow? or rows_read < rows_cap
+    complete? = rows_read < rows_cap
     ran_at = System.system_time(:second)
 
     {reading, cycle_rows} =
@@ -423,7 +416,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
         # one. `time() - measured_at_unix` is that missing signal: here, when
         # the published cycle completed.
         reading = Map.put(finish_cycle(acc), :measured_at_unix, ran_at)
-        _ = if narrow?, do: close_cycle(reading)
+        :ok = close_cycle(reading)
         {reading, 0}
       else
         position = %{"note_id" => Ecto.UUID.load!(last_id), "acc" => acc}
@@ -440,17 +433,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
     |> Map.merge(save_rate(baseline, now, versions, owners))
     |> Map.merge(%{last_run_at_unix: ran_at, cycle_rows_read: cycle_rows})
   end
-
-  # `sized` is referenced again only on the narrow path, so the wide path's
-  # whole-population read stays a single streamed aggregate.
-  defp window_tail(true) do
-    """
-    (SELECT id FROM sized ORDER BY id DESC LIMIT 1),
-    (SELECT coalesce(json_object_agg(b, n), '{}') FROM hist)
-    """
-  end
-
-  defp window_tail(false), do: "NULL::uuid, '{}'::json"
 
   # Adds one window's partial reading to the cycle's running totals: counts,
   # byte sums and histogram buckets add, the max is the larger.
@@ -537,81 +519,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
       %{} = stored -> Map.new(@reading_keys, &{&1, stored[Atom.to_string(&1)]})
       nil -> %{}
     end
-  end
-
-  # The per-note sizes, one row per live note. Once `NoteSizes` has filled the
-  # narrow `note_index_state` columns (`refresh_sizes/1` keeps them current)
-  # the sweep reads that table; until then (a fresh upgrade) it
-  # aggregates every live note and its body row, the slow scan the narrow
-  # read replaces.
-  # Same column names and values either way.
-  defp sized_rows(narrow?) do
-    if narrow? do
-      # The narrow copy on `note_index_state` (`refresh_sizes/1` brought the
-      # notes written since the last sweep up to date first). Written ids and
-      # versions come from `written_versions/1`, so `written` is false here.
-      """
-      SELECT
-        s.note_id AS id,
-        0 AS version,
-        s.user_id,
-        false AS written,
-        coalesce(s.note_live, false) AS live,
-        s.has_state,
-        coalesce(s.state_bytes, 0) AS state_bytes,
-        coalesce(s.content_bytes, 0) AS content_bytes,
-        coalesce(s.content_bytes, 0) >= $3::int AS big,
-        coalesce(s.state_bytes, 0)::float8 / greatest(coalesce(s.content_bytes, 0), 1)::float8 AS ratio
-      FROM (
-        -- The window: the next $8 rows in key order after $7 (primary key),
-        -- live or not, so a window of trashed rows still moves the cursor.
-        SELECT note_id, user_id, note_live, has_state, state_bytes, content_bytes
-        FROM note_index_state
-        WHERE $7::uuid IS NULL OR note_id > $7::uuid
-        ORDER BY note_id
-        LIMIT $8::int
-      ) s
-      -- $1 and $5 are bound for both shapes; Postgres rejects an unused parameter.
-      WHERE $1::int >= 0 AND $5::timestamptz IS NOT NULL
-      """
-    else
-      # Ciphertext lengths of each live note's body, read through `NoteBody`
-      # (the `note_bodies` copy, else the `notes` one for a note with no body
-      # row), so this path and every other body read agree. The subquery
-      # names its columns; it has no parameters of its own.
-      {lengths, []} = Repo.to_sql(:all, from(w in subquery(wide_lengths()), select: w))
-
-      """
-      SELECT
-        w.id,
-        w.version,
-        w.user_id,
-        w.updated_at >= $5 AS written,
-        true AS live,
-        w.state_len > 0 AS has_state,
-        greatest(w.state_len - $1::int, 0) AS state_bytes,
-        greatest(w.content_len - $1::int, 0) AS content_bytes,
-        greatest(w.content_len - $1::int, 0) >= $3::int AS big,
-        greatest(w.state_len - $1::int, 0)::float8
-          / greatest(w.content_len - $1::int, 1)::float8 AS ratio
-      FROM (#{lengths}) w
-      -- The window parameters are the narrow path's; bound for both shapes.
-      WHERE ($7::uuid IS NULL OR true) AND $8::int >= 0
-      """
-    end
-  end
-
-  # `NoteBody.byte_length/1` is 0 for a NULL ciphertext; a stored one is
-  # never 0 bytes (the 16-byte tag), so `state_len > 0` is "has state".
-  defp wide_lengths do
-    from(n in Note,
-      where: is_nil(n.deleted_at) and n.kind == "note",
-      select: %{id: n.id, version: n.version, user_id: n.user_id, updated_at: n.updated_at}
-    )
-    |> NoteBody.join()
-    |> select_merge(
-      ^%{content_len: NoteBody.byte_length(:content), state_len: NoteBody.byte_length(:crdt)}
-    )
   end
 
   # Copies the body sizes (`note_bodies`, BEFORE-trigger columns) of the notes

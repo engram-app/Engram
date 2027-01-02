@@ -971,9 +971,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
       root =
         Engram.Fixtures.insert_note!(user, vault, %{path: "top.md", content: "x", folder: ""})
 
-      # A marker row: what a self-host writes until its `folder_table` ledger closes.
-      :ok = Engram.Fixtures.marker_rows(%{})
-      {:ok, marker} = Engram.Notes.create_folder_marker(user, vault, "M")
+      # A marker row: what a self-host holds from an older release.
+      marker = Engram.Fixtures.insert_marker!(user, vault, "M")
 
       assert :ok = UserDekRotation.rotate_user(user.id)
 

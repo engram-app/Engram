@@ -7,8 +7,7 @@ defmodule Engram.Bookkeeping.Canary do
   database triggers for every writer of every release, so nothing walks the
   table to re-check them. This is the tripwire that replaces the walk: it
   reads a small random sample, runs the checks the old nightly re-verify ran
-  (the same predicates, `NoteSplit.unfixed/0`, `NoteSplit.drift_ids/2`,
-  `NoteIndexState.drifted/2`) with the deep compare allowed because it is a
+  (`unfixed_ids/2`, `NoteBody.drift_ids/2`, `counter_drift/2`) with the deep compare allowed because it is a
   few hundred rows, and reports COUNTS only (never a note id or content).
 
   Sample: `@points` random positions between the smallest and largest note
@@ -59,11 +58,10 @@ defmodule Engram.Bookkeeping.Canary do
   alias Engram.Accounts.User
   alias Engram.Backfill.TenantScan
   alias Engram.Crypto
-  alias Engram.DataMigrations.NoteIndexState
-  alias Engram.DataMigrations.NoteSplit
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.Notes.Helpers
+  alias Engram.Notes.NoteBody
   alias Engram.Repo
 
   require Logger
@@ -113,15 +111,57 @@ defmodule Engram.Bookkeeping.Canary do
   defp check(_repo, []), do: zero()
 
   defp check(repo, ids) do
-    {drifted, missing} = NoteIndexState.drifted(repo, Enum.map(ids, &Ecto.UUID.dump!/1))
+    {drifted, missing} = counter_drift(repo, ids)
 
     %{
-      note_split: length(NoteSplit.unfixed_ids(repo, ids)),
-      body_drift: length(NoteSplit.drift_ids(repo, ids)),
+      note_split: length(unfixed_ids(repo, ids)),
+      body_drift: length(NoteBody.drift_ids(repo, ids)),
       state_missing: missing,
       counters_drift: length(drifted),
       folder_ref: wrong_note_refs(repo, ids)
     }
+  end
+
+  # The notes among `ids` the triggers should have filled but did not: derived
+  # columns never set (`is_folder` is NULL; `notes_derive_core_keys` always
+  # sets it), or a note with no body row.
+  defp unfixed_ids(repo, ids) do
+    repo.all(
+      from(n in "notes",
+        as: :n,
+        where: field(n, :id) in type(^ids, {:array, Ecto.UUID}),
+        where:
+          is_nil(field(n, :is_folder)) or
+            (field(n, :kind) == "note" and
+               not exists(
+                 from(b in "note_bodies", where: b.note_id == parent_as(:n).id, select: 1)
+               )),
+        select: type(field(n, :id), Ecto.UUID)
+      )
+    )
+  end
+
+  # The notes among `ids` whose counters differ from their chunk rows (one
+  # index probe of `chunk_points (note_id, position)` per note), and how many
+  # have no state row.
+  defp counter_drift(repo, ids) do
+    %{rows: rows} =
+      repo.query!(
+        """
+        SELECT n.id::text,
+               CASE WHEN s.note_id IS NULL THEN 'missing'
+                    WHEN ROW(s.points, s.len_rows, s.len_sum) IS DISTINCT FROM (
+                           SELECT ROW(count(*)::int, count(c.token_count)::int,
+                                      coalesce(sum(c.token_count), 0)::bigint)
+                           FROM chunk_points c WHERE c.note_id = n.id)
+                    THEN 'drifted' ELSE 'ok' END
+        FROM notes n LEFT JOIN note_index_state s ON s.note_id = n.id
+        WHERE n.id = ANY($1::uuid[]) AND n.kind = 'note'
+        """,
+        [Enum.map(ids, &Ecto.UUID.dump!/1)]
+      )
+
+    {for([id, "drifted"] <- rows, do: id), Enum.count(rows, &match?([_, "missing"], &1))}
   end
 
   # Live notes whose reference names a deleted folder row, or a live one of

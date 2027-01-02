@@ -14,6 +14,8 @@ defmodule Engram.Workers.PlanEndedEmail do
   alias Engram.Billing.Subscription
   alias Engram.Mailer
 
+  @paid_tiers Engram.Billing.LimitKeys.paid_tier_names()
+
   @impl Oban.Worker
   def timeout(_job), do: :timer.seconds(30)
 
@@ -24,7 +26,7 @@ defmodule Engram.Workers.PlanEndedEmail do
   def perform(%Oban.Job{args: %{"user_id" => user_id}} = job) do
     with %{deleted_at: nil} = user <- Accounts.get_user(user_id),
          %Subscription{status: status, tier: tier}
-         when status in ~w(paused canceled) and tier in ~w(starter pro) <-
+         when status in ~w(paused canceled) and tier in @paid_tiers <-
            Billing.get_subscription(user) do
       user |> Mailer.send_plan_ended(tier) |> Mailer.job_result(job)
     else

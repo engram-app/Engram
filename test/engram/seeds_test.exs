@@ -14,11 +14,11 @@ defmodule Engram.SeedsTest do
   defp run_seeds, do: Code.eval_file(@seeds_path)
 
   describe "seeds.exs" do
-    test "creates exactly three plans named free / starter / pro" do
+    test "creates exactly four plans named free / personal / starter / pro" do
       run_seeds()
 
       names = Plan |> Repo.all() |> Enum.map(& &1.name) |> Enum.sort()
-      assert names == ~w(free pro starter)
+      assert names == ~w(free personal pro starter)
     end
 
     test "every plan has all 19 catalog keys with catalog defaults" do
@@ -37,12 +37,12 @@ defmodule Engram.SeedsTest do
       end
     end
 
-    test "re-running seeds is idempotent — no duplicate rows, count stays at 3" do
+    test "re-running seeds is idempotent — no duplicate rows, count stays at 4" do
       run_seeds()
-      assert Repo.aggregate(Plan, :count) == 3
+      assert Repo.aggregate(Plan, :count) == 4
 
       run_seeds()
-      assert Repo.aggregate(Plan, :count) == 3
+      assert Repo.aggregate(Plan, :count) == 4
     end
 
     test "re-running seeds restores limits when a plan's matrix is mutated" do

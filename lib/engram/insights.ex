@@ -40,8 +40,8 @@ defmodule Engram.Insights do
   @steps ~w(signed_up survey_answered vault_created first_note obsidian_linked ai_connected
             first_search day2_return day7_return paywall_shown checkout_opened paid)
 
-  # Monthly list prices in USD (pricing v3).
-  @list_price %{"starter" => 7, "pro" => 14}
+  # Monthly list prices in USD (pricing v3, Personal added 2027-01).
+  @list_price %{"personal" => 3.75, "starter" => 7, "pro" => 14}
 
   @recent_days 30
 
@@ -835,7 +835,7 @@ defmodule Engram.Insights do
     entitled =
       from(s in Subscription,
         where: s.user_id in subquery(ids) and s.status in ^Billing.entitled_statuses(),
-        where: s.tier in ["starter", "pro"],
+        where: s.tier in ^Engram.Billing.LimitKeys.paid_tier_names(),
         select: %{
           tier: s.tier,
           paid:

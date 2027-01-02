@@ -12,18 +12,12 @@ import {
 import { IN_APP_NO_REASON } from "@/feedback/options";
 import { EMPTY_REASON, ReasonFields } from "@/feedback/reason-fields";
 import { useT } from "@/i18n/locale-provider";
-import { msg } from "@/i18n/msg";
 import { Trans } from "@/i18n/trans";
-import type { MsgKey } from "@/i18n/ui-text";
 import { intlLocale } from "@/lib/intl-locale";
 import { notify } from "@/lib/notify";
 import type { SubscriptionDetail } from "../api/queries";
 import { type BillingStatus, useCancelSubscription, useSubmitFeedback } from "../api/queries";
-
-const TIER_LABELS: Partial<Record<BillingStatus["tier"], MsgKey>> = {
-	starter: msg("Starter"),
-	pro: msg("Pro"),
-};
+import { TIER_NAMES } from "./tiers";
 
 interface CancelPanelProps {
 	detail: SubscriptionDetail;
@@ -48,8 +42,7 @@ export default function CancelPanel({ detail, tier, onClose }: CancelPanelProps)
 	// Use the user's actual tier label in copy instead of hardcoding 'Pro' —
 	// a Starter subscriber clicking cancel was reading 'You'll keep Pro
 	// access' which looks like a tier-mismatch bug.
-	const tierKey = TIER_LABELS[tier];
-	const tierLabel = tierKey ? t(tierKey) : t("paid");
+	const tierLabel = tier === "free" ? t("paid") : t(TIER_NAMES[tier]);
 
 	async function confirm() {
 		const { reason, detail: text } = answer;

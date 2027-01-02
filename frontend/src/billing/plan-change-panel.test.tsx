@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingStatus } from "../api/queries";
@@ -56,6 +56,47 @@ function billing(overrides: Partial<BillingStatus> = {}): BillingStatus {
 }
 
 describe("PlanChangePanel", () => {
+	it("offers Personal only when this server has its price", async () => {
+		const ui = <PlanChangePanel billing={billing()} onClose={vi.fn()} onSwitchToCancel={vi.fn()} />;
+		const { unmount } = render(ui, { wrapper: Wrapper });
+		expect(screen.queryByText("Personal")).not.toBeInTheDocument();
+		unmount();
+
+		qc.setQueryData(["billing", "config"], {
+			...config,
+			price_ids: { personal: { monthly: "pri_l_m", annual: "pri_l_a" }, ...config.price_ids },
+		});
+		post.mockResolvedValue({});
+		render(ui, { wrapper: Wrapper });
+		const card = screen.getByText("Personal").closest("li");
+		expect(card).toHaveTextContent("$3.75/mo");
+		fireEvent.click(within(card!).getByRole("button", { name: "Select" }));
+		await waitFor(() =>
+			expect(JSON.stringify([get, post].map((m) => m.mock.calls))).toContain("pri_l_m"),
+		);
+	});
+
+	it("shows a Personal subscriber their own plan as current", () => {
+		qc.setQueryData(["billing", "config"], {
+			...config,
+			price_ids: { personal: { monthly: "pri_l_m", annual: "pri_l_a" }, ...config.price_ids },
+		});
+		render(
+			<PlanChangePanel
+				billing={billing({
+					tier: "personal",
+					subscription: { status: "active", tier: "personal", current_period_end: "2027-02-01" },
+				})}
+				onClose={vi.fn()}
+				onSwitchToCancel={vi.fn()}
+			/>,
+			{ wrapper: Wrapper },
+		);
+		expect(
+			within(screen.getByText("Personal").closest("li")!).getByText("You're on this plan"),
+		).toBeInTheDocument();
+	});
+
 	it("renders Starter + Pro cards using shared PlanCard styling", () => {
 		render(<PlanChangePanel billing={billing()} onClose={vi.fn()} onSwitchToCancel={vi.fn()} />, {
 			wrapper: Wrapper,
@@ -77,7 +118,6 @@ describe("PlanChangePanel", () => {
 
 	it("fetches preview when a target is selected and shows proration", async () => {
 		post.mockResolvedValue({
-			old_total: 700,
 			new_total: 1400,
 			immediate_charge_or_credit: 350,
 			next_billed_at: "2026-07-01T00:00:00Z",
@@ -99,7 +139,6 @@ describe("PlanChangePanel", () => {
 	it("confirm fires the mutation and onClose on success", async () => {
 		post
 			.mockResolvedValueOnce({
-				old_total: 700,
 				new_total: 1400,
 				immediate_charge_or_credit: 350,
 				next_billed_at: "2026-07-01T00:00:00Z",
@@ -142,7 +181,6 @@ describe("PlanChangePanel", () => {
 
 	it('proration $0: shows "No charge today" instead of Credited $0.00', async () => {
 		post.mockResolvedValue({
-			old_total: 700,
 			new_total: 700,
 			immediate_charge_or_credit: 0,
 			next_billed_at: "2026-07-01T00:00:00Z",
@@ -154,6 +192,44 @@ describe("PlanChangePanel", () => {
 		fireEvent.click(screen.getByRole("button", { name: /^select$/iu }));
 		expect(await screen.findByText(/no charge today/iu)).toBeInTheDocument();
 		expect(screen.queryByText(/credited \$0\.00/iu)).not.toBeInTheDocument();
+	});
+
+	it("re-prices a target previewed before the last plan change", async () => {
+		const preview = (cents: number) => ({
+			new_total: 7620,
+			immediate_charge_or_credit: cents,
+			next_billed_at: "2027-07-01T00:00:00Z",
+		});
+		let changed = false;
+		post.mockImplementation((url: string, body: { target_price_id: string }) => {
+			if (url.endsWith("/confirm")) {
+				changed = true;
+				return Promise.resolve({});
+			}
+			return Promise.resolve(preview(body.target_price_id === "pri_p_a" && !changed ? 9000 : 8000));
+		});
+		const props = { onClose: vi.fn(), onSwitchToCancel: vi.fn() };
+		const first = render(<PlanChangePanel billing={billing()} {...props} />, { wrapper: Wrapper });
+		const pickPro = (cadence: RegExp) => {
+			fireEvent.click(screen.getByRole("radio", { name: cadence }));
+			const card = screen.getByText("Pro").closest("li")!;
+			fireEvent.click(within(card).getByRole("button", { name: "Select" }));
+		};
+		pickPro(/^annual/iu);
+		await screen.findByText(/charged \$90\.00 today/iu);
+		pickPro(/^monthly/iu);
+		await screen.findByText(/charged \$80\.00 today/iu);
+		fireEvent.click(screen.getByRole("button", { name: /confirm change/iu }));
+		await waitFor(() => expect(props.onClose).toHaveBeenCalled());
+		first.unmount();
+
+		const pro = { status: "active", tier: "pro", current_period_end: "2027-02-01" };
+		render(<PlanChangePanel billing={billing({ tier: "pro", subscription: pro })} {...props} />, {
+			wrapper: Wrapper,
+		});
+		pickPro(/^annual/iu);
+		const line = await screen.findByText(/today\. next bill/iu);
+		expect(line).toHaveTextContent("Charged $80.00 today");
 	});
 
 	it("Cancel button closes without firing a mutation", () => {

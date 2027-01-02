@@ -15,7 +15,7 @@ defmodule Engram.Analytics.ClientEvents do
   @kinds %{
     "step" => @steps,
     "checkout_method" => ~w(card apple_pay google_pay paypal unknown),
-    "tier" => ~w(starter pro),
+    "tier" => ~w(personal starter pro),
     "mcp_client" => ~w(chatgpt claude cursor other),
     "upgrade_source" =>
       ~w(checklist paywall user_menu sidebar_footer direct mcp mcp_warn plugin email),

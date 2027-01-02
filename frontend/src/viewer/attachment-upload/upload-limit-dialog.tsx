@@ -12,19 +12,15 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useT } from "@/i18n/locale-provider";
-import { msg } from "@/i18n/msg";
 import { intlLocale } from "@/lib/intl-locale";
 import { cn } from "@/lib/utils";
 import { track } from "../../analytics/track";
+import { TIER_NAMES, TIERS, type Tier } from "../../billing/tiers";
 import { useOpenBilling } from "../../billing/use-open-billing";
 import { formatBytes } from "../attachment-preview";
 import type { PlanLimits, UploadLimits } from "./upload-limits";
 
-type Tier = "free" | "starter" | "pro";
 type Metric = "max_file_bytes" | "attachment_bytes_cap";
-
-const TIER_NAMES = { free: msg("Free"), starter: msg("Starter"), pro: msg("Pro") } as const;
-const TIERS: readonly Tier[] = ["free", "starter", "pro"];
 
 interface Props {
 	tooLarge: File[];
@@ -99,12 +95,14 @@ export function UploadLimitDialog({
 	}, [sizeCase]);
 
 	// This plan and the ones above it; a plan below the user's is not an offer.
-	const tiers = TIERS.slice(TIERS.indexOf(tier)).map((p) => ({
-		p,
-		value: p === tier ? current : p === "free" ? null : planLimits[p]?.[metric],
-	}));
-	const showPlans =
-		billingEnabled && tiers.length > 1 && tiers.slice(1).some((x) => x.value !== undefined);
+	// The server sends limits for the plans it sells, so one without is not listed.
+	const tiers = TIERS.slice(TIERS.indexOf(tier))
+		.map((p) => ({
+			p,
+			value: p === tier ? current : p === "free" ? null : planLimits[p]?.[metric],
+		}))
+		.filter((x) => x.p === tier || x.value !== undefined);
+	const showPlans = billingEnabled && tiers.length > 1;
 
 	// One file or several, not a count: these sentences never show a number,
 	// so each wording is its own string rather than a plural.

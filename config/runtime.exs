@@ -115,13 +115,13 @@ if config_env() == :dev do
   config :engram, :qdrant_url, "http://localhost:6334"
 end
 
-# Model per plan (SaaS, billing on): `{DOC,QUERY}_EMBED_MODEL_{FREE,STARTER,PRO}`.
+# Model per plan (SaaS, billing on): `{DOC,QUERY}_EMBED_MODEL_{FREE,PERSONAL,STARTER,PRO}`.
 # Only the set ones are configured; an unset or blank plan reads its default
 # in `Engram.EmbedModels` (`plan_defaults/0`, the one copy: docs Free
-# voyage-4-lite, Starter and Pro voyage-4-large; queries voyage-4-large on
+# voyage-4-lite, paid plans voyage-4-large; queries voyage-4-large on
 # every plan). Self-host ignores them.
 plan_models = fn prefix ->
-  for plan <- [:free, :starter, :pro],
+  for plan <- Engram.Billing.LimitKeys.tiers(),
       model = System.get_env("#{prefix}_#{String.upcase(to_string(plan))}", "") |> String.trim(),
       model != "",
       into: %{},
@@ -782,6 +782,15 @@ if config_env() != :test do
   if token = System.get_env("PADDLE_CLIENT_TOKEN") do
     config :engram, :paddle_client_token, token
   end
+
+  # Unset: the plan is not sold here, and clients do not show it.
+  config :engram,
+         :paddle_personal_monthly_price_id,
+         System.get_env("PADDLE_PERSONAL_MONTHLY_PRICE_ID")
+
+  config :engram,
+         :paddle_personal_annual_price_id,
+         System.get_env("PADDLE_PERSONAL_ANNUAL_PRICE_ID")
 
   config :engram,
          :paddle_starter_monthly_price_id,

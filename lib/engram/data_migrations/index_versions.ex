@@ -238,7 +238,7 @@ defmodule Engram.DataMigrations.IndexVersions do
       where:
         s.user_id == parent_as(:note).user_id and
           s.status in ^Engram.Billing.entitled_statuses() and
-          s.tier in ["starter", "pro"],
+          s.tier in ^Engram.Billing.LimitKeys.paid_tier_names(),
       select: 1
     )
   end

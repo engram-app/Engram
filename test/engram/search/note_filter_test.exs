@@ -36,18 +36,6 @@ defmodule Engram.Search.NoteFilterTest do
 
   defp ids(notes), do: notes |> Enum.map(& &1.id) |> Enum.sort()
 
-  # Prod and staging finished the `note_split` ledger: lookups use the
-  # 16-byte key columns and their indexes.
-  defp note_split_done! do
-    :ok = Engram.DataMigrations.mark_done("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-
-    on_exit(fn ->
-      Engram.Cache.clear_local(:note_split)
-      Engram.DataMigrations.reset_cache()
-    end)
-  end
-
   defp set_note!(ctx, note, set) do
     Engram.Repo.with_tenant!(ctx.user.id, fn ->
       Engram.Repo.update_all(
@@ -222,23 +210,20 @@ defmodule Engram.Search.NoteFilterTest do
 
     # A note the previous release wrote before its folder had a row (until
     # `DataMigrations.FolderTable` heals it) still carries the folder's key.
-    for split <- [false, true] do
-      test "folder: a note whose folder has no row yet (ids: #{split})", ctx do
-        Engram.LegacyNullRefs.allow!()
-        # A keyless note must name a folder row, so this state holds a path.
-        Engram.Fixtures.keyed_writes!()
-        if unquote(split), do: note_split_done!()
-        x = note!(ctx, "A/x.md")
-        _other = note!(ctx, "B/y.md")
+    test "folder: a note whose folder has no row yet", ctx do
+      Engram.LegacyNullRefs.allow!()
+      # A keyless note must name a folder row, so this state holds a path.
+      Engram.Fixtures.keyed_writes!()
+      x = note!(ctx, "A/x.md")
+      _other = note!(ctx, "B/y.md")
 
-        Engram.Repo.with_tenant!(ctx.user.id, fn ->
-          Engram.Repo.delete_all(
-            from(f in Engram.Folders.Folder, where: f.vault_id == ^ctx.vault.id)
-          )
-        end)
+      Engram.Repo.with_tenant!(ctx.user.id, fn ->
+        Engram.Repo.delete_all(
+          from(f in Engram.Folders.Folder, where: f.vault_id == ^ctx.vault.id)
+        )
+      end)
 
-        assert resolve(ctx, %{folder: "A"}) == {:ids, [x.id]}
-      end
+      assert resolve(ctx, %{folder: "A"}) == {:ids, [x.id]}
     end
 
     test "type and typed frontmatter fields read note_attrs", ctx do
@@ -772,7 +757,6 @@ defmodule Engram.Search.NoteFilterTest do
     # covering `notes_folder_ref_live` #2468 built for it.
     test "a folder filter and its complement are index-only on notes_folder_ref_live", ctx do
       seed_spread!(ctx)
-      note_split_done!()
 
       # cap 0: the match query AND the complement query run.
       for sql <- statements(ctx, %{folder: "F7"}, cap: 0) do
@@ -852,7 +836,6 @@ defmodule Engram.Search.NoteFilterTest do
     test "the large-folder counts are bounded index-only reads under RLS", ctx do
       Engram.ServiceConfig.put_override(:folder_post_filter_ids, 2)
       seed_plan!(ctx)
-      note_split_done!()
       # As vacuumed prod: the covering folder index is costed index-only.
       QueryPlan.vacuumed!(["notes"])
 

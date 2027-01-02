@@ -11,8 +11,7 @@ defmodule Engram.Indexing.ChunkRows do
   `chunk_points` rows, recounts, and only then stamps (the stamps reach
   `note_index_state` through the notes trigger); `delete_note_index`, the
   resparse write and each `CleanupVault` batch lock it with `lock_notes!/2`;
-  a note delete's FK cascade starts at the note; the `NoteIndexState`
-  ledger locks notes (`skip_locked`), then reads rows and writes state; a
+  a note delete's FK cascade starts at the note; a
   plain notes UPDATE (the DEK rotation's reuse clear included) holds the
   note before the trigger takes state. After the note, rows and state may
   come in either order: the note lock already queues every other writer of
@@ -310,14 +309,14 @@ defmodule Engram.Indexing.ChunkRows do
 
   @doc """
   Locks the notes' `notes` rows (`FOR UPDATE`, in id order) before a chunk
-  row write, the first lock of the order above. `skip_locked: true` (the
-  ledger) returns only the ids it got and passes over any a writer holds.
+  row write, the first lock of the order above. `skip_locked: true` (a
+  batch pass) returns only the ids it got and passes over any a writer holds.
   Inside the caller's transaction.
   """
   @spec lock_notes!([Ecto.UUID.t()], keyword()) :: :ok | [Ecto.UUID.t()]
   def lock_notes!(note_ids, opts \\ [])
 
-  # Nothing to lock: no statement (the ledger asks once per id window).
+  # Nothing to lock: no statement.
   def lock_notes!([], opts), do: if(Keyword.get(opts, :skip_locked, false), do: [], else: :ok)
 
   def lock_notes!(note_ids, opts) do

@@ -4,14 +4,13 @@ defmodule Engram.NotesPathIndexPlanTest do
   # prod's lookups by name are in `NotesGenericPlanTest` and
   # `LocationNameLookupPlanTest`), and of a trashed one the tombstones'.
   #
-  # The only index on `path_hmac` for live rows is the partial
-  # `notes_user_vault_path_v2 ... WHERE deleted_at IS NULL AND kind = 'note'`.
+  # The only index on `path_id` for live rows is the partial
+  # `notes_path_live ... WHERE deleted_at IS NULL AND NOT is_folder`.
   # Postgres uses a partial index only when the query's WHERE implies its
   # predicate, and it does not consult CHECK constraints for that proof. So a
-  # lookup without `kind = 'note'` cannot use it and filters the whole vault
-  # row by row instead (2026-10-20 audit, P0-1). Folder markers have
-  # `path_hmac IS NULL` by `notes_kind_shape_check`, so adding the kind filter
-  # changes no result.
+  # lookup without `NOT is_folder` cannot use it and filters the whole vault
+  # row by row instead (2026-10-20 audit, P0-1). Folder markers have no path
+  # by `notes_kind_shape_check`, so adding the filter changes no result.
   # Not async: `keyed_paths!/0` locks `notes` until the sandbox rolls back.
   use Engram.DataCase, async: false
 
@@ -19,8 +18,8 @@ defmodule Engram.NotesPathIndexPlanTest do
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
 
-  @live_index "notes_user_vault_path_v2"
-  @tomb_index "notes_vault_path_tombstone_index"
+  @live_index "notes_path_live"
+  @tomb_index "notes_path_tomb"
 
   setup ctx do
     if ctx[:keyed_paths], do: :ok = Engram.Fixtures.keyed_paths!()
@@ -41,7 +40,7 @@ defmodule Engram.NotesPathIndexPlanTest do
 
     for sql <- QueryPlan.reading(queries, "notes"),
         String.starts_with?(sql, "SELECT"),
-        sql =~ ~r/"path_hmac" = (ANY\()?\$\d/,
+        sql =~ ~r/"path_id" = (ANY\()?\$\d/,
         do: sql
   end
 
@@ -81,7 +80,7 @@ defmodule Engram.NotesPathIndexPlanTest do
 
     # Tombstones enough that the planner weighs selectivity: with one, every
     # `deleted_at IS NOT NULL` partial index is a one-page tie, and which one
-    # wins (`notes_path_tomb` matches on vault_id alone here) flipped with
+    # wins (`notes_vault_path_tombstone_index` matches on vault_id alone here) flipped with
     # the test order on CI.
     now = DateTime.utc_now()
     dead = build_list(200, :note, user: u, vault: v, deleted_at: now)

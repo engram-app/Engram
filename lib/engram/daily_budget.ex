@@ -181,14 +181,14 @@ defmodule Engram.DailyBudget do
   """
   @spec message(meter(), integer()) :: String.t()
   def message(:ai_searches_per_day, cap) do
-    "Daily limit of #{cap} searches reached on the Free plan. " <>
+    "Daily limit of #{cap} searches reached on your plan. " <>
       "Do not retry search until the counter resets at #{LimitCopy.reset_phrase()}. " <>
       "Still available now: read_notes, list_folder, list_properties, and every " <>
       "write tool."
   end
 
   def message(:interactions_per_day, cap) do
-    "The Free plan allows #{cap} Engram tool calls a day " <>
+    "Your plan allows #{cap} Engram tool calls a day " <>
       "(every read, list, write and search counts) and you have used them all. " <>
       "Do not retry until the counter resets at #{LimitCopy.reset_phrase()}. " <>
       "The user's notes are safe and unchanged."

@@ -2,6 +2,7 @@ import { Pencil, Star, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useBillingStatus, useUpdateVault, useVaults, type Vault } from "@/api/queries";
+import { TIER_NAMES } from "@/billing/tiers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VaultCreateForm } from "@/components/vault-create-form";
@@ -188,8 +189,7 @@ export function ActiveVaultsSection() {
 	const vaultsCap = billing?.caps.vaults ?? null;
 	const vaultCount = vaults?.length ?? 0;
 	const atCap = typeof vaultsCap === "number" && vaultsCap > 0 && vaultCount >= vaultsCap;
-	const planLabel =
-		billing?.tier === "pro" ? t("Pro") : billing?.tier === "starter" ? t("Starter") : t("Free");
+	const planLabel = t(TIER_NAMES[billing?.tier ?? "free"]);
 	const title =
 		vaultsCap === null
 			? t("Vaults")

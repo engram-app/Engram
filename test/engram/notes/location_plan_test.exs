@@ -12,7 +12,7 @@ defmodule Engram.Notes.LocationPlanTest do
 
   setup {Engram.Fixtures, :mid_upgrade_shape}
 
-  alias Engram.{Crypto, DataMigrations, Notes}
+  alias Engram.{Crypto, Notes}
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
   alias Engram.Repo
@@ -32,12 +32,11 @@ defmodule Engram.Notes.LocationPlanTest do
 
     # Siblings at every level, so a probe by parent alone reads many rows
     # and the planner weighs the name.
-    {:ok, _} =
-      Engram.Folders.create_markers(
-        user,
-        vault,
-        for(i <- 1..60, do: "R#{i}") ++ for(i <- 1..60, do: "A/S#{i}")
-      )
+    Engram.Fixtures.insert_markers!(
+      user,
+      vault,
+      for(i <- 1..60, do: "R#{i}") ++ for(i <- 1..60, do: "A/S#{i}")
+    )
 
     # Statistics and layout from these rows only, as prod's are current:
     # dead keys earlier tests leave in `notes_name_key_live` flip the name
@@ -45,12 +44,11 @@ defmodule Engram.Notes.LocationPlanTest do
     QueryPlan.fresh!("notes")
     QueryPlan.fresh!("folders")
 
-    on_exit(fn -> Engram.Cache.clear_local(:note_split) end)
     %{user: user, vault: vault}
   end
 
   defp mark_moved!(user, vault) do
-    {:ok, _} = Engram.Folders.create_markers(user, vault, ["Moved"])
+    Engram.Fixtures.insert_markers!(user, vault, ["Moved"])
 
     Repo.query!("UPDATE folders SET notes_cascaded = false WHERE vault_id = $1", [
       Ecto.UUID.dump!(vault.id)
@@ -93,19 +91,9 @@ defmodule Engram.Notes.LocationPlanTest do
     refute plan =~ "notes_user_vault_live", plan
   end
 
-  # Prod: the `note_split` ledger is done, so the path key is `path_id` on
-  # `notes_path_live`.
+  # The path key is `path_id` on `notes_path_live`.
   test "a by-path lookup reads the folder, name and live path-id indexes", ctx do
-    :ok = DataMigrations.mark_done("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-    assert Engram.Notes.Keys.ids?()
     assert_plan(ctx.user, ctx.vault, "notes_path_live")
-  end
-
-  test "before the note_split ledger: the path_hmac index", ctx do
-    Engram.Cache.clear_local(:note_split)
-    refute Engram.Notes.Keys.ids?()
-    assert_plan(ctx.user, ctx.vault, "notes_user_vault_path_v2")
   end
 
   # An unmoved vault does not send the walk at all (`Location.named?/2`

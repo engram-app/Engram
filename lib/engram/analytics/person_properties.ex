@@ -162,8 +162,8 @@ defmodule Engram.Analytics.PersonProperties do
     # Counted from the rows, not `usage_meters.notes_count` (which misses some
     # write paths). Same filter as `Vaults.content_counts/2`, plus a live vault.
     # Stored size: encrypted and possibly compressed, not plaintext. From the
-    # narrow state rows once `NoteSizes` is done (no read of `notes`).
-    notes = Engram.DataMigrations.NoteSizes.live_totals_by_vault()
+    # narrow state rows (no read of `notes`).
+    notes = Engram.Notes.NoteIndexState.live_totals_by_vault()
 
     attachments =
       from(a in Attachment,
@@ -318,9 +318,9 @@ defmodule Engram.Analytics.PersonProperties do
 
   @doc "The `plan` trait for a subscription's tier and status. Mirrors `Billing.tier/1`: only an entitled status grants the paid tier."
   @spec plan(String.t() | nil, String.t() | nil) :: String.t()
-  def plan(tier, status) when tier in ["starter", "pro"] do
-    if status in Billing.entitled_statuses(), do: tier, else: "free"
+  def plan(tier, status) do
+    if tier in Billing.LimitKeys.paid_tier_names() and status in Billing.entitled_statuses(),
+      do: tier,
+      else: "free"
   end
-
-  def plan(_tier, _status), do: "free"
 end

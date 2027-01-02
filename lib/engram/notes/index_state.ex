@@ -8,8 +8,7 @@ defmodule Engram.Notes.IndexState do
   depends on the `notes_sync_index_state` trigger. A writer already inside
   its tenant transaction may call `sync!/2` after its write instead.
 
-  The copy is the trigger's own SQL function (`note_index_state_sync`, the
-  one the `NoteIndexState` backfill calls too), so the column mapping and its
+  The copy is the trigger's own SQL function (`note_index_state_sync`), so the column mapping and its
   smallint/integer clamps live once, in SQL. It upserts (a note with no state
   row gets one) and is guarded `IS DISTINCT FROM`: after the trigger already
   mirrored the row it adds no row version.

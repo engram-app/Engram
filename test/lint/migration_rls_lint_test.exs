@@ -50,6 +50,10 @@ defmodule Engram.MigrationRlsLintTest do
     # Same per-user tenant context; it only fills NULL file-time twins on
     # the owner's own rows, run as `engram_app` in `FileTimesFillTest`.
     "20261118100100_file_times_fill_migrate.exs",
+    # Same per-user tenant context; it fills derived columns on the owner's
+    # own rows and raises if a note stays without them, run as `engram_app`
+    # in `FinishNoteSplitLedgersTest`.
+    "20270101230000_finish_note_split_ledgers_migrate.exs",
     # `up` is a no-op: its `@statements` (the self-host copy into
     # `chunk_points`) are run by `Engram.Release.ChunksContract` through
     # `BootStep.cross_tenant/3`, on the maintenance credential where one is

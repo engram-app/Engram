@@ -121,10 +121,8 @@ defmodule Engram.QueryBudgetTest do
     # (`OAuth.load_grant/1`: liveness, levels, owner, granted_at), the
     # subscription block (4), the onboarding gate's users row, the vault list
     # block (4), the `mcp_tool_calls_per_min` override lookup (1, the
-    # OAuth tools/call budget, 2026-10-24; warm it is the override cache),
-    # and the `note_split` ledger read behind `Notes.Keys.ids?/0` (1, a 60 s
-    # cache too; the reset missed it until 2026-11-02, so a cold run paid it
-    # only when the entry happened to have expired). Prod also pays the
+    # OAuth tools/call budget, 2026-10-24; warm it is the override cache).
+    # Prod also pays the
     # `note_name` ledger read behind `Notes.Location.on?/0` once a minute per
     # node (18 cold there); the suite excludes it by config
     # (`config/test.exs` `:name_reads_ledger`).
@@ -139,7 +137,8 @@ defmodule Engram.QueryBudgetTest do
     # tool's five asks reads the catalog, once a minute per node.
     # +1 (29): the user's own plugin minimum (`ClientGate.minimum/1`,
     # 2027-01-01), the same cached read as `account_paused`; warm it is an ETS hit.
-    "mcp read_notes oauth cold" => 29,
+    # -1 (28): the `note_split` ledger read is gone (Engram#3055).
+    "mcp read_notes oauth cold" => 28,
     # Each kept query required:
     #  1 rotation lock: a write reads it fresh from the DB (RotationGate).
     #  2, 3, 11 begin / tenant_enter / commit: the one tenant txn (RLS).

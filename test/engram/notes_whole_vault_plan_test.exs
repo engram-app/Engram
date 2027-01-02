@@ -27,7 +27,6 @@ defmodule Engram.NotesWholeVaultPlanTest do
   use Engram.DataCase, async: false
 
   alias Engram.Cache
-  alias Engram.DataMigrations
   alias Engram.FieldCatalogHelpers
   alias Engram.Fixtures
   alias Engram.Notes
@@ -44,15 +43,6 @@ defmodule Engram.NotesWholeVaultPlanTest do
   @other_vaults 10
 
   setup do
-    on_exit(fn ->
-      Cache.clear_local(:note_split)
-      DataMigrations.reset_cache()
-    end)
-
-    # Prod's key path (note_split done): lookups by id columns.
-    :ok = DataMigrations.mark_done("note_split", 1)
-    Cache.clear_local(:note_split)
-
     user = insert(:user)
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
     {:ok, fk} = Engram.Crypto.dek_filter_key(user)

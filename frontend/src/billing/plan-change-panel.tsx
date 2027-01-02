@@ -6,7 +6,9 @@ import type { Locale } from "@/i18n/locales";
 import { Trans } from "@/i18n/trans";
 import type { Translate } from "@/i18n/translate";
 import { intlLocale } from "@/lib/intl-locale";
+import { isMember } from "@/lib/is-member";
 import { notify } from "@/lib/notify";
+import { cn } from "@/lib/utils";
 import {
 	type BillingCadence,
 	type BillingStatus,
@@ -16,7 +18,8 @@ import {
 	useConfirmPlanChange,
 	usePlanChangePreview,
 } from "../api/queries";
-import { CadenceToggle, PLAN_CATALOG, PLAN_TIERS, PlanCard, type PlanTier } from "./plan-cards";
+import { CadenceToggle, PLAN_CATALOG, PlanCard, plansOnSale } from "./plan-cards";
+import { PLAN_TIERS, type PlanTier } from "./tiers";
 
 interface PlanChangePanelProps {
 	billing: BillingStatus;
@@ -41,7 +44,7 @@ function formatCents(cents: number | null | undefined): string {
 
 function deriveCurrentTier(billing: BillingStatus): PlanTier | null {
 	const tier = billing.subscription?.tier;
-	return tier === "starter" || tier === "pro" ? tier : null;
+	return isMember(PLAN_TIERS, tier) ? tier : null;
 }
 
 // Cadence comes from /billing/subscription's billing_cycle.interval; if the
@@ -57,6 +60,7 @@ function PlanChangePicker({ billing, onClose }: { billing: BillingStatus; onClos
 
 	const { data: config } = useBillingConfig();
 	const catalog = PLAN_CATALOG;
+	const plans = plansOnSale(config);
 	const { data: detail } = useBillingSubscriptionDetail(Boolean(billing.subscription));
 	const currentTier = deriveCurrentTier(billing);
 	const currentCadence = deriveCurrentCadence(detail);
@@ -80,7 +84,7 @@ function PlanChangePicker({ billing, onClose }: { billing: BillingStatus; onClos
 	}, [currentCadence]);
 
 	const targetPriceId =
-		selectedTier && config ? (config.price_ids[selectedTier][cadence] ?? null) : null;
+		selectedTier && config ? (config.price_ids[selectedTier]?.[cadence] ?? null) : null;
 
 	const preview = usePlanChangePreview(targetPriceId);
 	const confirm = useConfirmPlanChange();
@@ -126,8 +130,13 @@ function PlanChangePicker({ billing, onClose }: { billing: BillingStatus; onClos
 				}}
 			/>
 
-			<ul className="grid items-stretch gap-4 sm:grid-cols-2">
-				{PLAN_TIERS.map((tier) => {
+			<ul
+				className={cn(
+					"grid items-stretch gap-4",
+					plans.length > 2 ? "lg:grid-cols-3" : "sm:grid-cols-2",
+				)}
+			>
+				{plans.map((tier) => {
 					const meta = catalog[tier];
 					// 'Current' only matches when the toggle is on the user's
 					// existing cadence — flipping to Annual surfaces Pro again as a

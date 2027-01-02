@@ -3,12 +3,14 @@ defmodule Engram.Notes.NoteIndexState do
   A note's embed bookkeeping, 1:1 with `notes` (migration 20261026000000):
   hashes, version stamps, the crash guard, the Free bucket queue and the v5
   tier, same column names as `notes`, written only by the
-  `notes_sync_index_state` trigger (and the `NoteIndexState` backfill);
+  `notes_sync_index_state` trigger;
   nothing reads them until readers switch (the next release). Plus the
   note's chunk counters, written by the chunk writers and read as vault
   sums for BM25 avgdl and the point count.
   """
   use Ecto.Schema
+
+  import Ecto.Query
 
   @primary_key {:note_id, :binary_id, autogenerate: false}
   schema "note_index_state" do
@@ -42,8 +44,7 @@ defmodule Engram.Notes.NoteIndexState do
     # Not mirrored from `notes` (`Engram.Workers.ReconcileNotePayloads` stamps it).
     field :payload_version, :integer
     # `deleted_at IS NULL` of the note, kept by `note_index_state_sync`
-    # (migration 20261103130000) for the narrow sweeps. NULL until
-    # `DataMigrations.NoteSizes` has filled the row.
+    # (migration 20261103130000) for the narrow sweeps.
     field :note_live, :boolean
     # Narrow copy of the `note_bodies` sizes for `CrdtBloatSweep`, written by
     # the sweep for notes written since its last run, never by a save.
@@ -68,4 +69,24 @@ defmodule Engram.Notes.NoteIndexState do
           :state_bytes,
           :has_state
         ]
+
+  @doc """
+  Live notes per vault: `%{vault_id, n, bytes}`, `bytes` the stored content
+  ciphertext (tag included, as `NoteBody.byte_length(:content)`). From the
+  narrow rows, never the wide `notes` heap: sizes as of the last
+  `CrdtBloatSweep` (hourly), a NULL content ciphertext counts 0 bytes. The
+  first binding has `vault_id`, so a caller can narrow it by vault.
+  """
+  @spec live_totals_by_vault() :: Ecto.Query.t()
+  def live_totals_by_vault do
+    from(s in __MODULE__,
+      where: s.note_live,
+      group_by: s.vault_id,
+      select: %{
+        vault_id: s.vault_id,
+        n: count(),
+        bytes: sum(s.content_bytes + ^Engram.Crypto.Envelope.tag_bytes())
+      }
+    )
+  end
 end

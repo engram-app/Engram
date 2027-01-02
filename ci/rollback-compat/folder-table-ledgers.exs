@@ -21,7 +21,14 @@ close = fn mod, label ->
   Enum.reduce_while(1..30, nil, fn i, _ ->
     r = Runner.run(mod)
     IO.puts("LEDGERS pass #{i}: #{label}=#{inspect(r)}")
-    if DM.done?(mod.name(), mod.version()), do: {:halt, nil}, else: (Process.sleep(2_000); {:cont, nil})
+
+    if DM.done?(mod.name(), mod.version()),
+      do: {:halt, nil},
+      else:
+        (
+          Process.sleep(2_000)
+          {:cont, nil}
+        )
   end)
 
   DM.done?(mod.name(), mod.version())
@@ -36,10 +43,12 @@ Engram.Cache.evict_local(:explicit_folders, :done)
 # Location.on?/0 caches "not done" for a minute; drop it before reading.
 location = Engram.Notes.Location
 Code.ensure_loaded(location)
-if function_exported?(location, :forget_done, 1), do: apply(location, :forget_done, [nn.name()])
+if function_exported?(location, :forget_done, 1), do: location.forget_done(nn.name())
 
 IO.puts("LEDGERS_DONE=#{ft_done}")
 IO.puts("NOTE_NAME_DONE=#{nn_done}")
 IO.puts("EXPLICIT_READS=#{Engram.Folders.Rows.explicit_reads?()}")
-IO.puts("MARKER_STOP=#{Engram.Folders.MarkerStop.on?()}")
+# The module is gone from the releases that never write a marker.
+stop = Engram.Folders.MarkerStop
+IO.puts("MARKER_STOP=#{not Code.ensure_loaded?(stop) or stop.on?()}")
 IO.puts("NAMES_ON=#{location.on?()}")

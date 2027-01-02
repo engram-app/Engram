@@ -79,7 +79,7 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
       "note_bytes" => Engram.Notes.max_note_bytes(),
       "feedback_per_hour" => Engram.Feedback.hourly_limits(),
       "plans" =>
-        Map.new([:free, :starter, :pro], fn tier ->
+        Map.new(LimitKeys.tiers(), fn tier ->
           {tier, Map.new(@plan_limits, &{&1, LimitKeys.default_for(&1, tier)})}
         end)
     }
