@@ -3,18 +3,17 @@ defmodule Engram.Attachments.WriteStopTest do
   # serves writes ONE folder row and no attachment row either. Readers find
   # and show the attachments by folder row and name (release D), and a
   # plugin older than S4 still learns the move from the moved-folder feed's
-  # attachment leg. Inert in prod until the floor PR sets the sentinel.
+  # attachment leg.
   use Engram.DataCase, async: true
 
   import Ecto.Query
 
-  alias Engram.{Attachments, Folders, Notes, Repo, ServiceConfig, Sync}
-  alias Engram.Attachments.{Attachment, WriteStop}
+  alias Engram.{Attachments, Folders, Notes, Repo, Sync}
+  alias Engram.Attachments.Attachment
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)
-    ServiceConfig.put_override(:attachment_name_key_ledger, :done)
 
     {:ok, _} =
       Notes.upsert_note(user, vault, %{"path" => "A/n.md", "content" => "n"}, actor: "api")
@@ -49,7 +48,6 @@ defmodule Engram.Attachments.WriteStopTest do
   end
 
   test "a folder rename touches 0 attachment rows", %{user: u, vault: v} do
-    assert WriteStop.on?()
     before = rows(v)
 
     assert {:ok, %{notes: 1, attachments: 2}} = Folders.rename(u, v, "A", "B")
@@ -87,27 +85,13 @@ defmodule Engram.Attachments.WriteStopTest do
     assert {:ok, %{content: _}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
   end
 
-  test "the kill switch, and an open ledger, send it to the cascade", %{user: u, vault: v} do
-    ServiceConfig.put_override(:attachment_write_stop, false)
-    refute WriteStop.on?()
-    ServiceConfig.put_override(:attachment_write_stop, true)
-    ServiceConfig.put_override(:attachment_name_key_ledger, :read)
-    refute WriteStop.on?()
-
-    before = rows(v)
-    {:ok, _} = Folders.rename(u, v, "A", "B")
-    refute rows(v) == before
-  end
-
   # Release Q2: a folder move this install cannot serve is refused, never
   # cascaded, so no attachment row moves either.
-  test "with the note write stop off it is off, and the rename is refused", %{
+  test "with the note write stop off the rename is refused", %{
     user: u,
     vault: v
   } do
     Engram.Fixtures.names_off!()
-    refute WriteStop.on?()
-
     before = rows(v)
     assert {:error, :folder_unavailable} = Folders.rename(u, v, "A", "B")
     assert rows(v) == before

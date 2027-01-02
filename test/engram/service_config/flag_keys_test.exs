@@ -386,7 +386,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   # that drifted (kwsearch_write_gens was typed, so a DB row worked, but the
   # flags parser dropped it as unknown and staging kept writing gen 1). A
   # new typed key must be a flag key, or be listed here as DB-only on purpose.
-  @db_only ~w(attachment_name_key_max_fixed attachment_write_stop backfill_max_queue_ms
+  @db_only ~w(backfill_max_queue_ms
               backfill_max_xact_s embed_daily_ceiling file_times_backfill folder_post_filter_ids
               inactivity_delete_cap_per_run inactivity_delete_grace_days
               inactivity_email_cap_per_run inactivity_soft_delete

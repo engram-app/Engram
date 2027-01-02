@@ -41,8 +41,6 @@ defmodule Engram.SealedWriteProbe do
     {"Engram.Workers.ReencodeEnvelopes", "note_bodies"} =>
       "in one transaction with the nonce compare on notes",
     {"Engram.DataMigrations.NotePathBlank", "notes"} => "only clears columns",
-    {"Engram.DataMigrations.NoteSizes", "note_bodies"} =>
-      "sets content_ct to itself, under a row lock",
     {"Engram.DataMigrations.FolderTable", "folders"} =>
       "gated/3: row lock on the user until commit, and dek_version compared",
     {"Engram.DataMigrations.RootRefs", "folders"} =>

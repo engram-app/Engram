@@ -6,7 +6,7 @@ defmodule Engram.Links.LeftNamesTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.{Attachments, Crypto, Folders, Links, Notes, ServiceConfig}
+  alias Engram.{Attachments, Crypto, Folders, Links, Notes}
   alias Engram.Links.CanvasLinks
   alias Engram.QueryRecorder
   alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
@@ -520,8 +520,6 @@ defmodule Engram.Links.LeftNamesTest do
 
       test "an embed and a file card follow an attachment, jobs run #{label}", ctx do
         %{user: user, vault: vault} = ctx
-        # Attachments stay in place too, as in production.
-        ServiceConfig.put_override(:attachment_name_key_ledger, :done)
         note!(ctx, "b/c/keep.md")
         file!(ctx, "b/c/x.png")
         s = source!(ctx, "S.md", "![[b/c/x.png]]")
@@ -592,7 +590,6 @@ defmodule Engram.Links.LeftNamesTest do
 
     test "to an attachment, as an embed and as a file card", ctx do
       %{user: user, vault: vault} = ctx
-      ServiceConfig.put_override(:attachment_name_key_ledger, :done)
       note!(ctx, "b/c/keep.md")
       file!(ctx, "b/c/x.png")
       {:ok, _} = Folders.rename(user, vault, "b/c", "d")

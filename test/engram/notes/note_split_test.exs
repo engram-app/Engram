@@ -1,21 +1,15 @@
 defmodule Engram.Notes.NoteSplitTest do
   # Wave 3: the notes_derive_core_keys trigger keeps the narrow core columns
   # in step with every write, `NoteBody.put!/2` (every writer, since the
-  # notes_sync_body trigger was dropped) keeps note_bodies in step, and the
-  # NoteSplit data migration fills the core columns of rows written before
-  # them (their body rows: migration 20261107120000, before boot).
-  # Not async: `NoteSplit.run_pass/1` resumes a node-global walk cursor
-  # (`IdWindows.heal_pass/4`), which DataCase resets before each sync test.
+  # notes_sync_body trigger was dropped) keeps note_bodies in step. Rows
+  # older than both: migrations 20261107120000 (body rows) and
+  # 20270101230000 (core columns), before boot.
+  # Not async: the setup's ALTER TABLE.
   use Engram.DataCase, async: false
 
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.NoteSplit
   alias Engram.Notes
   alias Engram.Notes.NoteBody
-  alias Engram.QueryRecorder
   alias Engram.Repo
-  alias Engram.TableReads
-  alias Engram.Workers.DataMigrationsRunner
 
   setup do
     # R8(e) dropped the columns this file's legacy rows need.
@@ -212,81 +206,7 @@ defmodule Engram.Notes.NoteSplitTest do
     assert row(note.id)["b_content"] == merged
   end
 
-  describe "NoteSplit" do
-    test "fills rows written before the triggers, then reports done", %{user: u, vault: v} do
-      :ok = Engram.Fixtures.keyed_paths!()
-      a = write!(u, v, "a.md", "a")
-      b = write!(u, v, "b.md", "b")
-
-      # What a pre-trigger row looks like. Lists no source column, so the
-      # derive trigger does not fire.
-      for n <- [a, b] do
-        Repo.query!("UPDATE notes SET path_id = NULL, is_folder = NULL WHERE id = $1", [
-          Ecto.UUID.dump!(n.id)
-        ])
-      end
-
-      seqs = Enum.map([a, b], &row(&1.id)["seq"])
-
-      assert {:more, rows: 2} = NoteSplit.run_pass()
-
-      for n <- [a, b] do
-        assert row(n.id)["is_folder"] == false
-        assert Ecto.UUID.load!(row(n.id)["path_id"]) == id16(row(n.id)["path_hmac"])
-      end
-
-      # A catch-up, not a write: no seq moves.
-      assert Enum.map([a, b], &row(&1.id)["seq"]) == seqs
-
-      assert :done = NoteSplit.run_pass()
-    end
-
-    # Since R8(c) a body row is the pre-boot migration's to insert (the
-    # `notes` ciphertexts it copies from go away in R8(d)). A note still
-    # without one is a fault: the ledger stays open (the stuck alert names
-    # it) instead of closing over a note that reads empty.
-    test "a note with no body row keeps the ledger open and is not filled", %{
-      user: u,
-      vault: v
-    } do
-      note = write!(u, v, "nobody.md", "x")
-      Repo.query!("DELETE FROM note_bodies WHERE note_id = $1", [Ecto.UUID.dump!(note.id)])
-
-      refute NoteSplit.run_pass() == :done
-      refute NoteSplit.run_pass() == :done
-      refute row(note.id)["has_body"]
-    end
-
-    # Drift is REPORTED, never repaired: the release that stops writing the
-    # notes body columns runs beside this one, and there the body row is the
-    # newer side. A body newer than notes must survive a pass untouched, and
-    # the pass still closes the ledger (the Keys ids do not depend on it).
-    test "a body row newer than notes is reported and left untouched", %{user: u, vault: v} do
-      note = write!(u, v, "drift.md", "drift")
-      newer = <<1>> <> :crypto.strong_rand_bytes(60)
-
-      Repo.query!("UPDATE note_bodies SET content_ct = $2 WHERE note_id = $1", [
-        Ecto.UUID.dump!(note.id),
-        newer
-      ])
-
-      ref = make_ref()
-      me = self()
-
-      :telemetry.attach(
-        "drift-#{inspect(ref)}",
-        [:engram, :note_split, :body_drift],
-        fn _, %{count: c}, _, _ -> if self() == me, do: send(me, {ref, c}) end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach("drift-#{inspect(ref)}") end)
-
-      assert :done = NoteSplit.run_pass()
-      assert_received {^ref, 1}
-      assert row(note.id)["b_content"] == newer
-    end
-
+  describe "NoteBody.drift_ids/2" do
     # The body join matches the owner as well as the note (R5), so a body
     # row whose user_id differs from its note's is invisible to every read.
     # The drift report must still see it (reported, never repaired). Read as
@@ -302,85 +222,15 @@ defmodule Engram.Notes.NoteSplitTest do
       note = write!(u, v, "owner.md", "owner")
       clean = write!(u, v, "clean2.md", "clean")
       ids = [note.id, clean.id]
-      assert NoteSplit.drift_ids(FleetRepo, ids) == []
+      assert NoteBody.drift_ids(FleetRepo, ids) == []
 
       Repo.query!("UPDATE note_bodies SET user_id = $2 WHERE note_id = $1", [
         Ecto.UUID.dump!(note.id),
         Ecto.UUID.dump!(Ecto.UUID.generate())
       ])
 
-      assert NoteSplit.drift_ids(FleetRepo, ids) == [note.id]
+      assert NoteBody.drift_ids(FleetRepo, ids) == [note.id]
       assert row(note.id)["b_content"], "the body row must be left in place"
-    end
-
-    test "a clean table reports no drift", %{user: u, vault: v} do
-      _ = write!(u, v, "clean.md", "clean")
-      ref = make_ref()
-      me = self()
-
-      :telemetry.attach(
-        "nodrift-#{inspect(ref)}",
-        [:engram, :note_split, :body_drift],
-        fn _, %{count: c}, _, _ -> if self() == me, do: send(me, {ref, c}) end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach("nodrift-#{inspect(ref)}") end)
-
-      assert :done = NoteSplit.run_pass()
-      assert_received {^ref, 0}
-    end
-
-    # The daily re-verify of a closed ledger walked every notes window and
-    # de-TOASTed both bodies of every note for the drift report: in prod ~95
-    # windows a day, ~700 ms and 1.6-1.9k disk reads each. The derive and body
-    # triggers fill every row for every writer of any release, so a closed
-    # ledger stays closed: no pass, no read.
-    test "a closed ledger's daily re-verify reads no notes or bodies", %{user: u, vault: v} do
-      for i <- 1..3, do: write!(u, v, "r#{i}.md", "r#{i}")
-      assert :done = NoteSplit.run_pass()
-      :ok = DataMigrations.mark_done(NoteSplit.name(), NoteSplit.version())
-      tables = ~w(notes note_bodies)
-      before = TableReads.count(tables)
-
-      assert DataMigrationsRunner.run(NoteSplit, true) == :skipped
-      assert TableReads.count(tables) == before
-    end
-
-    # #2276: one row needing work at the END of the id order, behind clean
-    # ones. Every statement reading `notes` is a keyset window or confined to
-    # one window's ids: no "next N rows that need work", no EXISTS over the
-    # table.
-    test "a row at the end of the table, every statement one window", %{user: u, vault: v} do
-      notes = for i <- 1..9, do: write!(u, v, "w#{i}.md", "w#{i}")
-      last = Enum.max_by(notes, & &1.id)
-
-      Repo.query!("UPDATE notes SET is_folder = NULL WHERE id = $1", [
-        Ecto.UUID.dump!(last.id)
-      ])
-
-      {_, queries} =
-        QueryRecorder.record(fn ->
-          assert {:more, rows: 1} = NoteSplit.run_pass(batch: 2)
-          assert :done = NoteSplit.run_pass(batch: 2)
-        end)
-
-      assert row(last.id)["is_folder"] == false
-      assert Enum.any?(queries, &(&1.sql =~ "notes"))
-      assert QueryRecorder.unwindowed(queries, "notes", 2) == []
-    end
-
-    test "keyset-pages across batches without rescanning", %{user: u, vault: v} do
-      notes = for p <- ~w(p1.md p2.md p3.md), do: write!(u, v, p, p)
-
-      for n <- notes do
-        Repo.query!("UPDATE notes SET is_folder = NULL WHERE id = $1", [Ecto.UUID.dump!(n.id)])
-      end
-
-      # Batches of 2: a full batch, then a short one that ends the pass.
-      assert {:more, rows: 3} = NoteSplit.run_pass(batch: 2)
-      assert Enum.all?(notes, &(row(&1.id)["is_folder"] == false))
-      assert :done = NoteSplit.run_pass(batch: 2)
     end
   end
 end

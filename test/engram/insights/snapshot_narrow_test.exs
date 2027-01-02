@@ -1,14 +1,11 @@
 defmodule Engram.Insights.SnapshotNarrowTest do
   @moduledoc """
   #2411: the daily snapshot and the PostHog person sync take note counts and
-  stored bytes from the narrow, trigger-kept `note_index_state` rows once
-  `NoteSizes` is done, instead of aggregating every live `notes` row.
+  stored bytes from the narrow, trigger-kept `note_index_state` rows, instead of aggregating every live `notes` row.
   """
   use Engram.DataCase, async: false
 
   alias Engram.Analytics.PersonProperties
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.NoteSizes
   alias Engram.Insights.Snapshot
   alias Engram.Notes
   alias Engram.QueryRecorder
@@ -34,17 +31,20 @@ defmodule Engram.Insights.SnapshotNarrowTest do
   end
 
   defp traits(user_id), do: PersonProperties.by_user() |> Map.new() |> Map.fetch!(user_id)
-  defp done!, do: DataMigrations.mark_done(NoteSizes.name(), NoteSizes.version())
 
   # Red before: PersonProperties grouped every live notes row (the daily
   # PostHog sync and the snapshot both call it).
   test "person facts: same counts and bytes, no notes aggregate", %{user: u} do
-    wide = traits(u.id)
-    done!()
+    %{rows: [[bytes]]} =
+      Repo.query!(
+        "SELECT sum(octet_length(content_ct) - 13)::bigint FROM note_bodies WHERE user_id = $1",
+        [Ecto.UUID.dump!(u.id)]
+      )
+
     {narrow, queries} = QueryRecorder.record(fn -> traits(u.id) end)
 
     assert Map.take(narrow, [:total_notes, :total_note_bytes]) ==
-             Map.take(wide, [:total_notes, :total_note_bytes])
+             %{total_notes: 3, total_note_bytes: bytes}
 
     refute Enum.any?(queries, &(&1.sql =~ ~s(FROM "notes") and &1.sql =~ "count(")),
            "still aggregates notes"
@@ -54,7 +54,6 @@ defmodule Engram.Insights.SnapshotNarrowTest do
   # and only a weekly rescan of every note corrected a byte change that moved
   # no seq (a re-encode).
   test "a copied vault takes fresh bytes without a rescan", %{vault: v, notes: [n | _]} do
-    done!()
     day1 = Date.add(Date.utc_today(), -2)
     Snapshot.run(day: day1)
 

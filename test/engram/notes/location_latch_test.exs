@@ -243,7 +243,7 @@ defmodule Engram.Notes.LocationLatchTest do
   test "the holder check's stamp byte is NameKeys' version" do
     byte = "'\\x" <> Base.encode16(NameKeys.version(), case: :lower) <> "'::bytea"
 
-    for sql <- [WalkSql.name_match_by_id(), WalkSql.name_match_by_hmac()],
-        do: assert(sql =~ "p.name_stamp IS DISTINCT FROM (p.path_nonce || " <> byte <> ")")
+    assert WalkSql.name_match_by_id() =~
+             "p.name_stamp IS DISTINCT FROM (p.path_nonce || " <> byte <> ")"
   end
 end

@@ -11,8 +11,8 @@ defmodule Engram.Workers.CrdtCompact do
       predates generations is fenced anyway (it is generation 0), but it
       would sit refused on every compacted note instead of updating.
 
-  Discovery reads `note_index_state` (the narrow size copy `NoteSizes`
-  keeps; no run before it is filled), worst first, `@scan` rows: state at
+  Discovery reads `note_index_state` (the narrow size copy
+  `CrdtBloatSweep` refreshes), worst first, `@scan` rows: state at
   least `CrdtBloat.alert_min_state_bytes/0`, more than `CrdtCompaction.min_ratio/0`
   times its content, content at least `CrdtBloat.min_content_bytes/0`. Each
   note is one `compact/3`: one locked row, constant work per note. A note
@@ -28,7 +28,6 @@ defmodule Engram.Workers.CrdtCompact do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.{Accounts, PluginVersion, Repo, ServiceConfig}
-  alias Engram.DataMigrations.NoteSizes
   alias Engram.Logger.Metadata
   alias Engram.Notes.{CrdtBloat, CrdtCompaction, CrdtGeneration, NoteIndexState}
 
@@ -79,32 +78,26 @@ defmodule Engram.Workers.CrdtCompact do
     :ok
   end
 
-  # `{note_id, user_id}` of the worst over-threshold notes. Empty until
-  # NoteSizes has filled the narrow sizes: the wide scan is the bloat sweep's
-  # alone.
+  # `{note_id, user_id}` of the worst over-threshold notes.
   defp candidates(opts) do
-    if NoteSizes.done?() do
-      min_state = Keyword.get(opts, :min_state_bytes, CrdtBloat.alert_min_state_bytes())
-      ratio = Keyword.get(opts, :min_ratio, CrdtCompaction.min_ratio()) * 1.0
-      min_content = CrdtBloat.min_content_bytes()
+    min_state = Keyword.get(opts, :min_state_bytes, CrdtBloat.alert_min_state_bytes())
+    ratio = Keyword.get(opts, :min_ratio, CrdtCompaction.min_ratio()) * 1.0
+    min_content = CrdtBloat.min_content_bytes()
 
-      query =
-        from(s in NoteIndexState,
-          where: s.note_live and s.has_state,
-          where: s.state_bytes >= ^min_state and s.content_bytes >= ^min_content,
-          where:
-            fragment("?::float8 > ?::float8 * ?::float8", s.state_bytes, ^ratio, s.content_bytes),
-          order_by: [desc: s.state_bytes, asc: s.note_id],
-          limit: ^@scan,
-          select: {s.note_id, s.user_id}
-        )
+    query =
+      from(s in NoteIndexState,
+        where: s.note_live and s.has_state,
+        where: s.state_bytes >= ^min_state and s.content_bytes >= ^min_content,
+        where:
+          fragment("?::float8 > ?::float8 * ?::float8", s.state_bytes, ^ratio, s.content_bytes),
+        order_by: [desc: s.state_bytes, asc: s.note_id],
+        limit: ^@scan,
+        select: {s.note_id, s.user_id}
+      )
 
-      # Cross-tenant on the maintenance pool (refused above it where RLS is
-      # enforced with no such pool, `Repo.maintenance_only/3`).
-      Repo.cross_tenant(fn -> Repo.maintenance().all(query, timeout: :timer.minutes(2)) end)
-    else
-      []
-    end
+    # Cross-tenant on the maintenance pool (refused above it where RLS is
+    # enforced with no such pool, `Repo.maintenance_only/3`).
+    Repo.cross_tenant(fn -> Repo.maintenance().all(query, timeout: :timer.minutes(2)) end)
   end
 
   defp compact_one(note_id, user_id, opts) do

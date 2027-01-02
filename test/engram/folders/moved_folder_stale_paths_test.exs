@@ -8,11 +8,10 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.{Attachments, Folders, Links, Notes, ServiceConfig, Vaults}
+  alias Engram.{Attachments, Folders, Links, Notes, Vaults}
   alias Engram.Workers.RewriteNoteLinks
 
   setup do
-    ServiceConfig.put_override(:attachment_name_key_ledger, :done)
     on_exit(fn -> Engram.Cache.clear_local(:note_name) end)
 
     user = insert(:user)

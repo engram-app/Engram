@@ -65,12 +65,11 @@ others.
   false done). A walk
   spanning more than 3 passes logs a warning per pass and emits
   `[:engram, :id_windows, :walk_spanning]`.
-- `NoteIndexState`'s chunk counters are kept on every `chunks` write by the
+- `note_index_state`'s chunk counters are kept on every `chunks` write by the
   `chunks_sync_note_counts_*` statement triggers (migration 20261028000000):
   absolute recount of the touched notes, one state write per note per
-  statement. The ledger's windowed recount is the backfill for notes counted
-  before the trigger; it is no longer re-verified daily (see "Who
-  re-verifies" below).
+  statement. Notes counted before the trigger were recounted by the
+  `note_index_state` ledger, retired since (see "Retired" below).
 - Two kinds of unfixed row, treated oppositely:
   - Rows the worker can never SELECT (deleted notes, soft-deleted vaults, for
     `CrdtStateSeed` notes backed by a `crdt_update_log` tail) are not its work.
@@ -91,9 +90,8 @@ Bump `version/0` to reopen a migration. `DataMigrations.done?/2` treats a stored
 higher version as done, so a rollback to older code does not redo work. Only
 `true` is cached (in `:persistent_term`). A done migration goes back to
 not-done only through a code change (which restarts the node) or
-`DataMigrations.reopen/2` (a re-verify that finds work, or the runbook
-below), which drops the cache on every connected node (a cache-sync
-broadcast).
+`DataMigrations.reopen/2` (a re-verify that finds work), which drops the
+cache on every connected node (a cache-sync broadcast).
 
 `IndexVersions` is the exception: its `name/0` embeds the chunker, keyword and
 embed model versions, so bumping any of them is a new, not-done migration.
@@ -165,8 +163,6 @@ discovery that reads O(broken rows) over a walk of the table.
 
 | Migration | Re-verified | Why |
 |---|---|---|
-| `NoteSplit` | no | Invariant kept by the `notes_derive_core_keys` / `notes_sync_body` triggers for every writer of any release. Its daily walk + drift report was ~95 windows/day at ~700 ms and 1.6-1.9k disk reads each, and did not reopen once in 14 days of prod logs (2026-10-19..11-02). |
-| `NoteIndexState` | no (v2: one recount on upgrade) | Kept by `notes_sync_index_state` and the `chunks_sync_note_counts_*` triggers, which every writer of any release fires. Its daily walk was ~95 windows/day at ~600 ms and ~1.9k disk reads each; every pass logged since found 0 rows. |
 | `EnvelopeFormat` | drain | Reopens in prod (rows written while a rolling deploy held the compression gate shut). No daily re-verify: `Engram.Bookkeeping.Drain` (every 15 min) finds format-0 rows through the `*_envelope_legacy` partial indexes and queues `ReencodeEnvelopes` per user. |
 | `LinkResolutionKeys` | drain | Reopens several times a week in prod (an older node re-encrypts without restamping). No daily re-verify: the drain finds stale stamps through the `*_link_keys_stale_index` partial indexes and queues `BackfillLinkKeys`. |
 | `NotePayloadStamps` | drain | Reopens in prod (a lost write race NULLs a stamp after the migration closed). No daily re-verify: the drain finds unstamped state rows through `note_index_state_unstamped` and queues `ReconcileNotePayloads`. |
@@ -180,43 +176,36 @@ discovery that reads O(broken rows) over a walk of the table.
 | `IndexVersions` | on request | While a rollout is open, and on a version-check request (a restored vault: that vault only; an index-version change at boot: the fleet). See `index-version-self-heal.md`. |
 
 A migration that is not re-verified only goes back to work on a
-`version/0` bump or `DataMigrations.reopen/2`. `NoteIndexState` is at
-version 2 for that reason: its counters were app-kept on 0.66/0.67 and
-drifted, so an instance skipping from those releases recounts once.
+`version/0` bump or `DataMigrations.reopen/2`.
+
+### Retired: `note_split`, `note_index_state`, `note_sizes`, `attachment_name_key`
+
+Engram#3055 deleted these passes and every read that waited for them.
+Migration `20270101230000` finishes the first three at boot where a ledger is
+still open, before the first request, so a self-host that upgrades late never
+reads an unfilled row. The triggers keep every row after that, and
+`Bookkeeping.Canary` samples for drift. The narrow sizes on
+`note_index_state` are a copy `CrdtBloatSweep` refreshes hourly from
+`note_bodies` (`note_bodies_sizes` trigger); the sweep, snapshot, PostHog
+sync and budget sweep read only them. `attachment_name_key` needed nothing:
+a folder rename checks each attachment under the folder and cascades when one
+has no key. The ledger rows stay; a rollback reads them.
 
 ### Runbook: after a write with triggers disabled
 
 The one gap a trigger cannot close is a write with triggers disabled
 (`session_replication_role = replica`, a data-only `pg_restore
---disable-triggers`). After one, reopen the trigger-kept ledgers. `reopen/2`
-is cluster-wide: it clears `completed_at` in the table and drops the cached
-`done?` on every connected node (cache-sync broadcast), so run it on ANY one
-node.
-
-```bash
-# Prod (ECS). Staging on FastRaid: docker exec engram /app/bin/engram rpc '...'
-aws ecs execute-command --cluster engram-prod --task <any-task-id> \
-  --container engram --interactive \
-  --command "/app/bin/engram rpc 'Engram.DataMigrations.reopen(\"note_split\", 1); Engram.DataMigrations.reopen(\"note_index_state\", 2)'"
-```
-
-Confirm on every node (each entry must be `{:ok, false}`; a missing node
-means it is not clustered, so restart it):
-
-```bash
-/app/bin/engram rpc 'IO.inspect(for n <- ["note_split", "note_index_state"], v = (if n == "note_split", do: 1, else: 2), do: {n, :erpc.multicall([node() | Node.list()], Engram.DataMigrations, :cached_done?, [n, v])})'
-```
-
-and in the table (`completed_at` NULL, `opened_at` now):
+--disable-triggers`). After one, run that migration again: open the ledgers,
+forget the migration, restart. Boot walks every note (row locks only) and
+fills what is missing. On prod this is a data step: it needs a typed yes.
 
 ```sql
-SELECT name, version, completed_at, opened_at FROM data_migrations
-WHERE name IN ('note_split', 'note_index_state');
+UPDATE data_migrations SET completed_at = NULL
+WHERE name IN ('note_split', 'note_index_state', 'note_sizes');
+DELETE FROM schema_migrations WHERE version = 20270101230000;
 ```
 
-The next hourly runner pass (minute 33) walks the table and heals the rows;
-`Keys.ids?` falls back to the HMAC columns within a minute and switches back
-when `note_split` closes.
+Until the restart, a note with no keys is found at no path.
 
 ## Cross-tenant discovery
 
@@ -254,7 +243,6 @@ touches `done?` must not be `async: true`, because the cache is node-global.
 | `LinkResolutionKeys` | Link resolve-on-read keys (2026-10-18): `path_ci_hmac` + `path_length` on every note/attachment with a `basename_hmac`, `target_key_hmac` on every `note_links` row, each with a `link_keys_stamp` (the source nonce + Unicode version). A key whose stamp does not match the row is ignored by readers and is work here, so a writer that re-encrypts without restamping (the previous release, AAD rebind) cannot leave stale keys trusted. The name embeds the Unicode version: an Elixir upgrade opens a new migration. Each pass enqueues `BackfillLinkKeys` (`:crdt_backfill`, priority 3, one chain per user, 30 s per hop, successors resume at their cursor) for users with an unkeyed row. Writes CAS on the source ciphertext, so a concurrent rename or rotation wins. Snoozes while the user's DEK rotation holds the lock. Reads are exact without the keys (`Engram.Links` decrypts unkeyed rows), so this only makes them cheap. A row that never decrypts stays NULL, is logged, and keeps the migration open. `reverify?/0` is true: an older node in a rolling deploy writes unkeyed rows. |
 | `IndexVersions` | Every content-current note stamped with the current chunker, keyword and embed model versions. `ReconcileEmbeddings` does the rebuild. Once done it drops the version term and skips the keyword scan, except on a version-check request (`ReconcileEmbeddings.version_check/1`): a restored soft-deleted vault requests one for that vault's notes, and a boot whose index versions differ from the last boot's (a rollback then roll-forward) requests one for the fleet, chained in 5-minute hops while work remains. See `index-version-self-heal.md`. |
 | `NotePayloadStamps` | Qdrant filter HMACs after DEK rotation (2026-10-20). Every filter HMAC derives from the DEK; a rotation rekeys the rows, and its flip transaction NULLs `payload_hash` + `keyword_version` and enqueues `ReconcileNotePayloads` for the user. A rotation before that left the points on the old key, so type/tag/folder/path filters matched nothing. Every indexed note (`kind = 'note'` with a chunk point) gets a `payload_hash`. Each pass enqueues `ReconcileNotePayloads` (`:crdt_backfill`, priority 3, one chain per user, 30 s per hop, 200-note batches with a 200 ms pause) for users with an unstamped note. The worker READS the batch's points (payload keys only), rewrites the drifted ones with `set_payload` (never an upsert, never an embed), clears their `keyword_version` (sparse vectors share the filter key), and stamps with a compare-and-set on the payload columns, so a concurrent index wins and the row stays NULL. A note whose points are all gone is stamped too. v3 points only: a v5-shaped point is read (the scroll matches `user_id` OR a non-empty `u`), skipped and its note left unstamped (#2087 extends the heal); an hour behind a rotation lock logs one warning per job. Re-checks the rotation gate per batch; Qdrant refusal (507/429/503, backpressure) and unapplied waits snooze. Each hop logs its counts and emits `engram_prom_ex_indexing_payload_reconcile_total{outcome}`. Not re-verified: every writer stamps since #2044, and rotation hands its points here. |
-| `NoteSizes` | Narrow sizes, liveness and the envelope-drift flag (migration 20261103130000). `note_bodies.content_bytes` / `state_bytes` / `envelope_legacy` are set on the row being written by the BEFORE trigger `note_bodies_sizes` (no extra row; no index on the sizes, so body writes stay HOT). `note_index_state.note_live` rides the existing `note_index_state_sync` upsert. `note_index_state.content_bytes` / `state_bytes` / `has_state` are a narrow copy `CrdtBloatSweep` refreshes hourly for the notes written since its last run (off the save path). Filled here for older rows (one row version each, once; accepted cost: the body fill sets `envelope_legacy` from NULL to false, an indexed column, so that one version per `note_bodies` row is non-HOT and adds primary-key and `note_bodies_user_note` entries, a one-time index rewrite paced by the runner's 240 s budget). Done lets the bloat sweep, snapshot, PostHog sync and budget sweep read narrow columns instead of aggregating every wide `notes` row. Not re-verified. |
 | `NoteFolderHashNull` | RETIRED in release J (S6 step 3): the module is deleted with the last `folders.full_path_hmac` reader, its ledger row kept (release I, the rollback target, reads it as done). No boot work: a note's leftover `folder_hmac` is harmless. History: R9 release E migrate-data (`note_folder_hash_null`, v1): sets `notes.folder_hmac` NULL on `kind = 'note'` rows whose `folder_ref_id` names a live folder row with the same `full_path_hmac` (markers, root notes, drift and disagreeing rows keep theirs, and do not hold the ledger open). Blocked while `NotePayloadStamps` is not done (the same gate as the write stop, `Engram.Notes.FolderHash`). `heal_pass/4` over `notes` (200-id windows, at most `note_folder_hash_null_max_fixed` rows per pass, default 2,000), one statement per window under `SET LOCAL lock_timeout = '2s'` / `statement_timeout = '5s'`, `FOR NO KEY UPDATE OF n SKIP LOCKED` (no key column changes, so child inserts' foreign-key checks are not blocked). Per row one `folders` primary-key probe and one non-HOT update; the load is autovacuum of the dead tuples, so the cap is the lever. The walk cursor is node-local: a pass on another node or after a restart walks from window 0 (about notes / 200 windows, inside the 240 s budget), and done needs one clean full walk, so at the default cap expect about notes / 2,000 hourly passes plus one closing walk (about 48 passes at 95k notes). Kill switch `note_folder_hash_null`, default on. Not re-verified. |
 | `FileTimes` | RETIRED in R25 contract step (b): the module is deleted with the doubles' last reader; boot migration 20261118100100 fills any twin still NULL over a double (a skipping self-hoster, or a 0 a 0.87 node wrote). History: R25 migrate-data (`file_times`, v4 = contract step (a): a `0` double's twin is the epoch, not NULL, so it still reads as 0 once the doubles go; from v4 the walk only fills a NULL twin or refines one within 1 us of its double, and never overwrites a twin further off, because a step (b) node stops writing the doubles and the far-off double is then the stale one; the fleet gate needs `twin_rounding/0` >= 3; the out-of-range count is gone (such a double is never written); the write is a compare-and-set on the doubles AND the twins the window read, so a step (b) write between the read and the write wins; accepted risks: a twin more than 1 us off its double is never rewritten (a self-hoster jumping from a pre-expand release keeps such drifted twins), and beside a step (b) node a client re-sending the stale stored double is no change, so its twin keeps the newer value; earlier: v3; v2 re-walked because `FileTime.to_at/1` rounds to the microsecond, where 0.74 and 0.75 floored: desktop Obsidian's sub-millisecond values came out one microsecond low about half the time, as did about a quarter of millisecond values dated 2004-2005 or past 2038-01-19; v3 re-walks because v2 rounded the float product `t * 1e6`, which can land on a false tie (1792348622.2113965 is exactly ...2113964557..., the product ...211396.5, stored ...397), and `to_at/1` now rounds the double's exact binary value with integer math; against the exact rounding, 4 of 12 sampled prod desktop rows were floored low and 1 was v2-high; readers accept a twin within 1 us, `FileTime.twin?/2`, so no payload refresh for those; kill switch `enabled?/0` = service override `file_times_backfill`, default on; a pass walks only while every cluster node reports `FileTime.twin_rounding/0` >= 2 (exact; the v2 build reports 1) via `Readiness.peers_report/4`, the gate `CompressionGate` uses, else it resets the walks and stays open, so the closing walk ran with no 0.75-or-older or v2 node left; read-only check `FileTimes.count_drift/1` per column, expect zeros): the `*_at` timestamptz twins of `notes.mtime`/`ctime`, `attachments.mtime`, `attachment_uploads.mtime` (expand #2445). Work is every row whose twin differs from `FileTime.normalize/1` of its double, NULL or not (a pre-expand release moves the double alone). One `heal_pass/4` walk per table (`file_times:<table>`, 200-id windows, 10,000 rows per walk per pass, a third of the pass budget each); a table that walked clean is skipped on that node while another is open, and when the last open table closes one confirming pass walks all three: done only when that pass finds all three clean. Written only for drifted rows, `FOR NO KEY UPDATE SKIP LOCKED` plus a compare-and-set on the double. Per table per pass: `file times repaired` (`total_count`, the missed-writer guard: silent after the first full walk) and `file_time_out_of_range` (`total_count` of legacy doubles set NULL, written once). A fixed note with a millisecond double gets its `payload_hash` NULLed and `ReconcileNotePayloads` queued for its user (its served `up`/`cr` changed). Accepted risk: a ms note whose twin is already right (written by the expand writer, or healed by `put_at/3` before the walk) is not drift and gets no refresh; its points keep the old `up` until its next index (at most 3 prod notes). Writes only `*_at` and that stamp (no `updated_at`/`seq` move, no fan-out). Readers serve the twin since the read switch (`FileTime.epoch/2`), falling back to the double only while the twin is NULL; `FileTime.put_at/3` heals a stale twin on every write. **No rollback below 0.74.0 once the read switch ships**: a release before 0.74.0 moves the double without its twin, and on roll-forward this release would serve those stale twins. A twin left stale behind the cursor is fixed by the next full walk: the first notes walk spans about 10 hourly passes at prod size (about 94.8k rows at 10,000 per pass), so up to about 10-11 h for notes and about 7 h for attachments; later clean walks fit in one pass. Re-verified daily (`reverify?/0`): a 0.75-or-older node joining after close floors twins again, and the daily walk heals them; contract still bumps `version/0` for one last clean walk before dropping the doubles. |
 | `FolderMarkerDelete`, `ExplicitFolderReconcile` | RETIRED in release J (S6 step 3, Engram#2523), modules and kill switches deleted, ledger rows kept so release I (the rollback target) reads them as done. Both matched a folder to a marker by `folders.full_path_hmac`, which J stops writing, so they could not stay. Precondition (checked on prod before J merged): `folder_marker_delete` done and 0 live `kind = 'folder'` notes. J has no runtime switch back to markers (the `folder_marker_stop` override is gone, a row left under it is ignored); the only marker J still inserts is on a skipping self-host whose `folder_table` ledger is open (its listings still read markers, `MarkerStop`). The reconcile's rule runs once more at boot (migration 20261125100100) where its ledger never closed (a skipping self-hoster), before J serves any rename; an install with the ledger closed skips that clear. Where `folder_marker_delete` is not done (a self-host: it ships off), the same boot step then stamps `explicit_seq = 0` on every live explicit row without one; prod has both ledgers done, so the step returns before any lock. Every J writer that makes a row explicit stamps it, so release I's reconcile, after a rollback, never clears a row whose hash J left stale (a root-only rename, a DEK rotation) on a self-host that kept its markers (`folder_marker_delete` ships off). Accepted risk: on a multi-node self-host mid-rollout, an I node with its `folder_table` ledger open can write an unstamped marker row after J's boot stamp; a J rename or rotation then leaves its hash stale and a later rollback to I unlists it. Not reachable on prod (I writes no markers there). |

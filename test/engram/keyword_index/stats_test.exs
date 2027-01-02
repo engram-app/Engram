@@ -33,6 +33,8 @@ defmodule Engram.KeywordIndex.StatsTest do
       )
     end
 
+    # As every chunk writer does.
+    _ = Engram.Indexing.ChunkRows.recount!([n.id])
     assert Stats.avgdl(u.id, v.id) == 20.0
   end
 end

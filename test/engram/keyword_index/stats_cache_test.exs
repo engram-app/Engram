@@ -31,6 +31,9 @@ defmodule Engram.KeywordIndex.StatsCacheTest do
           token_count: token_count,
           point_id: Ecto.UUID.generate()
         })
+
+        # As every chunk writer does.
+        _ = Engram.Indexing.ChunkRows.recount!([note.id])
       end)
   end
 

@@ -172,6 +172,8 @@ defmodule EngramWeb.BillingUsageTest do
             [Ecto.UUID.dump!(note.id), Ecto.UUID.dump!(user.id)]
           )
 
+          _ = Engram.Indexing.ChunkRows.recount!([note.id])
+
           Engram.Repo.update_all(
             from(n in Engram.Notes.Note, where: n.id == ^note.id),
             set: [index_tier: "floor"]

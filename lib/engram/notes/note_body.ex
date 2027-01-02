@@ -47,9 +47,8 @@ defmodule Engram.Notes.NoteBody do
   migration 20261107120000 inserted it, before boot, for a note written
   before the trigger (a self-hoster who skipped releases). A note without
   one would read with a NULL body; `Engram.Bookkeeping.Canary` samples for
-  that (`NoteSplit.unfixed_ids/2`). `NoteSplit` REPORTS a body row that
-  disagrees with its notes row (`drift/0`) and never repairs it: the body
-  is the newer side.
+  that. It also REPORTS a body row that disagrees with its notes row
+  (`drift_ids/2`) and nothing repairs it: the body is the newer side.
 
   Row-locked reads (`Notes.lock_for_write/2`, DEK rotation) lock the notes
   row in one statement and read the body from here in a fresh one
@@ -90,8 +89,7 @@ defmodule Engram.Notes.NoteBody do
     field :content_bytes, :integer
     field :state_bytes, :integer
     # True when either envelope is format 0 (the content one only on an
-    # AAD-bound row), set by the same trigger; NULL until `NoteSizes` fills
-    # it. `ReencodeEnvelopes` selects on it, `Bookkeeping.Drain` probes it.
+    # AAD-bound row), set by the same trigger. `ReencodeEnvelopes` selects on it, `Bookkeeping.Drain` probes it.
     field :envelope_legacy, :boolean
   end
 
@@ -721,7 +719,7 @@ defmodule Engram.Notes.NoteBody do
   has none. The content's comes from the stored size column
   (`content_bytes`, plus the 16-byte tag it leaves out), which holds for a
   row whose text is only in its state (`Engram.Notes.BodyStamp`); a row
-  `NoteSizes` has not filled yet is measured. `octet_length` reads the
+  with no stored size is measured. `octet_length` reads the
   varlena header, so nothing is de-TOASTed. For byte budgets and size
   metrics on a query through `join/1`.
   """
@@ -775,8 +773,7 @@ defmodule Engram.Notes.NoteBody do
   another user is invisible to every read, which joins on the owner). The
   same comparison `sync!/3` writes on, so the two cannot disagree: slices
   and varlena headers only, nothing is de-TOASTed. For
-  `Engram.DataMigrations.NoteSplit`'s drift report; `repo` is the pool the
-  caller walks with.
+  `Engram.Bookkeeping.Canary`; `repo` is the pool the caller samples with.
   """
   @spec drift_ids(module(), [Ecto.UUID.t()]) :: [Ecto.UUID.t()]
   def drift_ids(_repo, []), do: []

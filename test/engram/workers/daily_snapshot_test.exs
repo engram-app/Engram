@@ -189,10 +189,11 @@ defmodule Engram.Workers.DailySnapshotTest do
 
   defp vault_row(vault, date), do: Repo.get_by(VaultDailyMetric, vault_id: vault.id, date: date)
 
-  # The vault sizes read every note row. A vault whose change_seq has not
-  # moved since yesterday's row holds the same notes, so the row is copied.
-  # The factory's inserts do not take a seq, so a copied row is visible as
-  # one that missed them.
+  # The folder and tag counts read every note row. A vault whose change_seq
+  # has not moved since yesterday's row holds the same notes, so they are
+  # copied. The factory's inserts do not take a seq, so a copied row is
+  # visible as one that missed their tag. Note counts and bytes come from the
+  # narrow state rows every day (`SnapshotNarrowTest`).
   describe "an unchanged vault" do
     setup do
       user = insert(:user)
@@ -201,41 +202,31 @@ defmodule Engram.Workers.DailySnapshotTest do
       %{user: user, vault: vault, note: note}
     end
 
-    test "copies yesterday's sizes; a write moves the seq and rescans", ctx do
+    defp tagged!(user, vault),
+      do: insert(:note, user: user, vault: vault, tags_hmac: [:crypto.strong_rand_bytes(32)])
+
+    test "copies yesterday's tags; a write moves the seq and rescans", ctx do
       %{user: user, vault: vault, note: note} = ctx
       Snapshot.run(day: days_ago(2))
-      insert(:note, user: user, vault: vault)
+      tagged!(user, vault)
       # Links are written after the note's commit (ExtractNoteLinks), so a
       # copied row would miss late ones: they are always recounted.
       link!(user, vault, note, 0)
 
       Snapshot.run(day: yesterday())
-      assert %{notes: 1, links: 1} = vault_row(vault, yesterday())
+      assert %{notes: 2, tags: 0, links: 1} = vault_row(vault, yesterday())
 
       Repo.with_tenant!(user.id, fn -> Engram.Vaults.next_seq!(vault.id) end)
       Snapshot.run(day: today())
-      assert %{notes: 2, links: 1} = vault_row(vault, today())
-    end
-
-    test "is rescanned a week after its last scan anyway", %{user: user, vault: vault} do
-      # A re-encode (DEK rotation, envelope format) changes stored bytes
-      # without a seq; the weekly rescan bounds how long a copy can lag it.
-      Snapshot.run(day: days_ago(8))
-      insert(:note, user: user, vault: vault)
-
-      for n <- 7..2//-1, do: Snapshot.run(day: days_ago(n))
-      assert vault_row(vault, days_ago(2)).notes == 1
-
-      Snapshot.run(day: yesterday())
-      assert vault_row(vault, yesterday()).notes == 2
+      assert %{notes: 2, tags: 1, links: 1} = vault_row(vault, today())
     end
 
     test "with no row for the day before is scanned", %{user: user, vault: vault} do
       Snapshot.run(day: days_ago(3))
-      insert(:note, user: user, vault: vault)
+      tagged!(user, vault)
 
       Snapshot.run(day: yesterday())
-      assert vault_row(vault, yesterday()).notes == 2
+      assert vault_row(vault, yesterday()).tags == 1
     end
   end
 

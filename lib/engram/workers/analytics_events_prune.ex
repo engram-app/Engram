@@ -267,8 +267,8 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
           limit: @batch
         )
 
-      # `= ANY(ARRAY(...))`: an InitPlan run once, then primary-key probes
-      # (as in `DataMigrations.NoteSplit`); an `IN` semi-join can hash-join
+      # `= ANY(ARRAY(...))`: an InitPlan run once, then primary-key
+      # probes; an `IN` semi-join can hash-join
       # a seq scan of the whole table.
       {n, _} =
         Repo.delete_all(

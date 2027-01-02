@@ -352,3 +352,8 @@
 20270101210000 ALTER TABLE public.subscriptions
 20270101210000 ALTER TABLE public.subscriptions
 20270101210000 DROP table constraint subscriptions_tier_check on public.subscriptions
+
+# finish_note_split_ledgers_migrate (Engram#3055): data only. It alters
+# `notes` only where a live note without keys names no folder row, which the
+# gate's seed has none of. Not yet confirmed by a run.
+20270101230000 -

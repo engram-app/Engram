@@ -111,6 +111,9 @@ defmodule Engram.Workers.ReconcileIndexBudgetRlsTest do
       [Ecto.UUID.dump!(note.id), Ecto.UUID.dump!(user.id), rows]
     )
 
+    # As every chunk writer does.
+    _ = Engram.Indexing.ChunkRows.recount!([note.id])
+
     %{user: user, note: note}
   end
 

@@ -85,8 +85,7 @@ defmodule Engram.DataCase do
   `DataMigrations.done?/2` caches `true` in :persistent_term, which outlives
   the sandbox rollback that removes its ledger row. Without this, one test
   marking IndexVersions done (the runner's perform does, on an empty DB)
-  turns off the version sweeps in every later test, and one marking
-  NoteSizes done moves `CrdtBloatSweep` to its change-feed read.
+  turns off the version sweeps in every later test.
   """
   def reset_node_globals do
     Engram.DataMigrations.reset_cache()
@@ -154,13 +153,8 @@ defmodule Engram.DataCase do
 
   @doc """
   Empties the request-lookup caches (user, api_key, subscription, vaults,
-  onboarding actions, note counts, and `:note_split` and `:note_name`, the
-  ledger reads behind `Engram.Notes.Keys.ids?/0` and
+  onboarding actions, note counts, and `:note_name`, the ledger read behind
   `Engram.Notes.Location.on?/0`).
-
-  `:note_split` lives 60 s. Left out, an entry another test warmed could
-  expire between a budget test's warm-up and its measured call, and the
-  measured call paid one `data_migrations` read (CI: append 18 vs 17).
 
   They are node-global ETS tables, so this clears EVERY test's entries. A test
   that counts queries or with_tenant blocks over a request must therefore run
@@ -177,7 +171,6 @@ defmodule Engram.DataCase do
           :vaults,
           :onboarding_actions,
           :note_counts,
-          :note_split,
           :note_name,
           :explicit_folders,
           :verify_lane

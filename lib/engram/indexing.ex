@@ -10,7 +10,6 @@ defmodule Engram.Indexing do
 
   alias Engram.Billing
   alias Engram.Crypto
-  alias Engram.DataMigrations.NoteIndexState, as: NoteIndexStateLedger
   alias Engram.Embedders.UsageLabels
   alias Engram.EmbedModels
   alias Engram.Indexing.ChunkRows
@@ -1042,9 +1041,8 @@ defmodule Engram.Indexing do
   The account's search points: its live notes' `chunk_points` rows, one per
   Qdrant point. A trashed note's do not count, however long it keeps them
   (`Engram.Indexing.TrashedVectors`).
-  Once every note is counted (`DataMigrations.NoteIndexState.counted?/0`) a SUM of its notes'
-  `note_index_state.points` by vault, else the `count(*)` over its chunks.
-  `exact: true` always counts the rows: for a caller that drops dense
+  A SUM of its notes' `note_index_state.points` by vault.
+  `exact: true` counts the rows instead: for a caller that drops dense
   vectors on the answer, where a counter drifted too high must never act.
   """
   @spec point_count(Ecto.UUID.t(), keyword()) :: non_neg_integer()
@@ -1075,16 +1073,7 @@ defmodule Engram.Indexing do
   def points_by_user(opts \\ []) do
     min = Keyword.get(opts, :min, 1)
 
-    if not Keyword.get(opts, :exact, false) and NoteIndexStateLedger.counted?() do
-      from(v in Engram.Vaults.Vault,
-        as: :owner,
-        join: s in Engram.Notes.NoteIndexState,
-        on: s.vault_id == v.id and coalesce(s.note_live, true),
-        group_by: v.user_id,
-        having: sum(s.points) >= ^min,
-        select: {v.user_id, type(sum(s.points), :integer)}
-      )
-    else
+    if Keyword.get(opts, :exact, false) do
       from(n in Note,
         as: :owner,
         where: n.kind == "note" and is_nil(n.deleted_at),
@@ -1093,6 +1082,15 @@ defmodule Engram.Indexing do
         group_by: n.user_id,
         having: sum(c.n) >= ^min,
         select: {n.user_id, type(sum(c.n), :integer)}
+      )
+    else
+      from(v in Engram.Vaults.Vault,
+        as: :owner,
+        join: s in Engram.Notes.NoteIndexState,
+        on: s.vault_id == v.id and coalesce(s.note_live, true),
+        group_by: v.user_id,
+        having: sum(s.points) >= ^min,
+        select: {v.user_id, type(sum(s.points), :integer)}
       )
     end
   end

@@ -172,7 +172,7 @@
 474	test/engram/crypto_test.exs
 1870	test/engram/daily_budget_test.exs
 4960	test/engram/data_case_node_state_test.exs
-192	test/engram/data_migrations/attachment_name_key_test.exs
+192	test/engram/attachments/name_key_test.exs
 157	test/engram/data_migrations/crdt_state_seed_test.exs
 321	test/engram/data_migrations/effective_dates_test.exs
 818	test/engram/data_migrations/envelope_format_test.exs
@@ -181,13 +181,11 @@
 488	test/engram/data_migrations/index_versions_pin_test.exs
 256	test/engram/data_migrations/index_versions_test.exs
 241	test/engram/data_migrations/maintenance_pool_registry_test.exs
-83	test/engram/data_migrations/note_index_state_lock_test.exs
 1056	test/engram/data_migrations/note_meta_test.exs
 72	test/engram/data_migrations/note_name_key_fleet_test.exs
 282	test/engram/data_migrations/note_name_key_test.exs
 4005	test/engram/data_migrations/note_name_test.exs
 696	test/engram/data_migrations/note_path_blank_test.exs
-66	test/engram/data_migrations/note_split_lock_test.exs
 44	test/engram/data_migrations/person_origin_backfill_test.exs
 92	test/engram/data_migrations/progress_log_test.exs
 93	test/engram/data_migrations/root_refs_fleet_test.exs
@@ -579,7 +577,6 @@
 5468	test/engram/notes/note_index_state_test.exs
 1656	test/engram/notes/note_keys_test.exs
 0	test/engram/notes/note_parse_status_changeset_test.exs
-50	test/engram/notes/note_split_drift_fault_test.exs
 1310	test/engram/notes/note_split_test.exs
 92	test/engram/notes/note_upsert_race_test.exs
 108	test/engram/notes/okf_fields_test.exs

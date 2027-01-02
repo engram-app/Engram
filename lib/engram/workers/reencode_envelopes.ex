@@ -359,12 +359,12 @@ defmodule Engram.Workers.ReencodeEnvelopes do
   # the Drain probes), so an unflagged body costs no envelope read; the flag
   # is per row, so the column's own nonce and length (13-byte slice and
   # varlena header, nothing de-TOASTed) say which envelope it is. A NULL
-  # flag (no body row, or `NoteSizes` not there yet) takes that test alone.
+  # flag (no body row) takes that test alone.
   #
   # A body whose nonce disagrees with its `notes` row is not work: the CAS
   # (`write_row/5`) compares the `notes` nonce and could never pass, so the
-  # row would be re-read and re-sealed on every pass. `NoteSplit`'s drift
-  # report and `Bookkeeping.Canary` (`NoteBody.drift_ids/2`) surface it.
+  # row would be re-read and re-sealed on every pass. `Bookkeeping.Canary`
+  # (`NoteBody.drift_ids/2`) surfaces it.
   defp legacy(%{schema: Note} = column), do: note_legacy(column, :work)
 
   defp legacy(%{label: name, schema: schema, ct: ct, nonce: nonce}) do
@@ -381,8 +381,7 @@ defmodule Engram.Workers.ReencodeEnvelopes do
   # `:drifted` needs the flag itself, not `coalesce(flag, true)`: the planner
   # then starts from the `note_bodies_envelope_legacy` partial index, empty
   # in steady state, instead of walking the user's notes (ReencodeDriftPlanTest).
-  # A body whose flag `NoteSizes` has not filled yet is not counted; the
-  # ledger fills it. `IS DISTINCT FROM`: a NULL `notes` nonce against a body
+  # `IS DISTINCT FROM`: a NULL `notes` nonce against a body
   # nonce is drift too.
   defp note_legacy(%{label: name, body: body, nonce: nonce}, kind) do
     nonce_expr = NoteBody.fields([nonce])[nonce]

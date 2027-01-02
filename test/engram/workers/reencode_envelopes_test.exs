@@ -324,7 +324,7 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
     end
 
     # A body whose nonce disagrees with its `notes` row (drift, which
-    # `NoteSplit` reports and never repairs) can never pass the nonce CAS, so
+    # `Bookkeeping.Canary` reports and never repairs) can never pass the nonce CAS, so
     # it is not work: no re-read, no re-seal, no perpetual re-queue.
     test "a drifted body is not work", %{user: u, vault: v} do
       note = legacy_note!(u, v, "drift.md", @big)
