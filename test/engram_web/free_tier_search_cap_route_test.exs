@@ -154,7 +154,7 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
       refute text =~ "unavailable"
     end
 
-    for tier <- ~w(starter pro) do
+    for tier <- ~w(personal starter pro) do
       test "#{tier} stays unmetered past the Free allowance", %{conn: conn, user: user} do
         insert(:subscription, user: user, tier: unquote(tier), status: "active")
         Engram.Cache.evict(:subscription, user.id)

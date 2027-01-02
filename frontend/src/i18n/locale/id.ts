@@ -162,15 +162,10 @@ export default {
 	"Payment did not go through. Please try again.": "Pembayaran tidak berhasil. Silakan coba lagi.",
 	"Simulate failure": "Simulasikan kegagalan",
 	"Choose a Plan": "Pilih Paket",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Kedua paket hadir dengan jaminan uang kembali 14 hari.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Vault tanpa batas · 50 GB · pencarian lintas vault + API",
-	"Choose Pro": "Pilih Pro",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Paket berbayar hadir dengan jaminan uang kembali 14 hari.",
 	"14-day money-back guarantee · cancel anytime":
 		"Jaminan uang kembali 14 hari · batalkan kapan saja",
-	"10 vaults · 10 GB · unlimited AI": "10 vault · 10 GB · AI tanpa batas",
-	"Choose Starter": "Pilih Starter",
 	"Choose Free": "Pilih Gratis",
 	"Opening Paddle…": "Membuka Paddle…",
 	"Open Paddle billing portal": "Buka portal pembayaran Paddle",
@@ -196,14 +191,11 @@ export default {
 	"Keep my subscription": "Pertahankan langganan saya",
 	"Canceling…": "Membatalkan…",
 	"Cancel at period end": "Batalkan pada akhir periode",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Anda akan tetap menggunakan paket {tier} hingga {date}, lalu beralih ke Gratis.",
 	"Access ends on": "Akses berakhir pada",
 	"Renews on": "Perpanjangan pada",
 	"Current Plan": "Paket Saat Ini",
-	Free: "Gratis",
 	"{count} days remaining in your free trial.": {
 		other: "Sisa {count} hari dalam uji coba gratis Anda.",
 	},
@@ -263,8 +255,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Paket Gratis Anda mencakup 50 pencarian AI per hari, yang dibagi untuk aplikasi web, plugin Obsidian, dan klien MCP. Tingkatkan untuk pencarian tanpa batas.",
 	"Daily tool call limit reached": "Batas penggunaan fitur harian tercapai",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Aplikasi AI dan kunci API Anda telah menggunakan kuota fitur hari ini pada paket Gratis. Tingkatkan untuk penggunaan tanpa batas.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Aplikasi AI dan kunci API Anda telah menggunakan kuota hari ini. Tingkatkan untuk penggunaan tak terbatas.",
 	"Free plan: text attachments only": "Paket Gratis: hanya lampiran teks",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Paket Gratis Anda dapat melampirkan file teks (.md, .txt, .csv, .html, kode). Lakukan upgrade untuk melampirkan gambar, audio, video, PDF, dan dokumen office.",
@@ -328,6 +320,7 @@ export default {
 	"Most popular": "Paling populer",
 	"You're on this plan": "Anda menggunakan paket ini",
 	Popular: "Populer",
+	Free: "Gratis",
 	"2,000 notes · 50 AI searches a day · 1 vault":
 		"2.000 catatan · 50 pencarian AI per hari · 1 vault",
 	"2,000 notes, all searchable": "2.000 catatan, semuanya dapat dicari",
@@ -336,11 +329,22 @@ export default {
 	"1 vault": "1 vault",
 	"1 GB attachments": "1 GB lampiran",
 	"2 devices": "2 perangkat",
+	"Choose Personal": "Pilih Personal",
+	"2 vaults · 3 GB · 400 tool calls a day": "2 vault · 3 GB · 400 panggilan alat per hari",
+	"5,000 notes": "5.000 catatan",
+	"2 vaults": "2 vault",
+	"Unlimited devices": "Perangkat tanpa batas",
+	"3 GB attachments": "3 GB lampiran",
+	"400 tool calls a day": "400 panggilan alat per hari",
+	"Choose Starter": "Pilih Starter",
+	"10 vaults · 10 GB · unlimited AI": "10 vault · 10 GB · AI tanpa batas",
 	"20,000 notes": "20.000 catatan",
 	"10 vaults": "10 vault",
-	"Unlimited devices": "Perangkat tanpa batas",
 	"10 GB attachments": "10 GB lampiran",
 	"Unlimited AI searches": "Pencarian AI tanpa batas",
+	"Choose Pro": "Pilih Pro",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Vault tanpa batas · 50 GB · pencarian lintas vault + API",
 	"Unlimited vaults": "Vault tanpa batas",
 	"40,000 notes": "40.000 catatan",
 	"50 GB attachments": "50 GB lampiran",
@@ -381,6 +385,8 @@ export default {
 		"Gunakan {action} di bawah bagian Paket Saat Ini untuk membatalkan pembatalan.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Anda sedang dalam masa uji coba gratis. Paddle, pemroses pembayaran kami, tidak mengizinkan perubahan paket selama masa uji coba — uji coba Anda akan berakhir pada {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Jumlahnya dimulai ulang dari {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Anda telah mencapai batas {cap} catatan. Catatan baru berhenti disinkronkan sampai Anda meningkatkan atau menghapus beberapa.",
@@ -1043,8 +1049,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Tidak dapat menyimpan jawaban Anda, silakan coba lagi.",
 	"Choose your plan": "Pilih paket Anda",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Paket berbayar hadir dengan jaminan uang kembali 14 hari.",
 	"Continue with Free →": "Lanjutkan dengan Gratis →",
 	"{summary} · upgrade anytime": "{summary} · tingkatkan kapan saja",
 	"Step {step} of {total}": "Langkah {step} dari {total}",

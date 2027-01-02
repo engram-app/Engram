@@ -12,7 +12,7 @@ defmodule EngramWeb.Plugs.EnforceConnectionCap do
       {"error": "limit_exceeded",
        "reason": "obsidian_connections_exceeded",
        "limit_key": "obsidian_connections_cap",
-       "tier": "free" | "starter" | "pro",
+       "tier": "free" | "personal" | "starter" | "pro",
        "current": <integer>,
        "limit": <integer>,
        "upgrade_url": "/#settings/billing"}

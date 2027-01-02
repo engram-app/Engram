@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { UploadLimitDialog } from "./upload-limit-dialog";
@@ -68,6 +68,20 @@ describe("UploadLimitDialog", () => {
 		expect(
 			room.getByText("There isn't enough room left on your Free plan for this file."),
 		).toBeInTheDocument();
+	});
+
+	it("lists Personal only when the server sends its limits", () => {
+		renderDialog({ tooLarge: [f("big.zip", 42 * MB)] });
+		expect(screen.queryByText("Personal")).not.toBeInTheDocument();
+		cleanup();
+		renderDialog({
+			tooLarge: [f("big.zip", 42 * MB)],
+			planLimits: {
+				...plans,
+				personal: { max_file_bytes: 50 * MB, attachment_bytes_cap: 3 * 1024 * MB },
+			},
+		});
+		expect(screen.getByText("Personal").closest("li")).toHaveTextContent("50 MB");
 	});
 
 	it("lists several refused files", () => {

@@ -133,6 +133,13 @@
           "mcp_tool_calls_per_min": 120,
           "trash_retention_days": 7
         },
+        "personal": {
+          "ai_searches_per_day": null,
+          "api_rps_cap": 30,
+          "interactions_per_day": 400,
+          "mcp_tool_calls_per_min": 120,
+          "trash_retention_days": 28
+        },
         "pro": {
           "ai_searches_per_day": null,
           "api_rps_cap": 30,

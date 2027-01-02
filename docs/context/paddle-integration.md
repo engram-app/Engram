@@ -119,7 +119,7 @@ Paddle retries a webhook only when we answer non-2xx (exponential backoff, up to
 - **First event wins the insert.** An activated/updated/past_due/canceled for a paddle id no row holds goes through the `subscription.created` path, owner from `custom_data.user_id` (every subscription event carries it). On a `user_id` conflict with a DIFFERENT paddle id, any event replaces the row when the stored row is canceled or has no paddle id; `subscription.created` also replaces it when it is not older than the row's stamp. So a late cancel, or a retried created, for a user's previous subscription cannot overwrite their new one (it is skipped as stale). One exception to the skip: a non-created event whose subscription's `created_at` is after the live row's stamp is the user's NEW subscription arriving ahead of its own created, so it answers 500 (`:awaiting_subscription_created`, warning `paddle_webhook_awaiting_created`, no error line) and Paddle retries it after the created lands. Accepted risk: with TWO live subscriptions at once (a double checkout), the order "S2 update (500), then an S1 event that moves the row's stamp past S2's `created_at`, then S2's created" skips S2's created as stale, so S2 is invisible locally until reconciliation reports it. One row per user cannot hold two live subscriptions; telling them apart would need the row to store its subscription's Paddle `created_at` (a schema change). The Try again transaction check makes the double checkout rarer.
 - **Refund cancel.** The cancel we make for a refund or chargeback is run through the canceled clause stamped with the returned entity's `updated_at`, so a pre-refund `subscription.updated` delivered late is stale. A second cancel of an already canceled row (Paddle's own canceled after ours, or a replay) writes the row but emits no second `tier_downgraded`, disconnect or broadcast.
 
-`tier` is derived from `data.items[0].price.id` matched against the four price-ID config keys (`:paddle_starter_monthly_price_id`, `:paddle_starter_annual_price_id`, `:paddle_pro_monthly_price_id`, `:paddle_pro_annual_price_id`) via `Engram.Billing.tier_from_subscription/1`. Anything unrecognized returns `{:error, :unknown_price_id}`: the upserter leaves the existing tier UNCHANGED, logs `paddle_unknown_price_id` and captures a Sentry message ("Unknown Paddle price_id, tier unchanged"). It does NOT fall back to `"starter"`. Tier comes only from the price ID, never from `custom_data`.
+`tier` is derived from `data.items[0].price.id` matched against the six price-ID config keys (`:paddle_personal_monthly_price_id`, `:paddle_personal_annual_price_id`, `:paddle_starter_monthly_price_id`, `:paddle_starter_annual_price_id`, `:paddle_pro_monthly_price_id`, `:paddle_pro_annual_price_id`) via `Engram.Billing.tier_from_subscription/1`. Anything unrecognized returns `{:error, :unknown_price_id}`: the upserter leaves the existing tier UNCHANGED, logs `paddle_unknown_price_id` and captures a Sentry message ("Unknown Paddle price_id, tier unchanged"). It does NOT fall back to `"starter"`. Tier comes only from the price ID, never from `custom_data`.
 
 ## Cancel reasons and the portal
 
@@ -143,6 +143,8 @@ export PADDLE_ENV=sandbox
 export PADDLE_API_KEY=pdl_sdbx_apns_...
 export PADDLE_NOTIFICATION_SECRET=pdl_ntfn_...
 export PADDLE_CLIENT_TOKEN=test_...
+export PADDLE_PERSONAL_MONTHLY_PRICE_ID=pri_01...
+export PADDLE_PERSONAL_ANNUAL_PRICE_ID=pri_01...
 export PADDLE_STARTER_MONTHLY_PRICE_ID=pri_01...
 export PADDLE_STARTER_ANNUAL_PRICE_ID=pri_01...
 export PADDLE_PRO_MONTHLY_PRICE_ID=pri_01...
@@ -251,7 +253,7 @@ Verified while shipping PR #2154 (`640b0750f`, live in prod build `11be25cf7`).
 ## What this doc deliberately does not cover
 
 - Affiliate-platform-specific integration (Rewardful etc.). Configured in their dashboards, not in our code.
-- Annual prices ($70/yr Starter, $140/yr Pro). Wired via the `*_annual_price_id` config keys; surfaced under `price_ids.{starter,pro}.annual` in `GET /api/billing/config`.
+- Annual prices ($37.50/yr Personal, $70/yr Starter, $140/yr Pro). Wired via the `*_annual_price_id` config keys; surfaced under `price_ids.{personal,starter,pro}.annual` in `GET /api/billing/config`.
 
 ## Paddle Retain in the SPA (in-app payment recovery)
 

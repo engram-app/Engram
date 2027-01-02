@@ -47,7 +47,7 @@ const TABLE: Record<LimitReason, LimitCopy> = {
 	interactions_per_day_exceeded: {
 		title: msg("Daily tool call limit reached"),
 		body: msg(
-			"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.",
+			"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.",
 		),
 	},
 	attachment_must_be_text: {

@@ -8,9 +8,14 @@ import { msg } from "@/i18n/msg";
 import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 import { api } from "../api/client";
-import { type OnboardingStatus, useBillingStatus, useOnboardingStatus } from "../api/queries";
+import {
+	type OnboardingStatus,
+	useBillingConfig,
+	useBillingStatus,
+	useOnboardingStatus,
+} from "../api/queries";
 import BillingPage from "../billing/billing-page";
-import { FREE_TIER } from "../billing/plan-cards";
+import { FREE_TIER, plansOnSale } from "../billing/plan-cards";
 import LoadingScreen from "../layout/loading-screen";
 import { onboardingNext } from "./onboarding-next";
 
@@ -22,6 +27,7 @@ export default function OnboardBillingPage() {
 	const qc = useQueryClient();
 	const { data: onboarding } = useOnboardingStatus();
 	const { data: billing, isLoading: billingLoading } = useBillingStatus();
+	const threePlans = plansOnSale(useBillingConfig().data).length > 2;
 	const [freeLoading, setFreeLoading] = useState(false);
 	// True while the inline Paddle checkout view is open — hides our own header +
 	// free link so they don't sit stuck above/below the payment form.
@@ -82,7 +88,10 @@ export default function OnboardBillingPage() {
 	return (
 		<ScrollArea
 			// Scrolls inside itself, never the page: see AuthPanel.
-			className="m-auto flex max-h-full min-h-0 w-full max-w-2xl flex-col"
+			className={cn(
+				"m-auto flex max-h-full min-h-0 w-full max-w-2xl flex-col",
+				threePlans && "lg:max-w-4xl",
+			)}
 			viewportClassName="h-auto min-h-0 flex-1 px-4 pt-5 pb-8 sm:pt-8"
 		>
 			<div

@@ -34,6 +34,7 @@ import {
 import { takeCredential } from "../auth/credential-handoff";
 import { useAuthAdapter } from "../auth/use-auth-adapter";
 import { connectionId as obsidianConnectionId } from "../billing/existing-connections-panel";
+import { copyFor } from "../billing/limit-copy";
 import { useConnectionCap } from "../billing/use-connection-cap";
 import AuthPanel from "../layout/auth-panel";
 import AuthShell from "../layout/auth-shell";
@@ -640,7 +641,11 @@ function DeviceLinkPage() {
 						    one vault is the normal Free path, not an error. */}
 						{atVaultCap ? (
 							<p className="text-muted-foreground text-sm">
-								{t("Your Free plan includes 1 vault, so this device syncs with the one above.")}{" "}
+								{vaultsCap === 1 ? (
+									t("Your Free plan includes 1 vault, so this device syncs with the one above.")
+								) : (
+									<span className="block">{t(copyFor("vaults_cap_exceeded").title)}</span>
+								)}{" "}
 								<Button
 									type="button"
 									variant="link"

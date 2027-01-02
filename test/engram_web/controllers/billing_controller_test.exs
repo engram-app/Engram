@@ -263,6 +263,8 @@ defmodule EngramWeb.BillingControllerTest do
 
       assert body["client_token"] == "live_token_test_fake"
       assert body["environment"] == "sandbox"
+      assert body["price_ids"]["personal"]["monthly"] == "pri_personal_monthly_test"
+      assert body["price_ids"]["personal"]["annual"] == "pri_personal_annual_test"
       assert body["price_ids"]["starter"]["monthly"] == "pri_starter_monthly_test"
       assert body["price_ids"]["starter"]["annual"] == "pri_starter_annual_test"
       assert body["price_ids"]["pro"]["monthly"] == "pri_pro_monthly_test"

@@ -1,6 +1,6 @@
 # Context Doc: Billing tier contract (backend → frontend)
 
-_Last verified: 2026-10-03_
+_Last verified: 2027-01-01_
 
 ## What This Is
 The `tier` value the backend reports for a user, and the rule any consumer (the
@@ -11,16 +11,16 @@ made the onboarding billing step render blank.
 `GET /api/billing/status` returns `tier` from `Engram.Billing.tier/1`
 (`lib/engram/billing.ex`). Possible values:
 
-`free | starter | pro`  (plus `none` historically — see gotcha)
+`free | personal | starter | pro`  (plus `none` historically — see gotcha)
 
 **A user with no/canceled/expired subscription is `:free`, NOT `:none`.** Pricing
 v2 changed the default. There is **no `:trial` tier** — trial-status
-subscriptions surface as their paid tier (`:starter`/`:pro`), because the
+subscriptions surface as their paid tier (`:personal`/`:starter`/`:pro`), because the
 `@entitled_statuses` set is `active | trialing | past_due` (`lib/engram/billing.ex`).
 
 **Two distinct "active" notions — do not conflate them:**
 - The `active` field in the `/api/billing/status` JSON body is computed as
-  **`Billing.tier(user) in [:starter, :pro]`** (`BillingController.status_payload/1`). It
+  **`Billing.paid?(user)`** (`BillingController.status_payload/1`). It
   means "on a paid tier". A `:free` user is `active: false` here.
 - `Engram.Billing.active?/1` is a **separate, suspension-only**
   predicate: `is_nil(user.suspended_at)`. It is NOT the source of the response
@@ -39,12 +39,14 @@ subscriptions surface as their paid tier (`:starter`/`:pro`), because the
 - **`tier === 'none'` is stale.** Before pricing v2 a subscriptionless user was
   `none`; now they're `free`. Code keyed on `none` once rendered an empty plan
   badge and hid the plan cards. `needsSubscription` is now `!billing.active`.
-  **The `BillingStatus.tier` TS union still lists `"none"` and `"trial"`**
-  (`frontend/src/api/queries.ts`); neither value is ever sent.
+  The web app takes its tiers from one list, `frontend/src/billing/tiers.ts`.
+- **Personal shows only where it is sold.** The web app hides the plan while
+  `/billing/config` has no `price_ids.personal.monthly`, and `plan_limits` omits
+  plans with no monthly price id.
 - **Onboarding gates on tier OR an explicit Free choice.**
   `Engram.Onboarding.status/1` computes
   `subscription_ok` as: self-host (`billing_enabled=false`) **or**
-  `Billing.tier(user) in [:starter, :pro]` **or**
+  `Billing.paid?(user)` **or**
   `user.free_tier_accepted_at` is set. It does **not** call `active?/1`.
   A brand-new hosted user sits on the billing step until they either start a
   paid plan or click **"Continue with Free"** (which sets `free_tier_accepted_at`
@@ -57,9 +59,9 @@ subscriptions surface as their paid tier (`:starter`/`:pro`), because the
 ## Key files
 - Backend: `lib/engram/billing.ex` (`tier/1`, `active?/1`),
   `lib/engram_web/controllers/billing_controller.ex` (`status`, `config`).
-- Frontend: `frontend/src/api/queries.ts` (`BillingStatus.tier` union),
+- Frontend: `frontend/src/api/queries.ts` (`BillingStatus.tier`),
   `frontend/src/billing/billing-page.tsx` (`needsSubscription`),
-  `frontend/src/billing/current-plan-card.tsx` and `cancel-panel.tsx` (`TIER_LABELS`),
+  `frontend/src/billing/current-plan-card.tsx` and `cancel-panel.tsx` (`TIER_NAMES` from `tiers.ts`),
   `frontend/src/onboarding/onboard-billing-page.tsx`.
 
 ## References

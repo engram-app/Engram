@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { useNavigate } from "react-router";
+import type { Tier } from "@/billing/tiers";
 import type { AccessLevel } from "@/components/access-level-select";
 import { useT } from "@/i18n/locale-provider";
 import type { Translate } from "@/i18n/translate";
@@ -1604,7 +1605,7 @@ export function useDeleteSelf() {
 
 // Billing types
 export interface BillingStatus {
-	tier: "free" | "starter" | "pro";
+	tier: Tier;
 	active: boolean;
 	trial_days_remaining: number;
 	subscription: {
@@ -1706,6 +1707,8 @@ export function useEmbedBucket() {
 
 export interface BillingConfig extends PaddleClientConfig {
 	price_ids: {
+		// Null until its Paddle price is configured; absent on an older backend.
+		personal?: { monthly: string | null; annual: string | null };
 		starter: { monthly: string; annual: string };
 		pro: { monthly: string; annual: string };
 	};
@@ -1921,7 +1924,7 @@ export function useRecordOnboardingAction() {
 // feature flag, or null (no cap / unlimited). Advisory for UX gating — the
 // server still enforces every limit authoritatively.
 export interface Capabilities {
-	tier: "free" | "starter" | "pro";
+	tier: Tier;
 	limits: Record<string, number | boolean | null>;
 	/** What each paid plan allows, for upgrade copy. Absent from an older server. */
 	plan_limits?: PlanLimits;

@@ -175,6 +175,17 @@ describe("UsageBanner", () => {
 	});
 });
 
+describe("UsageBanner on a paid plan", () => {
+	it("does not name the Free plan to a Personal user at 400 calls", async () => {
+		const interactions = { used: 400, limit: 400, resets_at: "2999-01-02T00:00:00Z" };
+		serve({ ...usage({ interactions }), tier: "personal" });
+		render(<UsageBanner />, { wrapper: Wrapper });
+
+		await screen.findByText("Daily tool call limit reached");
+		expect(screen.getByRole("status").textContent).not.toMatch(/Free plan/);
+	});
+});
+
 describe("UsageBanner paywall event", () => {
 	const spent = () =>
 		usage({

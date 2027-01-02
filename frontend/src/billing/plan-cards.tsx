@@ -9,9 +9,10 @@ import type { MsgKey } from "@/i18n/ui-text";
 import { intlLocale } from "@/lib/intl-locale";
 import { formatMoney } from "@/lib/paddle-format";
 import { cn } from "@/lib/utils";
-import type { BillingCadence } from "../api/queries";
+import type { BillingCadence, BillingConfig } from "../api/queries";
+import { PLAN_TIERS, type PlanTier, TIER_NAMES } from "./tiers";
 
-// Plan prices read "$7", not "$7.00"; Intl writes the sign for the reader's locale.
+// Whole plan prices read "$7", not "$7.00"; Intl writes the sign for the reader's locale.
 const WHOLE = { dropWholeCents: true };
 
 // Feature checklist shared by the full card and the accordion row. `className`
@@ -39,7 +40,7 @@ interface FreeTierCopy {
 	features: readonly MsgKey[];
 }
 
-// The catalog price at a cadence, in whole USD.
+// The catalog price at a cadence, in USD.
 function listPrice(
 	catalog: Pick<PlanCardCatalog, "monthlyPrice" | "annualPrice">,
 	cadence: BillingCadence,
@@ -86,9 +87,29 @@ export const FREE_TIER: FreeTierCopy = {
 	],
 };
 
+// Single catalog source-of-truth: both onboarding (signup) and the
+// change-plan panel read display prices from here. Keep in sync with the
+// pricing model lock (Free / $3.75 / $7 / $14 monthly + $37.50/$70/$140 annual — see
+// memory project_pricing_model). Updating Paddle prices means updating here.
 export const PLAN_CATALOG: Record<PlanTier, PlanCardCatalog> = {
+	personal: {
+		name: TIER_NAMES.personal,
+		cta: msg("Choose Personal"),
+		summary: msg("2 vaults · 3 GB · 400 tool calls a day"),
+		monthlyPrice: 3.75,
+		annualPrice: 37.5,
+		features: [
+			msg("5,000 notes"),
+			msg("2 vaults"),
+			msg("Unlimited devices"),
+			msg("3 GB attachments"),
+			msg("400 tool calls a day"),
+		],
+	},
 	starter: {
-		name: msg("Starter"),
+		name: TIER_NAMES.starter,
+		cta: msg("Choose Starter"),
+		summary: msg("10 vaults · 10 GB · unlimited AI"),
 		monthlyPrice: 7,
 		annualPrice: 70,
 		features: [
@@ -100,7 +121,9 @@ export const PLAN_CATALOG: Record<PlanTier, PlanCardCatalog> = {
 		],
 	},
 	pro: {
-		name: msg("Pro"),
+		name: TIER_NAMES.pro,
+		cta: msg("Choose Pro"),
+		summary: msg("Unlimited vaults · 50 GB · cross-vault search + API"),
 		monthlyPrice: 14,
 		annualPrice: 140,
 		// Lead with what is actually Pro-ONLY. Unlimited devices and unlimited
@@ -119,10 +142,11 @@ export const PLAN_CATALOG: Record<PlanTier, PlanCardCatalog> = {
 	},
 };
 
-export type PlanTier = "starter" | "pro";
-
 export interface PlanCardCatalog {
 	name: MsgKey;
+	cta: MsgKey;
+	/** One line for the collapsed mobile row. */
+	summary: MsgKey;
 	monthlyPrice: number;
 	annualPrice: number;
 	features: readonly MsgKey[];
@@ -159,7 +183,7 @@ export function renewalNotice(price: string, cadence: BillingCadence, t: Transla
 }
 
 /** `renewalNotice/3` at a catalog price, in the UI locale. Catalog prices are
- *  whole USD, so formatMoney, not formatMinorUnits (Paddle minor units). */
+ *  decimal USD, so formatMoney, not formatMinorUnits (Paddle minor units). */
 export function useRenewalNotice() {
 	const { t, renderedLocale } = useT();
 	const locale = intlLocale(renderedLocale, "en-US");
@@ -231,11 +255,13 @@ export function CheckoutSummary({
 	);
 }
 
-// Single catalog source-of-truth: both onboarding (signup) and the
-// change-plan panel read display prices from here. Keep in sync with the
-// pricing model lock (Free / $7 / $14 monthly + $70/$140 annual — see
-// memory project_pricing_model). Updating Paddle prices means updating here.
-export const PLAN_TIERS: readonly PlanTier[] = ["starter", "pro"];
+/**
+ * The plans this server sells, cheapest first. Personal needs its Paddle price
+ * to be configured; without one the card stays hidden.
+ */
+export function plansOnSale(config: BillingConfig | undefined): PlanTier[] {
+	return PLAN_TIERS.filter((tier) => tier !== "personal" || config?.price_ids.personal?.monthly);
+}
 
 export function CadenceToggle({
 	cadence,
@@ -386,7 +412,7 @@ export function PlanCard({
 							variant={filled ? "default" : "outline"}
 							className="w-full"
 						>
-							{ctaLabel ?? (tier === "pro" ? t("Choose Pro") : t("Choose Starter"))}
+							{ctaLabel ?? t(PLAN_CATALOG[tier].cta)}
 						</Button>
 						{Boolean(selected && ctaSubLabel) && (
 							<p className="text-center text-muted-foreground text-xs">{ctaSubLabel}</p>

@@ -161,14 +161,9 @@ export default {
 	"Payment did not go through. Please try again.": "Thanh toán không thành công. Vui lòng thử lại.",
 	"Simulate failure": "Mô phỏng lỗi",
 	"Choose a Plan": "Chọn gói",
-	"Both plans come with a 14-day money-back guarantee.":
-		"Cả hai gói đều có chính sách hoàn tiền 14 ngày.",
-	"Unlimited vaults · 50 GB · cross-vault search + API":
-		"Kho lưu trữ không giới hạn · 50 GB · tìm kiếm đa kho lưu trữ + API",
-	"Choose Pro": "Chọn gói Pro",
+	"Paid plans come with a 14-day money-back guarantee.":
+		"Các gói trả phí đều có chính sách hoàn tiền 14 ngày.",
 	"14-day money-back guarantee · cancel anytime": "Bảo hành hoàn tiền 14 ngày · hủy bất cứ lúc nào",
-	"10 vaults · 10 GB · unlimited AI": "10 kho lưu trữ · 10 GB · AI không giới hạn",
-	"Choose Starter": "Chọn gói Starter",
 	"Choose Free": "Chọn Miễn phí",
 	"Opening Paddle…": "Đang mở Paddle…",
 	"Open Paddle billing portal": "Mở trang thanh toán của Paddle",
@@ -193,14 +188,11 @@ export default {
 	"Keep my subscription": "Giữ lại gói đăng ký của tôi",
 	"Canceling…": "Đang hủy...",
 	"Cancel at period end": "Hủy vào cuối kỳ",
-	Starter: "Starter",
-	Pro: "Pro",
 	"You'll keep your {tier} plan until {date}, then drop to Free.":
 		"Bạn sẽ giữ gói {tier} cho đến {date}, sau đó chuyển sang gói miễn phí.",
 	"Access ends on": "Hết hạn vào ngày",
 	"Renews on": "Tự động gia hạn vào ngày",
 	"Current Plan": "Gói hiện tại",
-	Free: "Miễn phí",
 	"{count} days remaining in your free trial.": {
 		one: "Còn {count} ngày trong bản dùng thử miễn phí của bạn.",
 		other: "Còn {count} ngày trong thời gian dùng thử miễn phí của bạn.",
@@ -262,8 +254,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Gói miễn phí của bạn bao gồm 50 lượt tìm kiếm AI mỗi ngày, được chia sẻ trên ứng dụng web, tiện ích Obsidian và các ứng dụng MCP. Nâng cấp để có số lượt không giới hạn.",
 	"Daily tool call limit reached": "Đã đạt giới hạn sử dụng công cụ hàng ngày",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Các ứng dụng AI và khóa API của bạn đã sử dụng hết lượt gọi công cụ trong ngày với gói Free. Nâng cấp để có số lượt không giới hạn.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Các ứng dụng AI và khóa API của bạn đã sử dụng số lượng lệnh hôm nay theo gói của bạn. Nâng cấp để có số lượng không giới hạn.",
 	"Free plan: text attachments only": "Gói miễn phí: chỉ hỗ trợ tệp văn bản",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Gói miễn phí của bạn có thể đính kèm các tệp văn bản (.md, .txt, .csv, .html, code). Nâng cấp để đính kèm hình ảnh, âm thanh, video, PDF và tài liệu văn phòng.",
@@ -327,6 +319,7 @@ export default {
 	"Most popular": "Phổ biến nhất",
 	"You're on this plan": "Bạn đang sử dụng gói này",
 	Popular: "Phổ biến",
+	Free: "Miễn phí",
 	"2,000 notes · 50 AI searches a day · 1 vault":
 		"2.000 ghi chú · 50 lượt tìm kiếm AI mỗi ngày · 1 kho lưu trữ",
 	"2,000 notes, all searchable": "2.000 ghi chú, tất cả đều có thể tìm kiếm",
@@ -335,11 +328,23 @@ export default {
 	"1 vault": "1 kho lưu trữ",
 	"1 GB attachments": "1 GB tệp đính kèm",
 	"2 devices": "2 thiết bị",
+	"Choose Personal": "Chọn gói Personal",
+	"2 vaults · 3 GB · 400 tool calls a day":
+		"2 kho lưu trữ · 3 GB · 400 lượt sử dụng công cụ mỗi ngày",
+	"5,000 notes": "5.000 ghi chú",
+	"2 vaults": "2 kho lưu trữ",
+	"Unlimited devices": "Số lượng thiết bị không giới hạn",
+	"3 GB attachments": "3 GB tệp đính kèm",
+	"400 tool calls a day": "400 lượt sử dụng công cụ mỗi ngày",
+	"Choose Starter": "Chọn gói Starter",
+	"10 vaults · 10 GB · unlimited AI": "10 kho lưu trữ · 10 GB · AI không giới hạn",
 	"20,000 notes": "20.000 ghi chú",
 	"10 vaults": "10 kho lưu trữ",
-	"Unlimited devices": "Số lượng thiết bị không giới hạn",
 	"10 GB attachments": "10 GB tệp đính kèm",
 	"Unlimited AI searches": "Tìm kiếm AI không giới hạn",
+	"Choose Pro": "Chọn gói Pro",
+	"Unlimited vaults · 50 GB · cross-vault search + API":
+		"Kho lưu trữ không giới hạn · 50 GB · tìm kiếm đa kho lưu trữ + API",
 	"Unlimited vaults": "Số lượng kho lưu trữ không giới hạn",
 	"40,000 notes": "40.000 ghi chú",
 	"50 GB attachments": "50 GB tệp đính kèm",
@@ -380,6 +385,8 @@ export default {
 		'Sử dụng {action} ngay dưới phần "Gói hiện tại" để hủy việc hủy đăng ký.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Bạn đang dùng bản dùng thử miễn phí. Paddle, dịch vụ thanh toán của chúng tôi, không cho phép thay đổi gói trong thời gian dùng thử — bản dùng thử của bạn sẽ kết thúc vào ngày {date}.",
+	Starter: "Starter",
+	Pro: "Pro",
 	"The count starts again at {time}.": "Số lượng bắt đầu lại từ {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Bạn đã đạt giới hạn {cap} ghi chú. Các ghi chú mới sẽ ngừng đồng bộ hóa cho đến khi bạn nâng cấp hoặc xóa một số.",
@@ -1047,8 +1054,6 @@ export default {
 	"Couldn't save your answers, please try again.":
 		"Không thể lưu lại câu trả lời của bạn, vui lòng thử lại.",
 	"Choose your plan": "Chọn gói của bạn",
-	"Paid plans come with a 14-day money-back guarantee.":
-		"Các gói trả phí đều có chính sách hoàn tiền 14 ngày.",
 	"Continue with Free →": "Tiếp tục với gói Miễn phí →",
 	"{summary} · upgrade anytime": "{summary} · nâng cấp bất cứ lúc nào",
 	"Step {step} of {total}": "Bước {step} trong {total}",
