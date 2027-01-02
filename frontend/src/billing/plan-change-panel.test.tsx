@@ -194,6 +194,44 @@ describe("PlanChangePanel", () => {
 		expect(screen.queryByText(/credited \$0\.00/iu)).not.toBeInTheDocument();
 	});
 
+	it("re-prices a target previewed before the last plan change", async () => {
+		const preview = (cents: number) => ({
+			new_total: 7620,
+			immediate_charge_or_credit: cents,
+			next_billed_at: "2027-07-01T00:00:00Z",
+		});
+		let changed = false;
+		post.mockImplementation((url: string, body: { target_price_id: string }) => {
+			if (url.endsWith("/confirm")) {
+				changed = true;
+				return Promise.resolve({});
+			}
+			return Promise.resolve(preview(body.target_price_id === "pri_p_a" && !changed ? 9000 : 8000));
+		});
+		const props = { onClose: vi.fn(), onSwitchToCancel: vi.fn() };
+		const first = render(<PlanChangePanel billing={billing()} {...props} />, { wrapper: Wrapper });
+		const pickPro = (cadence: RegExp) => {
+			fireEvent.click(screen.getByRole("radio", { name: cadence }));
+			const card = screen.getByText("Pro").closest("li")!;
+			fireEvent.click(within(card).getByRole("button", { name: "Select" }));
+		};
+		pickPro(/^annual/iu);
+		await screen.findByText(/charged \$90\.00 today/iu);
+		pickPro(/^monthly/iu);
+		await screen.findByText(/charged \$80\.00 today/iu);
+		fireEvent.click(screen.getByRole("button", { name: /confirm change/iu }));
+		await waitFor(() => expect(props.onClose).toHaveBeenCalled());
+		first.unmount();
+
+		const pro = { status: "active", tier: "pro", current_period_end: "2027-02-01" };
+		render(<PlanChangePanel billing={billing({ tier: "pro", subscription: pro })} {...props} />, {
+			wrapper: Wrapper,
+		});
+		pickPro(/^annual/iu);
+		const line = await screen.findByText(/today\. next bill/iu);
+		expect(line).toHaveTextContent("Charged $80.00 today");
+	});
+
 	it("Cancel button closes without firing a mutation", () => {
 		const onClose = vi.fn();
 		render(<PlanChangePanel billing={billing()} onClose={onClose} onSwitchToCancel={vi.fn()} />, {

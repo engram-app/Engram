@@ -16,6 +16,7 @@ defmodule Engram.Billing do
   alias Engram.Billing.Subscription
   alias Engram.Billing.UserLimitOverride
   alias Engram.Logger.Metadata
+  alias Engram.Paddle.Amount
   alias Engram.Paddle.Client
   alias Engram.Repo
 
@@ -897,16 +898,8 @@ defmodule Engram.Billing do
       not zero_amount?(get_in(txn, ["details", "totals", "grand_total"]))
   end
 
-  # Paddle amounts are strings in the lowest currency unit. Unparseable or
-  # missing counts as zero: never offer an invoice we cannot vouch for.
-  defp zero_amount?(amount) when is_binary(amount) do
-    case Integer.parse(amount) do
-      {n, ""} -> n == 0
-      _ -> true
-    end
-  end
-
-  defp zero_amount?(_), do: true
+  # Unparseable or missing counts as zero: never offer an invoice we cannot vouch for.
+  defp zero_amount?(amount), do: Amount.parse(amount) in [{:ok, 0}, :error]
 
   # Belt to the check above: Paddle answers 404 not_found when it has no
   # invoice anyway. For a transaction we just confirmed is the caller's, that

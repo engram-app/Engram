@@ -18,6 +18,7 @@ defmodule Engram.Billing.Subscriptions do
   alias Engram.Billing
   alias Engram.Billing.Subscription
   alias Engram.Logger.Metadata
+  alias Engram.Paddle.Amount
   alias Engram.Paddle.Client
 
   require Logger
@@ -230,10 +231,14 @@ defmodule Engram.Billing.Subscriptions do
   end
 
   defp plan_change_preview(data) do
-    with %{"next_billed_at" => next_billed_at, "next_transaction" => next}
+    with %{
+           "next_billed_at" => next_billed_at,
+           "next_transaction" => next,
+           "immediate_transaction" => immediate
+         }
          when is_binary(next_billed_at) <- data,
          {:ok, new_total} <- total_cents(next, "grand_total"),
-         {:ok, today} <- due_today(data["immediate_transaction"]) do
+         {:ok, today} <- due_today(immediate) do
       {:ok,
        %{
          immediate_charge_or_credit: today,
@@ -241,12 +246,16 @@ defmodule Engram.Billing.Subscriptions do
          next_billed_at: next_billed_at
        }}
     else
-      _ -> {:error, :paddle_unavailable}
+      # Never log the reply itself: it carries customer data.
+      _ ->
+        Logger.error("paddle_preview_unreadable", Metadata.with_category(:error, :billing))
+        {:error, :paddle_unavailable}
     end
   end
 
   # `grand_total` is what the card pays after any balance is used. A downgrade
   # has a `grand_total` of 0 and puts the difference in `credit_to_balance`.
+  # Paddle sends `null` when nothing is billed now.
   defp due_today(nil), do: {:ok, 0}
 
   defp due_today(transaction) do
@@ -256,15 +265,8 @@ defmodule Engram.Billing.Subscriptions do
     end
   end
 
-  # Paddle sends amounts as strings in the currency's smallest unit.
-  defp total_cents(%{"details" => %{"totals" => %{} = totals}}, key) do
-    with amount when is_binary(amount) <- totals[key],
-         {cents, ""} <- Integer.parse(amount) do
-      {:ok, cents}
-    else
-      _ -> :error
-    end
-  end
+  defp total_cents(%{"details" => %{"totals" => %{} = totals}}, key),
+    do: Amount.parse(totals[key])
 
   defp total_cents(_transaction, _key), do: :error
 

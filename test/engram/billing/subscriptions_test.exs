@@ -128,9 +128,15 @@ defmodule Engram.Billing.SubscriptionsTest do
             paddle_preview(%{}, "762"),
             paddle_preview(ok, nil),
             %{paddle_preview(ok, "762") | "next_billed_at" => nil},
-            %{paddle_preview(ok, "762") | "next_transaction" => nil}
+            %{paddle_preview(ok, "762") | "next_transaction" => nil},
+            Map.delete(paddle_preview(ok, "762"), "immediate_transaction")
           ] do
-        assert {:error, :paddle_unavailable} = preview(data)
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, :paddle_unavailable} = preview(data)
+          end)
+
+        assert log =~ "paddle_preview_unreadable"
       end
     end
 
