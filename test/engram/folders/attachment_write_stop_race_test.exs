@@ -16,14 +16,12 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
   import Engram.Factory
   import Engram.RealConnections
 
-  alias Engram.{Attachments, CheckpointInterleave, Folders, Notes, ServiceConfig, Vaults}
+  alias Engram.{Attachments, CheckpointInterleave, Folders, Notes, Vaults}
 
   setup do
     checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
-
-    ServiceConfig.put_override(:attachment_name_key_ledger, :done)
 
     user =
       insert(:user, id: user_id, email: "att-stop-#{System.unique_integer([:positive])}@t.com")
@@ -53,7 +51,7 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
 
   test "a restore and an upload between the rename's scan and its transaction",
        %{user: u, vault: v, op: op} do
-    assert Attachments.WriteStop.on?()
+    assert Folders.WriteStop.on?()
 
     holder = hold(fn -> Vaults.lock_folder_writes!(v.id) end)
 

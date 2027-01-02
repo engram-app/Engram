@@ -1,7 +1,6 @@
 defmodule Engram.Indexing.NoteCountsMaintenanceTest do
   @moduledoc """
-  Review L5: the chunk counters and the `NoteIndexState` backfill through
-  the maintenance pool, connected as the real `engram_maintenance` role
+  Review L5: the chunk counters through the maintenance pool, connected as the real `engram_maintenance` role
   (no SUPERUSER, no BYPASSRLS: only its `maintenance_all` policies let it
   see any row). A missing grant or policy on `note_index_state` turns
   these red. Fixtures are COMMITTED (the pool is a second connection) and
@@ -12,7 +11,6 @@ defmodule Engram.Indexing.NoteCountsMaintenanceTest do
   import Ecto.Query
 
   alias Ecto.Adapters.SQL.Sandbox
-  alias Engram.DataMigrations.NoteIndexState, as: Ledger
   alias Engram.Indexing.ChunkRows
   alias Engram.Notes
   alias Engram.Notes.{ChunkPoint, NoteIndexState}
@@ -106,14 +104,6 @@ defmodule Engram.Indexing.NoteCountsMaintenanceTest do
     {:ok, _} =
       Maintenance.transaction(fn -> assert ChunkRows.recount!([note.id], Maintenance) == 1 end)
 
-    assert %{points: 3, len_rows: 3, len_sum: 30} = state(note.id)
-  end
-
-  test "the backfill fills and counts through the maintenance pool", %{note: note} do
-    {1, _} = Maintenance.delete_all(from(s in NoteIndexState, where: s.note_id == ^note.id))
-    assert state(note.id) == nil
-
-    assert {:more, rows: _} = Ledger.run_pass()
     assert %{points: 3, len_rows: 3, len_sum: 30} = state(note.id)
   end
 end

@@ -200,12 +200,7 @@ defmodule Engram.Folders.WalkSql do
   @holder_by_id "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_id = ? " <>
                   "AND p.deleted_at IS NULL AND NOT p.is_folder " <> @here
 
-  @holder_by_hmac "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_hmac = ? " <>
-                    "AND p.deleted_at IS NULL AND p.kind = 'note' " <> @here
-
   @by_id name_match.("notes", "AND m.kind = 'note'", @holder_by_id, @named, note_own)
-
-  @by_hmac name_match.("notes", "AND m.kind = 'note'", @holder_by_hmac, @named, note_own)
 
   # Release M: the note at a ROOT path found by name, a note with no stored
   # path key on the vault's root row (`Engram.Folders.Rows.root_id/1`): no
@@ -224,7 +219,6 @@ defmodule Engram.Folders.WalkSql do
   end
 
   @root_by_id root_match.(@holder_by_id)
-  @root_by_hmac root_match.(@holder_by_hmac)
 
   # S6 step 6: an attachment is read at its stored path unless its name key
   # is current (`name_key`, kept by `attachments_set_name_key`: folder
@@ -289,14 +283,11 @@ defmodule Engram.Folders.WalkSql do
 
   @doc """
   The id of the note the path's folder row and name name, or NULL
-  (the name match above): the holder keyed on `path_id` (`note_split` done).
+  (the name match above): the holder keyed on `path_id`.
   Params: vault id x3, the walk's four, casefolded name hash, depth, exact
   name hash, vault id, path id.
   """
   defmacro name_match_by_id, do: @by_id
-
-  @doc "`name_match_by_id/0` with the holder keyed on `path_hmac` (before `note_split`)."
-  defmacro name_match_by_hmac, do: @by_hmac
 
   @doc """
   The id of the note with no stored path key at a ROOT path, found by name
@@ -304,9 +295,6 @@ defmodule Engram.Folders.WalkSql do
   name key, exact name hash, vault id, path id.
   """
   defmacro root_match_by_id, do: @root_by_id
-
-  @doc "`root_match_by_id/0` with the holder keyed on `path_hmac` (before `note_split`)."
-  defmacro root_match_by_hmac, do: @root_by_hmac
 
   # Release O, names-only lookups (`Engram.Notes.Location.names_only?/0`:
   # `notes_name_live` valid, so at most one live note per folder row and
@@ -344,7 +332,8 @@ defmodule Engram.Folders.WalkSql do
   defmacro note_by_name, do: @note_by_name
 
   @doc """
-  `name_match_by_hmac/0` for an attachment (S6 step 6), same params: the
+  `name_match_by_id/0` for an attachment (S6 step 6), same params but the
+  holder's path hash in place of the path id: the
   live attachment a path's folder row and name name, or NULL.
   """
   defmacro attachment_name_match, do: @att_by_hmac

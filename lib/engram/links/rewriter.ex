@@ -531,8 +531,7 @@ defmodule Engram.Links.Rewriter do
   end
 
   defp tombstones_query(user, vault, :note, hmacs) do
-    ids? = Keys.ids?()
-    path_col = Keys.col(:path, ids?)
+    path_col = Keys.col(:path)
 
     from(n in Note,
       where:
@@ -540,7 +539,7 @@ defmodule Engram.Links.Rewriter do
           not is_nil(n.deleted_at),
       # notes_path_tomb (vault_id, path_id, seq): a backward probe per path,
       # newest row only (DISTINCT ON the path key, seq descending).
-      where: ^Keys.in_any(:path, hmacs, ids?),
+      where: ^Keys.in_any(:path, hmacs),
       distinct: [asc: field(n, ^path_col)],
       order_by: [desc: n.seq],
       # The path only: never the body.

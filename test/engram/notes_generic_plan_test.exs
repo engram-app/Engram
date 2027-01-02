@@ -22,18 +22,12 @@ defmodule Engram.NotesGenericPlanTest do
   # until the sandbox rolls back.
   use Engram.DataCase, async: false
 
-  alias Engram.DataMigrations
   alias Engram.Links
   alias Engram.Notes
   alias Engram.QueryPlan
   alias Engram.Repo
 
   setup do
-    on_exit(fn ->
-      Engram.Cache.clear_local(:note_split)
-      DataMigrations.reset_cache()
-    end)
-
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
@@ -49,10 +43,6 @@ defmodule Engram.NotesGenericPlanTest do
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")
     Repo.query!("ANALYZE notes")
-
-    :ok = DataMigrations.mark_done("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-    assert Notes.Keys.ids?()
 
     %{user: user, vault: vault}
   end

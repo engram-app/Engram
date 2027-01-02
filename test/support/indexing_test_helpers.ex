@@ -53,6 +53,9 @@ defmodule Engram.IndexingTestHelpers do
               size
             ]
           )
+
+          # As every chunk writer does, in the same transaction.
+          _ = Engram.Indexing.ChunkRows.recount!([filler.id])
         end)
     end
 

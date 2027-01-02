@@ -94,6 +94,8 @@ defmodule Engram.SearchTenantIdfTest do
       end
 
     Repo.insert_all(ChunkPoint, rows)
+    # As every chunk writer does.
+    _ = Engram.Indexing.ChunkRows.recount!([note.id])
   end
 
   describe "tenant_idf?/1" do

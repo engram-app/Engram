@@ -223,17 +223,6 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
       assert [%{source_path: "S/s.md"}] = Engram.Links.backlinks_for_note(u, n.id)
     end
 
-    # Prod's id form (`note_split` done): the stale part returns it (its
-    # NULL `link_keys_v` reads stale); no keyless part is sent.
-    test "with the id keys, a link still resolves to it", %{user: u, vault: v, note: n} do
-      :ok = Engram.DataMigrations.mark_done("note_split", 1)
-      Engram.Cache.clear_local(:note_split)
-      on_exit(fn -> Engram.Cache.clear_local(:note_split) end)
-      assert Notes.Keys.ids?()
-      assert {:note, id} = Engram.Links.resolve_target(u, v, "x", "wikilink")
-      assert id == n.id
-    end
-
     test "a keyless source shows its derived path in backlinks", %{user: u, vault: v, source: s} do
       {:ok, target} =
         Notes.upsert_note(u, v, %{"path" => "x2.md", "content" => "t"}, actor: "api")

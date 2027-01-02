@@ -94,21 +94,17 @@ defmodule Engram.RawSqlTenantTableLintTest do
     # inside commit_index's `Repo.with_tenant/2` transaction, so RLS tenant
     # context is active; its own file so indexing.ex needs no exemption.
     "engram/indexing/chunk_rows.ex",
-    # DataMigrations.NoteIndexState: the backfill calls the trigger's SQL
-    # function with a whole `notes` row (`note_index_state_sync(n, false)`),
-    # which Ecto cannot pass. Per tenant inside `Repo.with_tenant/2`, or on
-    # `Repo.maintenance()` (maintenance_all), never cross-tenant on the app
-    # pool, the same discovery NoteSplit uses.
-    "engram/data_migrations/note_index_state.ex",
+    # Bookkeeping.Canary: compares a sample's chunk counters with its rows in
+    # one statement (`ROW(...) IS DISTINCT FROM (SELECT ROW(...))`, which Ecto
+    # cannot build). Ids only from its own sample, on the maintenance pool or
+    # per user inside `Repo.with_tenant/2`.
+    "engram/bookkeeping/canary.ex",
     # Notes.IndexState: the dual write. A data-modifying CTE over the notes
     # UPDATE Ecto generated (`Repo.to_sql`) that calls the same trigger SQL
     # function with the RETURNING row, in the caller's `Repo.with_tenant/2`
     # transaction, so RLS applies. Ecto cannot pass a whole row to a function.
     "engram/notes/index_state.ex",
-    # NoteSizes: the same shape, an id-window UPDATE of note_index_state from notes,
-    # run on the fleet pool or inside a tenant by IdWindows.
-    "engram/data_migrations/note_sizes.ex",
-    # EffectiveDates: the same id-window shape, a locked SELECT of notes and
+    # EffectiveDates: id windows (IdWindows), a locked SELECT of notes and
     # their note_attrs dates and an `unnest` batch UPDATE of notes.eff_*, run
     # on the fleet pool or inside a tenant by IdWindows.
     "engram/data_migrations/effective_dates.ex",

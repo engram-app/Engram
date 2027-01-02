@@ -7,7 +7,7 @@ defmodule Engram.DataMigrations.FolderTable do
   users with drift through partial indexes and runs `run_pass/1` for them.
 
   Per user, through the maintenance pool where one is configured (SaaS) and
-  per tenant otherwise, like `NoteSplit` (`TenantScan`):
+  per tenant otherwise (`TenantScan`):
 
     1. `kind = 'folder'` marker rows become `explicit` folders that KEEP the
        marker's UUID, so web and plugin ids stay stable.

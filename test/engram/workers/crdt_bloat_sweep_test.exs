@@ -246,36 +246,6 @@ defmodule Engram.Workers.CrdtBloatSweepTest do
     assert m.content_bytes_total == stored_content_bytes(user)
   end
 
-  # R8 read switch: before `NoteSizes` is done the sweep aggregates every
-  # note itself, and the body it sizes is the `note_bodies` one. A note whose
-  # `notes` ciphertext no longer holds the body (the shape the R8 contract
-  # release leaves) still counts its stored bytes and its state.
-  test "the wide path sizes bodies from note_bodies, not the notes copy", ctx do
-    %{user: user, vault: vault} = ctx
-    refute Engram.DataMigrations.NoteSizes.done?()
-
-    note = seeded_note(user, vault, "a.md", noisy(150))
-    id = Ecto.UUID.dump!(note.id)
-
-    %{rows: [[content_ct, crdt_ct]]} =
-      Repo.query!(
-        "SELECT octet_length(content_ct), octet_length(crdt_ct) FROM note_bodies WHERE note_id = $1",
-        [id]
-      )
-
-    attach()
-    assert :ok = perform_job(CrdtBloatSweep, %{})
-    assert_receive {:sweep, m, _meta}
-
-    # The merged body is `nonce field (13) || ciphertext`; the sweep reports
-    # ciphertext minus the tag.
-    stored = fn merged -> merged - 13 - Envelope.tag_bytes() end
-    assert m.notes == 1
-    assert m.notes_with_state == 1
-    assert m.content_bytes_total == stored.(content_ct)
-    assert m.state_bytes_total == stored.(crdt_ct)
-  end
-
   # The guard used to live in `perform/1`, which left the hand-invocation route
   # the @doc advertises bypassing it entirely. On a SaaS node with RLS enforced
   # and no maintenance pool that writes notes=0/ratio=0 into gauges that never
@@ -307,12 +277,16 @@ defmodule Engram.Workers.CrdtBloatSweepTest do
     # The app's writers keep `note_bodies` in step (`NoteBody.sync!/3`).
   end
 
+  # A save as the sweep sees it: the version moves and the note takes the
+  # vault's next seq, which the change feed walks (every writer takes one).
   defp bump_version!(user, note, by) do
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
+        seq = Engram.Vaults.next_seq!(note.vault_id)
+
         Repo.update_all(from(n in Note, where: n.id == ^note.id),
           inc: [version: by],
-          set: [updated_at: NaiveDateTime.utc_now()]
+          set: [seq: seq, updated_at: NaiveDateTime.utc_now()]
         )
       end)
   end
@@ -381,6 +355,12 @@ defmodule Engram.Workers.CrdtBloatSweepTest do
       assert Map.fetch!(first, :save_rate_max_per_hour) == nil
       assert Map.fetch!(first, :notes_save_rate_over_threshold) == nil
 
+      # The first run started the change feed; this one records the versions
+      # of the notes written since.
+      for n <- [looping, steady], do: bump_version!(user, n, 1)
+      assert :ok = perform_job(CrdtBloatSweep, %{})
+      assert_receive {:sweep, _, _}
+
       bump_version!(user, looping, 200)
       bump_version!(user, steady, 50)
 
@@ -406,6 +386,9 @@ defmodule Engram.Workers.CrdtBloatSweepTest do
 
       steady = seeded_note(user, vault, "steady.md", noisy(150))
 
+      # Starts the change feed, then records the versions written since.
+      assert :ok = perform_job(CrdtBloatSweep, %{})
+      for n <- [steady | loopers], do: bump_version!(user, n, 1)
       assert :ok = perform_job(CrdtBloatSweep, %{})
 
       # The first looper is the fastest, so it is the one the cap keeps.

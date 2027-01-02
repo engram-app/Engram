@@ -217,17 +217,32 @@ defmodule Engram.Folders.WireTest do
       assert seq == Engram.Vaults.current_seq(user.id, vault.id)
     end
 
-    # S5 (write stop on) writes no note row, so it broadcasts no note: the
-    # plugin follows the folder event. Attachments still move row by row.
-    test "an uncascaded rename leads with folder_changed and sends no note",
+    # S5 (write stop on) writes no note or attachment row, so it broadcasts
+    # neither: the plugin follows the folder event.
+    test "an uncascaded rename sends folder_changed, no note and no attachment",
          %{user: user, vault: vault} do
       assert Engram.Folders.WriteStop.on?()
       put_note_and_att!(user, vault, "A")
 
       assert {:ok, %{attachments: 1}} = Folders.rename(user, vault, "A", "B/A")
-      events = broadcasts()
 
-      assert [{"folder_changed", _} | rest] = events
+      assert [{"folder_changed", _} | rest] = broadcasts()
+      refute Enum.any?(rest, &(note?(&1) or att?(&1)))
+    end
+
+    # An attachment with no name key cannot be found by name, so it moves row
+    # by row and says so.
+    test "a rename that moves attachment rows leads with folder_changed",
+         %{user: user, vault: vault} do
+      put_note_and_att!(user, vault, "A")
+
+      Repo.query!("UPDATE attachments SET folder_ref_stamp = NULL WHERE vault_id = $1", [
+        Ecto.UUID.dump!(vault.id)
+      ])
+
+      assert {:ok, %{attachments: 1}} = Folders.rename(user, vault, "A", "B/A")
+
+      assert [{"folder_changed", _} | rest] = broadcasts()
       assert Enum.any?(rest, &att?/1)
       refute Enum.any?(rest, &note?/1)
     end

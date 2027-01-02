@@ -95,6 +95,9 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
       [Enum.map(ids, &Ecto.UUID.dump!/1), Ecto.UUID.dump!(user.id), @rows]
     )
 
+    # As every chunk writer does.
+    _ = Engram.Indexing.ChunkRows.recount!(ids)
+
     user
   end
 

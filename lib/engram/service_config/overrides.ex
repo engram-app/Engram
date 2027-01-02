@@ -9,11 +9,12 @@ defmodule Engram.ServiceConfig.Overrides do
   row, so there is no split brain between old and new tasks. The keys left
   are the rebuild switch (`index_rebuild`, a flag key) and the v5 step not
   taken yet (`tenant_idf`), plus the data migrations' kill switches
-  (`file_times_backfill`, `attachment_name_key`): every data migration
+  (`note_name_key`, `name_terms_backfill`): every data migration
   added since 2026-11-06 has one (`docs/context/data-migrations-ledger.md`).
   Retired ledgers' keys are gone (`note_body_columns_null*`, and in release J
   `note_folder_hash_null*`, `explicit_folder_reconcile`,
-  `folder_marker_delete*`, and the marker stop's `folder_marker_stop`): a row
+  `folder_marker_delete*`, and the marker stop's `folder_marker_stop`;
+  `attachment_name_key*` and `attachment_write_stop`): a row
   left under one is ignored with the warning below.
 
   ## Reads
@@ -252,9 +253,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # `Engram.Workers.OrphanSweep.enabled?/0`, default on: off, the daily
     # sweep returns before any pass (no Qdrant, S3 or DB deletes).
     orphan_sweep: :boolean,
-    # S6 step 6: the attachment name key fill ledger, kill switch and pace.
-    attachment_name_key: :boolean,
-    attachment_name_key_max_fixed: {:integer, 1..1_000_000},
     # The note name key fill ledger (`DataMigrations.NoteNameKey`), kill
     # switch and pace. Names-only reads wait on it (`Location.names_only?/0`).
     note_name_key: :boolean,
@@ -265,8 +263,6 @@ defmodule Engram.ServiceConfig.Overrides do
     note_path_blank_max_fixed: {:integer, 1..1_000_000},
     # S6 step 1b: the root folder reference fill (`DataMigrations.RootRefs`).
     root_refs: :boolean,
-    # S6 step 6 phase 2: folder renames leave attachments in place (kill switch).
-    attachment_write_stop: :boolean,
     # SaaS only (`Engram.Logs`): true, `POST /api/logs` writes no `client_logs`
     # rows; lines still ship to Loki. Default off. CI and self-host always
     # write, whatever this says.
@@ -494,7 +490,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
-    attachment_name_key: :db_fallback,
     attachment_reseal: :db_fallback,
     attachment_reseal_scope: :db_fallback,
     attachment_reseal_per_s: :db_fallback,

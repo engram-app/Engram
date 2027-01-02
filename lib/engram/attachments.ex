@@ -2470,7 +2470,7 @@ defmodule Engram.Attachments do
   @doc """
   `folder_rename_pairs/4` plus whether every attachment under the folder is
   keyed (`name_key` set), so a rename may leave them in place
-  (`Engram.Attachments.WriteStop`).
+  (`Engram.Folders.rename/5`).
   """
   @spec folder_rename_plan(map(), map(), String.t(), String.t()) ::
           {:ok, [{String.t(), String.t()}], boolean()} | {:error, term()}

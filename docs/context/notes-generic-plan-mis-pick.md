@@ -69,7 +69,7 @@ Result: it went generic after 5 calls (`pg_prepared_statements.generic_plans
 | attachments pathed | `attachments_user_live_size` (user_id, vault_id) | `attachments_user_id_vault_id_path_ci_hmac_index` |
 | attachments shortest x2 | `attachments_user_live_size` | `attachments_user_id_vault_id_basename_hmac_path_length_index` |
 
-HMAC mode (before the `note_split` ledger is done): all four notes scans on
+HMAC mode (before the `note_split` ledger was done; removed in Engram#3055): all four notes scans on
 `notes_user_vault_live`. That is a whole-vault walk per call on a hub vault,
 the 11-02 mis-pick again. So `:named` was dropped, and the union stays
 unnamed. `test/engram/links/target_candidates_plan_test.exs` guards that it

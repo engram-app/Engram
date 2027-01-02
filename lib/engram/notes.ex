@@ -922,12 +922,10 @@ defmodule Engram.Notes do
   end
 
   defp folder_markers_by_hmac_query(user, vault, hmacs) do
-    ids? = Keys.ids?()
-
     from(n in scoped(user, vault),
       where: n.kind == "folder",
-      where: ^Keys.in_any(:folder, hmacs, ids?),
-      where: ^Keys.kind_match(:folder, ids?)
+      where: ^Keys.in_any(:folder, hmacs),
+      where: ^Keys.kind_match(:folder)
     )
   end
 
@@ -979,14 +977,12 @@ defmodule Engram.Notes do
   # only, and a rename onto a deleted name moves the old marker in beside the
   # name's tombstone), so take the live row, else the newest tombstone (#2121).
   defp find_folder_marker(user, vault, folder_hmac) do
-    ids? = Keys.ids?()
-
     row =
       Repo.one(
         from(n in scoped(user, vault),
           where: n.kind == "folder",
-          where: ^Keys.eq(:folder, folder_hmac, ids?),
-          where: ^Keys.kind_match(:folder, ids?),
+          where: ^Keys.eq(:folder, folder_hmac),
+          where: ^Keys.kind_match(:folder),
           order_by: [desc_nulls_first: n.deleted_at],
           limit: 1
         )
@@ -1962,7 +1958,7 @@ defmodule Engram.Notes do
   @doc false
   # S5 (O(1) folder rename plan, Engram#2523): a live note under a folder
   # moved without a cascade keeps its OLD stored path, so it still holds
-  # that path's unique key (`notes_path_live`) though `Location.at_any/7` no
+  # that path's unique key (`notes_path_live`) though `Location.at_any/6` no
   # longer finds it there. A write that wants `path` frees it first: the
   # holder's stored path columns are rewritten to the path it is shown at
   # (`Location.paths/2`). One row, no seq: what every reader shows does not
@@ -1980,7 +1976,7 @@ defmodule Engram.Notes do
       Repo.one(
         from(n in scoped_live(user, %{id: vault_id}),
           where: n.kind == "note",
-          where: ^Keys.eq(:path, Crypto.hmac_field(fk, path), Keys.ids?()),
+          where: ^Keys.eq(:path, Crypto.hmac_field(fk, path)),
           # Only in a vault holding a folder moved without a cascade: one
           # statement, no row read anywhere else.
           where: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID)),
@@ -2931,14 +2927,12 @@ defmodule Engram.Notes do
   defp moved_or_keyed(user, vault, path, id) do
     case Crypto.dek_filter_key(user) do
       {:ok, fk} ->
-        ids? = Keys.ids?()
-
         # `notes_path_live` is partial on `NOT is_folder`, which
-        # `live_notes/3` adds when `ids?` (with `kind = 'note'`); without it
-        # the probe reads the vault's notes instead.
+        # `live_notes/2` adds (with `kind = 'note'`); without it the probe
+        # reads the vault's notes instead.
         keyed =
-          from(n in live_notes(user, vault, ids?),
-            where: ^Keys.eq(:path, Crypto.hmac_field(fk, path), ids?),
+          from(n in live_notes(user, vault),
+            where: ^Keys.eq(:path, Crypto.hmac_field(fk, path)),
             where: n.id != type(^id, Ecto.UUID),
             select: 1
           )
@@ -6011,10 +6005,9 @@ defmodule Engram.Notes do
   # it, the probe runs here, in the caller's tenant transaction.
   defp note_by_path_query(user, vault, path, fields \\ :all, opts \\ []) do
     with {:ok, filter_key} <- filter_key(user, opts) do
-      ids? = Keys.ids?()
       named? = named?(user, vault, opts)
 
-      query = live_at(user, vault, filter_key, [path], ids?, named?)
+      query = live_at(user, vault, filter_key, [path], named?)
 
       {:ok,
        case fields do
@@ -6027,16 +6020,16 @@ defmodule Engram.Notes do
 
   # The live notes at any of `paths` (a few): one by-path lookup's rows.
   #
-  # Names only, `at_any/7` is `n.id == (the id under the name key)`: a lookup by
+  # Names only, `at_any/6` is `n.id == (the id under the name key)`: a lookup by
   # id, so the tenant is a check (`scoped_live_id/3` has the why). Release N's
   # `path_id` lookup needs it as an index condition: only checked, it reads
   # every tenant's notes. So the scope and the filter share one read.
-  defp live_at(user, vault, filter_key, paths, ids?, named?) do
+  defp live_at(user, vault, filter_key, paths, named?) do
     by_name? = Location.names_only?()
     scope = if by_name?, do: scoped_checked(user, vault), else: scoped(user, vault)
 
-    from(n in only_live_notes(scope, ids?),
-      where: ^Location.at_any(user, filter_key, vault_id(vault), paths, ids?, named?, by_name?)
+    from(n in only_live_notes(scope),
+      where: ^Location.at_any(user, filter_key, vault_id(vault), paths, named?, by_name?)
     )
   end
 
@@ -6064,12 +6057,12 @@ defmodule Engram.Notes do
   defp vault_id(%{id: id}), do: id
   defp vault_id(id), do: id
 
-  defp live_notes(user, vault, ids?), do: only_live_notes(scoped(user, vault), ids?)
+  defp live_notes(user, vault), do: only_live_notes(scoped(user, vault))
 
-  defp only_live_notes(scope, ids?) do
+  defp only_live_notes(scope) do
     from(n in scope,
       where: is_nil(n.deleted_at) and n.kind == "note",
-      where: ^Keys.kind_match(:note, ids?)
+      where: ^Keys.kind_match(:note)
     )
   end
 
@@ -6118,7 +6111,6 @@ defmodule Engram.Notes do
       {:ok, filter_key} ->
         by_hmac = Map.new(paths, fn path -> {Crypto.hmac_field(filter_key, path), path} end)
         hmacs = Map.keys(by_hmac)
-        ids? = Keys.ids?()
         vid = vault_id(vault)
 
         probe =
@@ -6131,8 +6123,8 @@ defmodule Engram.Notes do
           )
 
         query =
-          from(n in live_notes(user, vault, ids?),
-            where: ^Keys.in_any(:path, hmacs, ids?),
+          from(n in live_notes(user, vault),
+            where: ^Keys.in_any(:path, hmacs),
             # A stale key (its own chain moved) holds nothing; the moved
             # probe is an InitPlan, so a vault with no moved folder walks no
             # chain.
@@ -6164,7 +6156,7 @@ defmodule Engram.Notes do
     end
   end
 
-  # `note_ids_at/3` through the row checks' own lookup (`Location.at_any/7`,
+  # `note_ids_at/3` through the row checks' own lookup (`Location.at_any/6`,
   # what `note_by_path_query/4` reads), for the claim checks that guard one
   # rename or relocate: a claim decided on a different lookup than the row
   # check after it strands a durable Identity claim (#2523 review M5). A few
@@ -6174,7 +6166,6 @@ defmodule Engram.Notes do
   defp located_ids_at(user, vault, paths) do
     case Crypto.dek_filter_key(user) do
       {:ok, filter_key} ->
-        ids? = Keys.ids?()
         hmacs = Enum.map(paths, &Crypto.hmac_field(filter_key, &1))
 
         {named?, rows} =
@@ -6183,7 +6174,7 @@ defmodule Engram.Notes do
 
             {named?,
              Repo.all(
-               from(n in live_at(user, vault, filter_key, paths, ids?, named?),
+               from(n in live_at(user, vault, filter_key, paths, named?),
                  select: map(n, ^@located_fields)
                )
              )}
@@ -6269,14 +6260,13 @@ defmodule Engram.Notes do
       |> Map.new(fn p -> {Crypto.hmac_field(filter_key, p), p} end)
 
     hmacs = Map.keys(hmac_to_path)
-    ids? = Keys.ids?()
 
     query =
       from(n in Note,
         # `kind` for the partial path index; see live_notes/2.
         where: n.user_id == ^user.id and is_nil(n.deleted_at) and n.kind == "note",
-        where: ^Keys.in_any(:path, hmacs, ids?),
-        where: ^Keys.kind_match(:note, ids?),
+        where: ^Keys.in_any(:path, hmacs),
+        where: ^Keys.kind_match(:note),
         select: {n.path_hmac, n.id}
       )
 
@@ -8398,11 +8388,10 @@ defmodule Engram.Notes do
 
   defp notes_within(user, vault, paths, filter_key, max_bytes) do
     hmacs = Enum.map(paths, &Crypto.hmac_field(filter_key, &1))
-    ids? = Keys.ids?()
     named? = Location.named?(user.id, vault_id(vault))
-    at = &Location.at_any(user, filter_key, vault_id(vault), &1, ids?, named?)
+    at = &Location.at_any(user, filter_key, vault_id(vault), &1, named?)
 
-    base = from(n in live_notes(user, vault, ids?), where: ^at.(paths))
+    base = from(n in live_notes(user, vault), where: ^at.(paths))
 
     ord =
       dynamic(
@@ -8436,7 +8425,6 @@ defmodule Engram.Notes do
     {{held, named}, over} =
       if total > length(notes) do
         ctx = %{
-          ids?: ids?,
           at: at,
           key: &path_key_of(user, filter_key, &1, asked),
           read: Enum.map(notes, & &1.id)
@@ -8529,7 +8517,7 @@ defmodule Engram.Notes do
   # read; the rest are over budget. Returns `{held, named}` with the read
   # notes merged in, and the over-budget HMACs.
   defp past_the_cut(user, vault, pairs, {held, named}, spent, max_bytes, ctx) do
-    %{ids?: ids?, at: at, key: key, read: read_ids} = ctx
+    %{at: at, key: key, read: read_ids} = ctx
 
     unread_pairs =
       for {_path, hmac} = p <- pairs, not is_map_key(held, hmac), uniq: true, do: p
@@ -8537,7 +8525,7 @@ defmodule Engram.Notes do
     unread = Enum.map(unread_pairs, &elem(&1, 1))
 
     sizes =
-      from(n in live_notes(user, vault, ids?),
+      from(n in live_notes(user, vault),
         where: ^at.(Enum.map(unread_pairs, &elem(&1, 0))),
         where: n.id not in ^read_ids
       )
@@ -8569,7 +8557,7 @@ defmodule Engram.Notes do
       else
         {:ok, notes} =
           Repo.with_tenant(user.id, fn ->
-            from(n in live_notes(user, vault, ids?), where: n.id in ^pick)
+            from(n in live_notes(user, vault), where: n.id in ^pick)
             |> NoteBody.select_map(note_fields_without_crdt(), batch_tail_columns())
             |> Repo.all()
           end)

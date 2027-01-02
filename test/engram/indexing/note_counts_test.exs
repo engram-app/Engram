@@ -3,8 +3,7 @@ defmodule Engram.Indexing.NoteCountsTest do
   Per-note chunk counters on `note_index_state` (`points`, `len_rows`,
   `len_sum`) replace `count(*)` / `avg` over chunks for the point count and
   BM25 `avgdl`. Written by every chunk writer of this release in its own
-  transaction under the note's lock; backfilled and healed by the
-  `NoteIndexState` ledger. The counters must equal the chunks, checked in
+  transaction under the note's lock. The counters must equal the chunks, checked in
   ONE statement, after every kind of write.
   """
   use Engram.DataCase, async: false
@@ -12,9 +11,6 @@ defmodule Engram.Indexing.NoteCountsTest do
   import Ecto.Query
   import Mox
 
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.Entry
-  alias Engram.DataMigrations.NoteIndexState, as: Ledger
   alias Engram.Indexing
   alias Engram.KeywordIndex.Stats
   alias Engram.Notes
@@ -38,9 +34,7 @@ defmodule Engram.Indexing.NoteCountsTest do
       {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)}
     end)
 
-    DataMigrations.reset_cache()
     Engram.Cache.clear_local(:avgdl)
-    on_exit(&DataMigrations.reset_cache/0)
     user = insert(:user)
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
     %{user: user, vault: insert(:vault, user: user)}
@@ -72,15 +66,6 @@ defmodule Engram.Indexing.NoteCountsTest do
       """)
 
     n
-  end
-
-  defp counted! do
-    Repo.insert!(
-      %Entry{name: Ledger.name(), version: Ledger.version(), completed_at: DateTime.utc_now()},
-      skip_tenant_check: true
-    )
-
-    DataMigrations.reset_cache()
   end
 
   defp chunks(user_id),
@@ -163,30 +148,7 @@ defmodule Engram.Indexing.NoteCountsTest do
     assert drifted() == 0
   end
 
-  # Old-release writers (a rolling deploy, a rollback) do not count: the
-  # ledger finds the drift and heals it, so the one-statement check fails
-  # until it does.
-  # Every chunk write is counted by the chunks trigger (migration
-  # 20261028000000), so drift now only comes from outside it: a hand edit,
-  # or a note counted before the trigger existed.
-  test "the ledger heals counters a non-counting writer left behind", ctx do
-    a = index!(ctx.user, ctx.vault, "A.md", content(5, "alpha"))
-    b = index!(ctx.user, ctx.vault, "B.md", content(3, "bravo"))
-
-    for {note, points} <- [{a, 2}, {b, 999}] do
-      Repo.query!("UPDATE note_index_state SET points = $2 WHERE note_id = $1", [
-        Ecto.UUID.dump!(note.id),
-        points
-      ])
-    end
-
-    assert drifted() == 2
-    assert {:more, rows: 2} = Ledger.run_pass()
-    assert drifted() == 0
-    assert :done = Ledger.run_pass()
-  end
-
-  test "readers sum the counters once counted, and scan before", ctx do
+  test "readers sum the counters", ctx do
     a = index!(ctx.user, ctx.vault, "A.md", content(4, "alpha"))
     real = chunks(ctx.user.id)
     assert Indexing.point_count(ctx.user.id) == real
@@ -199,11 +161,6 @@ defmodule Engram.Indexing.NoteCountsTest do
       ]
     )
 
-    refute Ledger.counted?()
-    assert Indexing.point_count(ctx.user.id) == real
-
-    counted!()
-    assert Ledger.counted?()
     assert Indexing.point_count(ctx.user.id) == real + 100
     # The budget sweep's cross-tenant form of the same query.
     assert {ctx.user.id, real + 100} in Repo.all(Indexing.points_by_user(),

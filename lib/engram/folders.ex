@@ -39,7 +39,6 @@ defmodule Engram.Folders do
   """
 
   alias Engram.Attachments
-  alias Engram.Attachments.WriteStop, as: AttachmentWriteStop
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
@@ -384,14 +383,16 @@ defmodule Engram.Folders do
         Notes.claim_folder_rename(user, vault, old_folder, new_folder, precheck)
       end
 
-      # S6 step 6: attachments stay put too, when every one can be found by
-      # name (`Attachments.WriteStop`).
-      att_stop? = att_keyed? and AttachmentWriteStop.on?()
-
       # Read before any claim or transaction (a ledger read, never to be held
       # under the folder-write lock). Only a move that writes one folder row
       # asks.
       ready? = WriteStop.on?()
+
+      # S6 step 6: attachments stay put too, when every one can be found by
+      # name: one with no `name_key` (the trigger keys it only while its name
+      # and folder reference are current) is read at its stored path, which
+      # the move would orphan. So one such row cascades them all.
+      att_stop? = att_keyed? and ready?
 
       Process.delete(@op_key)
 
@@ -508,7 +509,7 @@ defmodule Engram.Folders do
     end
   end
 
-  # S6 step 6 (`Attachments.WriteStop`): when the notes leg moved only the
+  # S6 step 6: when the notes leg moved only the
   # folder row, the attachments under it stay where they are too, and
   # readers show them under the moved folder by name; the count is the
   # attachments the move carried, none written. Else they move by path.

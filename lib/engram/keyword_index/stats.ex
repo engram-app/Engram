@@ -2,9 +2,8 @@ defmodule Engram.KeywordIndex.Stats do
   @moduledoc """
   Per-vault `avgdl` (average chunk token length) for BM25 length normalization
   (#595). The SUM of the vault's per-note counters on `note_index_state`
-  (`len_sum` / `len_rows`, one index range on `note_index_state_vault`)
-  once every note is counted (`DataMigrations.NoteIndexState.counted?/0`), else the `avg`
-  over its `chunks`. Used at index time only: a note's stored
+  (`len_sum` / `len_rows`, one index range on `note_index_state_vault`).
+  Used at index time only: a note's stored
   sparse weights re-normalize to a drifted avgdl on that note's next re-encode,
   and nothing re-normalizes the rest.
 
@@ -18,7 +17,6 @@ defmodule Engram.KeywordIndex.Stats do
   import Ecto.Query
 
   alias Engram.Cache
-  alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Notes.NoteIndexState
   alias Engram.Repo
 
@@ -30,7 +28,7 @@ defmodule Engram.KeywordIndex.Stats do
   indexing O(N^2) in DB row visits. Staleness inside the cache TTL is
   harmless. Cached in `Engram.Cache` as `:avgdl` (10 min TTL, per node).
 
-  Takes `user_id` as well as `vault_id` because the underlying `chunks` read
+  Takes `user_id` as well as `vault_id` because the underlying `note_index_state` read
   has to run inside `Repo.with_tenant/2`, and nothing in this module can derive
   the owner: the `vaults` lookup that would supply it is under the same policy.
   """
@@ -40,8 +38,8 @@ defmodule Engram.KeywordIndex.Stats do
   end
 
   # Scoped HERE rather than around `avgdl/2` so a cache hit still costs no
-  # transaction — this runs only on a miss. `chunks` carries FORCE ROW LEVEL
-  # SECURITY, and unscoped the aggregate came back nil, so every vault fell
+  # transaction: this runs only on a miss. The table carries FORCE ROW
+  # LEVEL SECURITY, and unscoped the aggregate came back nil, so every vault fell
   # through to `@default_avgdl` and every BM25 weight in it was
   # length-normalized against a bootstrap constant instead of the vault's real
   # average. Nothing raised and nothing logged; the ranking just got quietly
@@ -50,21 +48,11 @@ defmodule Engram.KeywordIndex.Stats do
   # writes"), which is what left this read unscoped.
   defp compute_avgdl(user_id, vault_id) do
     Repo.with_tenant!(user_id, fn ->
-      if Engram.DataMigrations.NoteIndexState.counted?() do
-        from(s in NoteIndexState,
-          where: s.vault_id == ^vault_id and coalesce(s.note_live, true),
-          select: fragment("sum(?)::float8 / nullif(sum(?), 0)", s.len_sum, s.len_rows)
-        )
-        |> Repo.one()
-      else
-        # No `vault_id` on `chunk_points`: the vault's notes reach it.
-        ChunkPoint
-        |> join(:inner, [p], n in Note, on: n.id == p.note_id)
-        |> where([p, n], n.vault_id == ^vault_id and is_nil(n.deleted_at))
-        |> where([p], not is_nil(p.token_count))
-        |> select([p], avg(p.token_count))
-        |> Repo.one()
-      end
+      from(s in NoteIndexState,
+        where: s.vault_id == ^vault_id and coalesce(s.note_live, true),
+        select: fragment("sum(?)::float8 / nullif(sum(?), 0)", s.len_sum, s.len_rows)
+      )
+      |> Repo.one()
     end)
     |> case do
       nil -> @default_avgdl

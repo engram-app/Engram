@@ -1,6 +1,6 @@
 defmodule Engram.Notes.LocationNameLookupPlanTest do
   # Release O looks every live note up by its folder row and name alone once
-  # names are the only address (`Engram.Notes.Location.at_any/7`,
+  # names are the only address (`Engram.Notes.Location.at_any/6`,
   # `names_only?/0`): release P drops the stored path
   # keys' `notes_path_live`. The folder part resolves first in its own
   # small statement (`Rows.ids_by_path/3`, covered by `ChainReadsTest` and

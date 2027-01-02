@@ -5,8 +5,8 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
   body row). The upgrade's migrations run before boot, and migration
   20261107120000 gives every note its body row, byte for byte what the app
   writes, so every note reads before any data migration runs. Then writes
-  land before the ledgers reach them; run every registered data migration
-  until NoteSplit is done: every note reads its latest content throughout
+  land before the data migrations reach them; run every registered one:
+  every note reads its latest content throughout
   and keeps its body row (what R8(e) checks before it drops the two `notes`
   ciphertext columns; the copies left there are dead since R8(d) retired
   the null batch).
@@ -16,8 +16,6 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
   setup {Engram.Fixtures, :mid_upgrade_shape}
 
   alias Engram.Backfill.IdWindows
-  alias Engram.DataMigrations
-  alias Engram.DataMigrations.NoteSplit
   alias Engram.Notes
   alias Engram.Notes.CrdtCheckpoint
   alias Engram.Workers.DataMigrationsRunner
@@ -88,8 +86,6 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
     :ok
   end
 
-  defp split_done?, do: DataMigrations.done?(NoteSplit.name(), NoteSplit.version())
-
   test "pre-split notes plus release-B writes: every ledger closes, reads stay right, every note keeps its body",
        %{user: u, vault: v} do
     edited = write!(u, v, "edited.md", "old text")
@@ -118,12 +114,7 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
     assert read!(u, v, "edited.md") == "new text"
     _ = edited
 
-    Enum.reduce_while(1..8, nil, fn _, _ ->
-      run_all()
-      if split_done?(), do: {:halt, :ok}, else: {:cont, nil}
-    end)
-
-    assert split_done?(), "NoteSplit must reach :done"
+    run_all()
     assert without_body(u) == [[0]]
 
     for {path, text} <- Map.delete(expected, "board.md"), do: assert(read!(u, v, path) == text)
@@ -147,7 +138,6 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
     Engram.Fixtures.complete_split!()
 
     assert bodies(u) == written
-    refute DataMigrations.done?(NoteSplit.name(), NoteSplit.version())
     assert read!(u, v, "plain.md") == "plain text"
     assert read!(u, v, "Dir/moved.md") == "moved text"
     assert read!(u, v, "board.md") =~ "checkpointed"

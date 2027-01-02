@@ -22,17 +22,12 @@ defmodule Engram.Notes.LocationRlsPlanTest do
 
   setup {Engram.Fixtures, :mid_upgrade_shape}
 
-  alias Engram.{Crypto, DataMigrations, Notes}
+  alias Engram.{Crypto, Notes}
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
   alias Engram.Repo
 
   setup do
-    on_exit(fn ->
-      Engram.Cache.clear_local(:note_split)
-      DataMigrations.reset_cache()
-    end)
-
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     vault = insert(:vault, user: user)
 
@@ -92,9 +87,6 @@ defmodule Engram.Notes.LocationRlsPlanTest do
     QueryPlan.fresh!("notes")
     QueryPlan.fresh!("folders")
 
-    :ok = DataMigrations.mark_done("note_split", 1)
-    Engram.Cache.clear_local(:note_split)
-    assert Notes.Keys.ids?()
     assert Notes.Location.on?()
 
     %{user: user, vault: vault, after_seq: after_seq}

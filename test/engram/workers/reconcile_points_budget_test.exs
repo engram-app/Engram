@@ -220,6 +220,9 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
               opts[:context_hmac]
             ]
           )
+
+          # As every chunk writer does, in the same transaction.
+          _ = Engram.Indexing.ChunkRows.recount!(batch)
         end)
     end
 
@@ -294,14 +297,13 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
     reload(note)
   end
 
-  describe "narrow read (NoteSizes done)" do
+  describe "narrow read" do
     # Job Load Audit 2026-11-03, item 5: the daily budget sweep GROUP BY'd every
     # wide notes row. Once the size/liveness columns are filled it reads
     # `note_index_state`; the outcome must be the same. Red before: the sweep
     # still issued `GROUP BY user_id` over notes.
     test "demotes the same and aggregates no notes rows", %{user: user, vault: vault} do
       ids = full_notes(user, vault, div(cap() * 12, 1_000), 100, real: true)
-      Engram.DataMigrations.mark_done(Engram.DataMigrations.NoteSizes.name(), 1)
 
       {result, queries} =
         Engram.QueryRecorder.record(fn -> ReconcileEmbeddings.budget_sweep(20) end)
@@ -1152,21 +1154,9 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
     reload(note)
   end
 
-  # The counted readers on, and `note_id`'s counter drifted to twice the
+  # `note_id`'s counter drifted to twice the
   # cap (an old-release writer that never recounted).
   defp inflate_counter!(note_id) do
-    Repo.insert!(
-      %Engram.DataMigrations.Entry{
-        name: Engram.DataMigrations.NoteIndexState.name(),
-        version: Engram.DataMigrations.NoteIndexState.version(),
-        completed_at: DateTime.utc_now()
-      },
-      skip_tenant_check: true
-    )
-
-    Engram.DataMigrations.reset_cache()
-    on_exit(&Engram.DataMigrations.reset_cache/0)
-
     Repo.query!("UPDATE note_index_state SET points = $2 WHERE note_id = $1", [
       Ecto.UUID.dump!(note_id),
       2 * cap()

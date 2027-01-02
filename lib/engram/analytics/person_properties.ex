@@ -162,8 +162,8 @@ defmodule Engram.Analytics.PersonProperties do
     # Counted from the rows, not `usage_meters.notes_count` (which misses some
     # write paths). Same filter as `Vaults.content_counts/2`, plus a live vault.
     # Stored size: encrypted and possibly compressed, not plaintext. From the
-    # narrow state rows once `NoteSizes` is done (no read of `notes`).
-    notes = Engram.DataMigrations.NoteSizes.live_totals_by_vault()
+    # narrow state rows (no read of `notes`).
+    notes = Engram.Notes.NoteIndexState.live_totals_by_vault()
 
     attachments =
       from(a in Attachment,

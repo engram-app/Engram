@@ -141,6 +141,9 @@ defmodule Engram.SingleSiteRlsTest do
         )
       end
 
+      # As every chunk writer does.
+      _ = Engram.Indexing.ChunkRows.recount!([note.id])
+
       # Per-node ETS cache with a TTL: a value cached by an earlier test would
       # make this assert nothing.
       :ok = Engram.Cache.evict_local(:avgdl, vault.id)
