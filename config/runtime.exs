@@ -121,7 +121,7 @@ end
 # voyage-4-lite, paid plans voyage-4-large; queries voyage-4-large on
 # every plan). Self-host ignores them.
 plan_models = fn prefix ->
-  for plan <- [:free, :personal, :starter, :pro],
+  for plan <- Engram.Billing.LimitKeys.tiers(),
       model = System.get_env("#{prefix}_#{String.upcase(to_string(plan))}", "") |> String.trim(),
       model != "",
       into: %{},

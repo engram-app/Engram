@@ -371,6 +371,18 @@ defmodule Engram.BillingTest do
 
       assert Billing.capabilities(user).plan_limits["pro"]["max_file_bytes"] == 524_288_000
     end
+
+    for unset <- [nil, ""] do
+      test "omits Personal when its price is #{inspect(unset)}" do
+        old = Application.get_env(:engram, :paddle_personal_monthly_price_id)
+        Application.put_env(:engram, :paddle_personal_monthly_price_id, unquote(unset))
+        on_exit(fn -> Application.put_env(:engram, :paddle_personal_monthly_price_id, old) end)
+
+        limits = Billing.capabilities(insert(:user)).plan_limits
+        assert limits |> Map.keys() |> Enum.sort() == ["pro", "starter"]
+        assert Billing.price_ids().personal.monthly == nil
+      end
+    end
   end
 
   describe "the helper and the capabilities map cannot drift" do

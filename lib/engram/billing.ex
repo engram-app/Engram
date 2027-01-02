@@ -2014,18 +2014,26 @@ defmodule Engram.Billing do
   def price_ids do
     %{
       personal: %{
-        monthly: Application.get_env(:engram, :paddle_personal_monthly_price_id),
-        annual: Application.get_env(:engram, :paddle_personal_annual_price_id)
+        monthly: price_id(:paddle_personal_monthly_price_id),
+        annual: price_id(:paddle_personal_annual_price_id)
       },
       starter: %{
-        monthly: Application.get_env(:engram, :paddle_starter_monthly_price_id),
-        annual: Application.get_env(:engram, :paddle_starter_annual_price_id)
+        monthly: price_id(:paddle_starter_monthly_price_id),
+        annual: price_id(:paddle_starter_annual_price_id)
       },
       pro: %{
-        monthly: Application.get_env(:engram, :paddle_pro_monthly_price_id),
-        annual: Application.get_env(:engram, :paddle_pro_annual_price_id)
+        monthly: price_id(:paddle_pro_monthly_price_id),
+        annual: price_id(:paddle_pro_annual_price_id)
       }
     }
+  end
+
+  # A blank env var means "not sold here", the same as an unset one.
+  defp price_id(key) do
+    case Application.get_env(:engram, key) do
+      "" -> nil
+      id -> id
+    end
   end
 
   # Dedupe per-process. Reconciliation iterates every Paddle sub and

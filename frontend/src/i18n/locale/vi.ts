@@ -254,8 +254,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Gói miễn phí của bạn bao gồm 50 lượt tìm kiếm AI mỗi ngày, được chia sẻ trên ứng dụng web, tiện ích Obsidian và các ứng dụng MCP. Nâng cấp để có số lượt không giới hạn.",
 	"Daily tool call limit reached": "Đã đạt giới hạn sử dụng công cụ hàng ngày",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Các ứng dụng AI và khóa API của bạn đã sử dụng hết lượt gọi công cụ trong ngày với gói Free. Nâng cấp để có số lượt không giới hạn.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Các ứng dụng AI và khóa API của bạn đã sử dụng số lượng lệnh hôm nay theo gói của bạn. Nâng cấp để có số lượng không giới hạn.",
 	"Free plan: text attachments only": "Gói miễn phí: chỉ hỗ trợ tệp văn bản",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Gói miễn phí của bạn có thể đính kèm các tệp văn bản (.md, .txt, .csv, .html, code). Nâng cấp để đính kèm hình ảnh, âm thanh, video, PDF và tài liệu văn phòng.",

@@ -257,8 +257,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Pelan percuma anda termasuk 50 carian AI sehari, yang dikongsi merentasi aplikasi web, plugin Obsidian, dan klien MCP. Tingkatkan untuk penggunaan tanpa had.",
 	"Daily tool call limit reached": "Had penggunaan alat harian telah dicapai",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Aplikasi AI anda dan kekunci API telah menggunakan jumlah penggunaan alat hari ini dalam pakej percuma. Tingkatkan untuk penggunaan tanpa had.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Aplikasi AI anda dan kekunci API telah menggunakan jumlah panggilan yang tersedia pada pelan anda hari ini. Tingkatkan untuk penggunaan tanpa had.",
 	"Free plan: text attachments only": "Pelan percuma: Hanya lampiran teks",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Pelan percuma anda boleh melampirkan fail teks (.md, .txt, .csv, .html, kod). Tingkatkan untuk melampirkan gambar, audio, video, PDF, dan dokumen pejabat.",

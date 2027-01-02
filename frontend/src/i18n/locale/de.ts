@@ -270,8 +270,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Dein kostenloses Abonnement beinhaltet 50 KI-Suchen pro Tag, die für die Web-App, das Obsidian-Plugin und die MCP-Clients gelten. Upgrade für unbegrenzte Nutzung.",
 	"Daily tool call limit reached": "Tägliche Nutzungsgrenze für Tools erreicht",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Deine KI-Apps und API-Schlüssel haben heute die verfügbaren Tool-Aufrufe im kostenlosen Plan genutzt. Upgrade für unbegrenzte Nutzung.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Deine KI-Apps und API-Schlüssel haben heute die zulässige Anzahl an Aufrufen für dein Abonnement erreicht. Upgrade für unbegrenzte Nutzung.",
 	"Free plan: text attachments only": "Kostenloses Konto: Nur Text-Anhänge",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Dein kostenloses Konto kann Textdateien (.md, .txt, .csv, .html, Code) anhängen. Upgrade, um Bilder, Audio, Video, PDFs und Office-Dokumente anzuhängen.",

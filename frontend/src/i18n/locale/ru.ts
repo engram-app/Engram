@@ -275,8 +275,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Ваш бесплатный план включает 50 AI-запросов в день, которые суммируются для веб-приложения, плагина Obsidian и клиентов MCP. Обновите подписку для неограниченного доступа.",
 	"Daily tool call limit reached": "Превышен лимит вызовов инструментов на сегодня",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Ваши приложения с ИИ и ключи API использовали все доступные вызовы инструментов сегодня в рамках бесплатного плана. Обновите подписку для неограниченного использования.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Ваши приложения с ИИ и ключи API использовали сегодня лимит вызовов, предусмотренный вашим тарифным планом. Обновите подписку для неограниченного использования.",
 	"Free plan: text attachments only": "Бесплатный тариф: только текстовые вложения",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Ваш бесплатный тариф позволяет добавлять текстовые файлы (.md, .txt, .csv, .html, код). Обновите подписку, чтобы добавлять изображения, аудио, видео, PDF-файлы и офисные документы.",

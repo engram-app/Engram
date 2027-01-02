@@ -268,8 +268,8 @@ export default {
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Il tuo piano gratuito include 50 ricerche AI al giorno, condivise tra l'app web, il plugin Obsidian e i client MCP. Aggiorna per avere ricerche illimitate.",
 	"Daily tool call limit reached": "Limite di utilizzo giornaliero degli strumenti raggiunto",
-	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
-		"Le tue app AI e le tue chiavi API hanno utilizzato il numero massimo di chiamate disponibili oggi con il piano Free. Aggiorna per un utilizzo illimitato.",
+	"Your AI apps and API keys have used today's tool calls on your plan. Upgrade for unlimited.":
+		"Le tue app AI e le tue chiavi API hanno utilizzato oggi il numero massimo di chiamate consentite dal tuo piano. Aggiorna per avere chiamate illimitate.",
 	"Free plan: text attachments only": "Piano gratuito: solo allegati di testo",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Il tuo piano gratuito può allegare file di testo (.md, .txt, .csv, .html, codice). Aggiorna per allegare immagini, audio, video, PDF e documenti di Office.",

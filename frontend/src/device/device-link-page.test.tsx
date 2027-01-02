@@ -427,6 +427,22 @@ describe("DeviceLinkPage", () => {
 			await screen.findByRole("radio", { name: /personal/iu });
 			expect(screen.queryByText(/free plan includes 1 vault/iu)).not.toBeInTheDocument();
 		});
+
+		it("does not claim a one-vault Free plan at a two-vault cap", async () => {
+			atVaultCap(2);
+			get.mockResolvedValue({
+				vaults: [
+					{ id: 7, name: "Home", note_count: 0 },
+					{ id: 8, name: "Work", note_count: 0 },
+				],
+			});
+			renderPage("/link?code=ENGR-7X4K");
+
+			await confirmLink();
+			expect(await screen.findByText(/reached your vault limit/iu)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: /upgrade/iu })).toBeInTheDocument();
+			expect(screen.queryByText(/free plan includes 1 vault/iu)).not.toBeInTheDocument();
+		});
 	});
 
 	// RFC 8628 §5.4: typing the code IS the anti-phishing beat, and arriving
