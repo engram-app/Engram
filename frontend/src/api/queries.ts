@@ -2432,7 +2432,6 @@ export function useResumeSubscription() {
 }
 
 export interface PlanChangePreview {
-	old_total: number;
 	new_total: number;
 	immediate_charge_or_credit: number;
 	next_billed_at: string;

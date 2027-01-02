@@ -118,7 +118,6 @@ describe("PlanChangePanel", () => {
 
 	it("fetches preview when a target is selected and shows proration", async () => {
 		post.mockResolvedValue({
-			old_total: 700,
 			new_total: 1400,
 			immediate_charge_or_credit: 350,
 			next_billed_at: "2026-07-01T00:00:00Z",
@@ -140,7 +139,6 @@ describe("PlanChangePanel", () => {
 	it("confirm fires the mutation and onClose on success", async () => {
 		post
 			.mockResolvedValueOnce({
-				old_total: 700,
 				new_total: 1400,
 				immediate_charge_or_credit: 350,
 				next_billed_at: "2026-07-01T00:00:00Z",
@@ -183,7 +181,6 @@ describe("PlanChangePanel", () => {
 
 	it('proration $0: shows "No charge today" instead of Credited $0.00', async () => {
 		post.mockResolvedValue({
-			old_total: 700,
 			new_total: 700,
 			immediate_charge_or_credit: 0,
 			next_billed_at: "2026-07-01T00:00:00Z",
