@@ -65,8 +65,22 @@ host-exposed; everything else stays on the private Docker network.
 [embeddings docs](https://engram.page/docs/self-host/environment-variables/#embeddings).
 
 **Supported version:** self-host is supported on the latest release only.
-Upgrades from older versions are not supported: update to the newest release
-in one step.
+Jumping to it from an old release is not supported: each floor release finishes
+work on your stored notes that later releases no longer carry. Skip one, and
+edits to old notes can fail to save. If you are behind, install each floor
+release in turn ([`priv/release_floor`](priv/release_floor) names the current
+one; its git history names the earlier ones).
+
+Before you go on to the next one, let it run for at least an hour, then check
+that its background work is done:
+
+```bash
+docker compose exec postgres psql -U engram -c \
+  "SELECT name FROM data_migrations WHERE completed_at IS NULL"
+```
+
+No rows means done. Otherwise wait and check again; a large vault can take many
+hours. A row for a step you turned off yourself does not count.
 
 ### Full self-host documentation
 

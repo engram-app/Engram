@@ -254,6 +254,20 @@ touches `done?` must not be `async: true`, because the cache is node-global.
 | `AttachmentReseal` | `attachment_reseal`, v1, ships OFF: every live, verified format 1 attachment is re-sealed as format 2, so a client downloads it straight from storage (`docs/context/attachment-reseal.md`). A pass converts nothing itself: it starts one paced chain (`Engram.Workers.ResealAttachments`, 1 file a second by default). A complete walk that converted nothing closes the ledger and is not repeated for a day. |
 | `PersonOriginBackfill` | One-time `country` / `language` / `device_type` PostHog person backfill from Clerk's newest session (`PersonOriginSync.backfill/0`, no operator rpc). The pass reads `oban_jobs` for backfill-chain jobs (args `backfill: true`): any incomplete batch is `:more`; the newest batch completed is `:done` (a chain always holds an incomplete job until its last batch, which inserts its successor first); none, or a discarded/cancelled newest batch, enqueues a fresh chain (head `unique` while incomplete, so the hourly runner and multi-node boot never start two). Completed jobs live 24 h (Oban Pruner); a runner down longer re-runs one idempotent chain. `enabled?/0` is false without PostHog project key and personal API key (self-host, tests). Pacing (~400 ms per user, batches of 100, `:events` queue) lives in the worker. Failed users retry as single jobs, outside the chain. Not re-verified. |
 
+## Pruned (2027-01-01, Engram#3055)
+
+Finished in prod, and shipped below the floor. Self-host supports the latest
+release, upgrading release by release through each floor, so an install has run
+them before it gets here. Their ledger rows stay; never reuse a name.
+
+- `RootRefs` (`root_refs`, kill switch `root_refs`): filled the root folder
+  reference on root notes. `NotesPathContract` no longer waits for it: a note
+  with no reference has no `name_key`, which already holds that drop. A
+  leftover override row under the key is ignored with one warning per node.
+- `EffectiveDates` (`note_effective_dates`): derived `fm_*` / `eff_*` on notes
+  saved before those columns. Every save derives them; a row it missed is
+  filtered by its row time until its next save.
+
 ## Pruned (2026-11-14, Gap B)
 
 `NoteLinkQualified` (`note_link_qualified`, v1, `BackfillNoteLinkQualified`,

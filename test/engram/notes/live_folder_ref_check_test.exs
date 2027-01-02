@@ -3,7 +3,7 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
   # LIVE note row names a folder row (`folder_ref_id`), the root included
   # (the root row, id = vault id, `Engram.Folders.Rows.root_id/1`).
   # Tombstones and folder markers keep a NULL reference by design
-  # (`Engram.DataMigrations.RootRefs`). Each writer test drives a fresh vault
+  # Each writer test drives a fresh vault
   # and reads the raw column; the check tests are red before the migration.
   use Engram.DataCase, async: false
 
@@ -124,6 +124,42 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
       {:ok, %{notes: 2}} = Folders.restore_op(u, v, op)
       assert_placed(root.id, v, :root)
       assert_placed(deep.id, v, :folder)
+    end
+
+    test "restore places a tombstone that holds no reference", %{user: u, vault: v} do
+      note = note!(u, v, "r.md")
+      op = Ecto.UUID.generate()
+      :deleted = Notes.delete_note_reporting(u, v, "r.md", op_id: op)
+
+      %{num_rows: 1} =
+        Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
+          Ecto.UUID.dump!(note.id)
+        ])
+
+      {:ok, %{notes: 1}} = Folders.restore_op(u, v, op)
+      assert_placed(note.id, v, :root)
+    end
+
+    # One root row per vault, named "" and under no folder.
+    test "root notes share one root row", %{user: u, vault: v} do
+      note!(u, v, "a.md")
+      note!(u, v, "b.md")
+
+      assert %{rows: [[1]]} =
+               Repo.query!("SELECT count(*)::int FROM folders WHERE vault_id = $1", [
+                 Ecto.UUID.dump!(v.id)
+               ])
+
+      %{rows: [[ct, nonce, parent]]} =
+        Repo.query!(
+          "SELECT name_ciphertext, name_nonce, parent_id FROM folders WHERE id = $1",
+          [Ecto.UUID.dump!(v.id)]
+        )
+
+      {:ok, dek} = Crypto.get_dek(u)
+      aad = Crypto.row_version_aad_bound()
+      assert parent == nil
+      assert Engram.Folders.Rows.decrypt_name(dek, v.id, aad, ct, nonce) == {:ok, ""}
     end
 
     test "a recursive folder delete and its restore", %{user: u, vault: v} do

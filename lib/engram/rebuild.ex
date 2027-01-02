@@ -54,8 +54,7 @@ defmodule Engram.Rebuild do
 
   A DEK rotation (`RotateUserDek`) is held (`hold/1`) and writes nothing
   until the switch leaves `on` (`holding?/0`, a budget halt still holds).
-  A rename makes no Qdrant write at all (R3a). The recap cron (`IndexCapMaintenance`)
-  is already a no-op.
+  A rename makes no Qdrant write at all (R3a).
 
   ## Pacing (Task 16.2)
 

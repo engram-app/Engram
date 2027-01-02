@@ -11,8 +11,8 @@ defmodule Engram.DataMigrations.NoteNameKey do
   changes nothing else.
 
   Done means no keyable live note is unkeyed. A row that is not keyable (no
-  folder row, or a stale or parked name) is `NoteName`'s and `RootRefs`' work;
-  their own write fires the trigger. `names_only?/0` waits on this ledger, and
+  folder row, or a stale or parked name) is not its work (`NoteName` names rows);
+  the write that places or names it fires the trigger. `names_only?/0` waits on this ledger, and
   so must release P's drop of the stored path keys.
 
   Discovery and writes go through `Engram.Backfill.IdWindows.heal_pass/4`

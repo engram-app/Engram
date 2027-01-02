@@ -42,9 +42,7 @@ defmodule Engram.SealedWriteProbe do
       "in one transaction with the nonce compare on notes",
     {"Engram.DataMigrations.NotePathBlank", "notes"} => "only clears columns",
     {"Engram.DataMigrations.FolderTable", "folders"} =>
-      "gated/3: row lock on the user until commit, and dek_version compared",
-    {"Engram.DataMigrations.RootRefs", "folders"} =>
-      "FolderTable.gated/3: row lock on the user until commit, and dek_version compared"
+      "gated/3: row lock on the user until commit, and dek_version compared"
   }
 
   # What tests build their rows with; no code in lib/ calls it.

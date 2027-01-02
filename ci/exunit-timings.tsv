@@ -174,7 +174,6 @@
 4960	test/engram/data_case_node_state_test.exs
 192	test/engram/attachments/name_key_test.exs
 157	test/engram/data_migrations/crdt_state_seed_test.exs
-321	test/engram/data_migrations/effective_dates_test.exs
 818	test/engram/data_migrations/envelope_format_test.exs
 478	test/engram/data_migrations/folder_table_lock_test.exs
 3000	test/engram/data_migrations/folder_table_test.exs
@@ -188,9 +187,6 @@
 696	test/engram/data_migrations/note_path_blank_test.exs
 44	test/engram/data_migrations/person_origin_backfill_test.exs
 92	test/engram/data_migrations/progress_log_test.exs
-93	test/engram/data_migrations/root_refs_fleet_test.exs
-1008	test/engram/data_migrations/root_refs_test.exs
-7112	test/engram/data_migrations/self_host_jump_test.exs
 196	test/engram/data_migrations_test.exs
 2	test/engram/dead_columns_test.exs
 592	test/engram/delete_op_id_test.exs
@@ -936,7 +932,6 @@
 730	test/engram/workers/finalize_revision_test.exs
 178	test/engram/workers/heal_key_aliases_test.exs
 2510	test/engram/workers/inactivity_cleanup_test.exs
-7	test/engram/workers/index_cap_maintenance_test.exs
 112	test/engram/workers/install_pings_pruner_test.exs
 290	test/engram/workers/legal_notice_dispatch_test.exs
 262	test/engram/workers/legal_notice_email_test.exs

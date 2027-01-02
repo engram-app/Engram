@@ -285,8 +285,8 @@ defmodule Engram.Notes.Location do
   `note_name` ledger is done and names are on (`on?/0`), the
   `note_name_key` ledger is done (no live note the `notes_set_name_key`
   trigger would key is unkeyed; a note it cannot key, with no folder
-  reference or name hash or a stale name, is `NoteName`'s and `RootRefs`'
-  work, gated by `on?/0` and P's own count; until then an unkeyed note is
+  reference or name hash or a stale name, is outside it: gated by `on?/0`
+  and P's own count; until then an unkeyed note is
   found at no path), and `notes_name_live` is valid
   (`Engram.Notes.PathWrites.name_guard_valid?/0`), so a folder row and exact
   name name at most one live note. Prod's install

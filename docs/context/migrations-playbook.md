@@ -14,8 +14,8 @@ labels; PRs that touch `priv/repo/migrations/` need nothing but green CI.
 What that means in practice:
 
 1. **Schema changes apply on boot.** The migration runs as part of the release
-   (`Engram.Release`), converges from any older release, and needs nothing
-   from the operator. Prefer additive changes (nullable column, new table,
+   (`Engram.Release`), is correct in one batch starting from the floor
+   release, and needs nothing from the operator. Prefer additive changes (nullable column, new table,
    `CREATE INDEX CONCURRENTLY`).
 2. **Backfills self-heal.** Do not ask anyone to run a task. Put the backfill
    in the migration, or make it a `data_migrations` ledger entry that one
@@ -151,26 +151,24 @@ self-hosters (Unraid / engram.ax, container-down → migrate → container-up).
 Self-hosters get downtime for free, and the same source-side gates protect
 them because the unsafe SQL never enters the migration files they pull.
 
-### Upgrades require zero operator action
+### Supported upgrades
 
-A self-hoster upgrades by pulling a new image and restarting. Nothing else.
-They skip releases, they do not read changelogs, and they will not run a
-command for us. Every change must hold under that:
+Self-host supports the latest release. An older install upgrades release by
+release through each floor release (`priv/release_floor` and its git history),
+letting each one finish its boot work. Within that:
 
-1. **No manual steps, ever.** No "run this mix task / rpc / SQL after
-   upgrading", no env var that must be set for the upgrade to work, no
-   required ordering of upgrades. If a change needs work done, the release
-   does it on boot.
-2. **Skip-release safe.** Any migration must be correct when applied in ONE
-   batch together with every migration after it, starting from any older
-   release. A change split across releases (stop using, then drop) protects
-   the SaaS rolling deploy, but a self-hoster jumping N -> N+2 runs both
-   halves back to back with no release in between.
-3. **Backfills live in migrations, not app runtime.** A backfill done by app
-   code in release N+1 never runs for someone who skips N+1. Put it in the
-   migration, or make it a self-healing reconcile the app runs on its own
-   (version stamp + reconcile, see the index self-heal pattern). The
-   completion ledger for this: `docs/context/data-migrations-ledger.md`.
+1. **No other manual steps.** No "run this mix task / rpc / SQL after
+   upgrading", no env var that must be set for the upgrade to work. If a change
+   needs work done, the release does it on boot.
+2. **Safe from the floor in one batch.** A migration must be correct when
+   applied together with every migration after it, starting from the floor
+   release. A change split across releases (stop using, then drop) protects the
+   SaaS rolling deploy, but an install going from the floor to the latest runs
+   both halves back to back.
+3. **Backfills.** Put one in a migration, or in a data migration the app runs
+   on its own (`docs/context/data-migrations-ledger.md`). Delete a data
+   migration only once the floor is at or above the release that shipped it and
+   it has finished; record it under "Pruned" in that doc.
 4. **Destructive migrations assert their precondition.** Before dropping or
    tightening, check the thing it depends on actually happened (no NULLs
    left, no rows in the old shape) and raise if not. Fail loud on boot,

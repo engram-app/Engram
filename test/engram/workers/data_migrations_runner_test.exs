@@ -364,8 +364,7 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
     Engram.DataMigrations.NotePayloadStamps,
     Engram.DataMigrations.FolderTable,
     Engram.DataMigrations.KeyAliases,
-    Engram.DataMigrations.PersonOriginBackfill,
-    Engram.DataMigrations.EffectiveDates
+    Engram.DataMigrations.PersonOriginBackfill
   ]
 
   # Rule (2026-11-11): these ship OFF and are switched on by their override

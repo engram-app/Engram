@@ -104,10 +104,6 @@ defmodule Engram.RawSqlTenantTableLintTest do
     # function with the RETURNING row, in the caller's `Repo.with_tenant/2`
     # transaction, so RLS applies. Ecto cannot pass a whole row to a function.
     "engram/notes/index_state.ex",
-    # EffectiveDates: id windows (IdWindows), a locked SELECT of notes and
-    # their note_attrs dates and an `unnest` batch UPDATE of notes.eff_*, run
-    # on the fleet pool or inside a tenant by IdWindows.
-    "engram/data_migrations/effective_dates.ex",
     # DataMigrations.FolderTable: raw SQL on `folders` (Ecto has no schema for
     # it yet), `DISTINCT ON` folder discovery and `unnest` batch updates. Every
     # statement filters `user_id` and runs per user inside `Repo.with_tenant/2`,

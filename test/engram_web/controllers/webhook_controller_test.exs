@@ -452,10 +452,6 @@ defmodule EngramWeb.WebhookControllerTest do
 
       assert_received {[:engram, :tier_downgraded], ^ref, _meas,
                        %{from: :pro, to: :free, user_id: _}}
-
-      # No index-cap sweep any more: Free has no search-coverage cap, so a
-      # downgrade leaves every note searchable.
-      refute_enqueued(worker: Engram.Workers.IndexCapMaintenance)
     end
 
     test "subscription.canceled preserves free_tier_accepted_at when already set",

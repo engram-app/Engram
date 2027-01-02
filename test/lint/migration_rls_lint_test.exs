@@ -42,7 +42,7 @@ defmodule Engram.MigrationRlsLintTest do
     # ...)` per transaction), so the tenant policy admits the rows instead of
     # filtering them, with no ACCESS EXCLUSIVE lock per window; ends each
     # user with a fail-loud count in the same context.
-    # `SelfHostJumpTest`, `NoteSplitTest`.
+    # `NoteSplitTest`.
     "20261107120000_note_bodies_complete_split_migrate.exs",
     # Same per-user tenant context; it only fills rows the owner already
     # holds, run as `engram_app` in `NoteBodiesPreNonceHealTest`.
